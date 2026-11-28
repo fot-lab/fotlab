@@ -997,6 +997,7 @@ fun CameraScreen() {
 
     if (showErrorDialog) {
         val fullMessage = errorMessage.orEmpty()
+        val copiedText = stringResource(id = R.string.camera_error_copied)
         AlertDialog(
             onDismissRequest = { showErrorDialog = false },
             title = { Text(text = stringResource(id = R.string.camera_error_dialog_title)) },
@@ -1015,7 +1016,7 @@ fun CameraScreen() {
                     clipboard.setPrimaryClip(ClipData.newPlainText("camera error", fullMessage))
                     Toast.makeText(
                         context,
-                        stringResource(id = R.string.camera_error_copied),
+                        copiedText,
                         Toast.LENGTH_SHORT,
                     ).show()
                     showErrorDialog = false
