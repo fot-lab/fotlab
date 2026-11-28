@@ -139,8 +139,14 @@ object StoragesAction {
             val buffer = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
             val type = buffer.u16(); val filesystem = buffer.u16(); val access = buffer.u16()
             val capacity = buffer.long; val free = buffer.long; buffer.int
+            // PIMA 15740 §5.5.3: two PTPStrings follow the 26-byte fixed part:
+            // StorageDescription first, then VolumeLabel. Some cameras leave
+            // StorageDescription empty and put the media name in VolumeLabel,
+            // so we read both and prefer whichever is non-blank.
             val description = readString(buffer)
-            PtpStorage(id, type, filesystem, access, capacity, free, description)
+            val volumeLabel = if (buffer.remaining() > 0) readString(buffer) else ""
+            val name = description.ifBlank { volumeLabel }
+            PtpStorage(id, type, filesystem, access, capacity, free, name)
         } catch (_: RuntimeException) { PtpStorage(id = id) }
     }
 

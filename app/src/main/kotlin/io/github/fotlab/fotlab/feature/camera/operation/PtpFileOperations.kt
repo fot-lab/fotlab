@@ -94,8 +94,12 @@ class PtpFileOperations(
             val capacity = buffer.long
             val free = buffer.long
             buffer.int // free space in images
+            // PIMA 15740 §5.5.3: StorageDescription + VolumeLabel strings.
+            // Some cameras (Nikon/Canon PTP/IP) leave StorageDescription empty
+            // and put the media label (e.g. "SD1", "CF") in VolumeLabel.
             val description = readString(buffer)
-            PtpStorage(storageId, type, filesystem, access, capacity, free, description)
+            val volumeLabel = if (buffer.remaining() > 0) readString(buffer) else ""
+            PtpStorage(storageId, type, filesystem, access, capacity, free, description.ifBlank { volumeLabel })
         } catch (_: RuntimeException) {
             PtpStorage(id = storageId)
         }
