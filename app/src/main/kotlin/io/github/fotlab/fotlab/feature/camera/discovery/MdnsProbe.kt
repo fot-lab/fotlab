@@ -174,10 +174,28 @@ object MdnsProbe {
                 host = host,
                 name = displayName,
                 port = ports[instance] ?: PORT,
-                source = "mdns",
+                sources = listOf("mdns"),
                 manufacturer = BrandMatcher.matchFromNames(displayName, host),
+                discoveryDump = listOf(formatMdnsDump(instance, target, ports, addresses, SERVICE)),
             )
         }
+    }
+
+    /** Human-readable mDNS response block, for diagnostics on connect failure. */
+    private fun formatMdnsDump(
+        instance: String,
+        target: String,
+        ports: Map<String, Int>,
+        addresses: Map<String, String>,
+        serviceQueried: String,
+    ): String = buildString {
+        appendLine("=== mDNS (_ptp._tcp) ===")
+        appendLine("Query: $serviceQueried")
+        appendLine("instance: $instance")
+        if (target.isNotEmpty() && target != instance) appendLine("SRV target: $target")
+        appendLine("port: ${ports[instance] ?: ports[target] ?: "(default $PORT)"}")
+        appendLine("A/AAAA records observed:")
+        addresses.forEach { (k, v) -> appendLine("  $k -> $v") }
     }
 
     /** DNS name with RFC 1035 compression pointers; returns the name and the next offset. */

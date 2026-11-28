@@ -36,7 +36,18 @@ class IpCameraDiscovery(private val context: Context) {
     }
 
     fun manual(host: String, port: Int = 15740): DiscoveredIpDevice =
-        DiscoveredIpDevice(host = host.trim(), port = port, source = "manual")
+        DiscoveredIpDevice(
+            host = host.trim(),
+            port = port,
+            sources = listOf("manual"),
+            discoveryDump = listOf(
+                buildString {
+                    appendLine("=== Manual entry ===")
+                    appendLine("Host: $host")
+                    appendLine("Port: $port")
+                },
+            ),
+        )
 
     private fun merge(devices: List<DiscoveredIpDevice>): List<DiscoveredIpDevice> {
         val byHost = LinkedHashMap<String, DiscoveredIpDevice>()
@@ -67,9 +78,10 @@ class IpCameraDiscovery(private val context: Context) {
                     manufacturer = existing.manufacturer ?: device.manufacturer,
                     model = existing.model ?: device.model,
                     port = if (existing.port != 15740) existing.port else device.port,
-                    source = "${existing.source}+${device.source}",
+                    sources = (existing.sources + device.sources).distinct(),
                     actionListUrl = mergedActionListUrl,
                     transportKind = transportKind,
+                    discoveryDump = existing.discoveryDump + device.discoveryDump,
                 )
             }
         }

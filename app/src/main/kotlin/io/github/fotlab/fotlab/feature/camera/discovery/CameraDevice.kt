@@ -35,7 +35,8 @@ sealed class CameraDevice {
     data class Ip(
         val host: String,
         val port: Int = 15740,
-        val source: String = "manual",
+        /** Discovery bearer(s) that found this host — e.g. `listOf("ssdp")`, `listOf("mdns", "ssdp")`, `listOf("manual")`. */
+        val sources: List<String> = listOf("manual"),
         override val vendorId: Int? = null,
         override val manufacturer: String? = null,
         override val model: String? = null,
@@ -44,6 +45,8 @@ sealed class CameraDevice {
         val actionListUrl: String? = null,
         /** Upper-layer protocol; defaults to PTP/IP, may be HTTP_SONY for older Sony IP cameras. */
         val transportKind: TransportKind = TransportKind.PTP,
+        /** Raw discovery response fragments from every bearer that answered this host, for diagnostics on connect failure. */
+        val discoveryDump: List<String> = emptyList(),
     ) : CameraDevice() {
         override val id: String = "ip:$host:$port:$transportKind"
         override val displayName: String = friendlyName ?: model ?: manufacturer ?: host
@@ -58,9 +61,12 @@ data class DiscoveredIpDevice(
     val manufacturer: String? = null,
     val model: String? = null,
     val port: Int = 15740,
-    val source: String = "network",
+    /** Discovery bearer(s) that found this host — e.g. `listOf("ssdp")`, `listOf("mdns")`. */
+    val sources: List<String> = emptyList(),
     /** Sony HTTP API base URL extracted from SSDP `X_ScalarWebAPI_ActionList_URL`. */
     val actionListUrl: String? = null,
     /** Upper-layer protocol negotiated at discovery time. */
     val transportKind: TransportKind = TransportKind.PTP,
+    /** One free-form block per discovery source, containing every header / record the camera sent — for diagnostics on connect failure. */
+    val discoveryDump: List<String> = emptyList(),
 )

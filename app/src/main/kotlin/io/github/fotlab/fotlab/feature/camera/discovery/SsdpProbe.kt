@@ -83,9 +83,10 @@ object SsdpProbe {
                     name = friendlyName.ifBlank { existing?.name.orEmpty() },
                     manufacturer = manufacturer ?: existing?.manufacturer,
                     model = modelName ?: existing?.model,
-                    source = "ssdp",
+                    sources = listOf("ssdp"),
                     actionListUrl = actionListUrl ?: existing?.actionListUrl,
                     transportKind = transportKind,
+                    discoveryDump = listOf(formatSsdpDump(host, headers, description, SEARCH_TARGETS)),
                 )
                 found[host] = merged
             }
@@ -207,5 +208,30 @@ object SsdpProbe {
             event = parser.next()
         }
         return actionList
+    }
+
+    /**
+     * Build a human-readable dump of one SSDP response, for display on
+     * connect failure so the user can see exactly what the camera announced.
+     */
+    private fun formatSsdpDump(
+        host: String,
+        headers: Map<String, String>,
+        description: Map<String, String>,
+        searchTargets: List<String>,
+    ): String = buildString {
+        appendLine("=== SSDP (host=$host) ===")
+        appendLine("M-SEARCH targets:")
+        searchTargets.forEach { appendLine("  ST: $it") }
+        appendLine()
+        appendLine("Response headers:")
+        headers.forEach { (k, v) -> appendLine("  $k: $v") }
+        appendLine()
+        appendLine("Description XML summary:")
+        if (description.isEmpty()) {
+            appendLine("  (none fetched)")
+        } else {
+            description.forEach { (k, v) -> appendLine("  $k: $v") }
+        }
     }
 }

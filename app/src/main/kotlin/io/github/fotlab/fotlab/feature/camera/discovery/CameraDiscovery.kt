@@ -19,12 +19,13 @@ class CameraDiscovery(context: Context) {
         CameraDevice.Ip(
             host = device.host,
             port = device.port,
-            source = device.source,
+            sources = device.sources,
             manufacturer = device.manufacturer,
             model = device.model,
             friendlyName = device.name.ifBlank { null },
             actionListUrl = device.actionListUrl,
             transportKind = device.transportKind,
+            discoveryDump = device.discoveryDump,
         )
     }
 

@@ -15,7 +15,6 @@ import io.github.fotlab.fotlab.feature.camera.model.PtpMediaFilter
 import io.github.fotlab.fotlab.feature.camera.model.PtpObject
 import io.github.fotlab.fotlab.feature.camera.action.CameraRoutine
 import io.github.fotlab.fotlab.feature.camera.action.TransportPath
-import io.github.fotlab.fotlab.feature.camera.discovery.TransportKind
 import io.github.fotlab.fotlab.feature.camera.profile.CameraProfile
 import io.github.fotlab.fotlab.feature.camera.profile.CameraProfileResolver
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpDeviceIdentity
@@ -361,15 +360,27 @@ object CameraCore {
                 link = device.link,
                 preferAlternateGuid = preferAlternateGuid,
             )
+
+            val errors = mutableListOf<String>()
             when (device) {
-                is CameraDevice.Ip ->
-                    if (device.transportKind == TransportKind.HTTP_SONY)
-                        connectHttpSony(device, profile, context)
-                    else
-                        connectPtp(device, engine, profile, context)
-                else ->
-                    connectPtp(device, engine, profile, context)
+                // USB has exactly one transport path — no fallback.
+                is CameraDevice.Usb -> connectPtp(device, engine, profile, context)
+
+                is CameraDevice.Ip -> connectIpWithFallback(device, engine, profile, context, errors)
             }
+            if (errors.isNotEmpty()) {
+                val dumpBlock = when (device) {
+                    is CameraDevice.Ip -> device.discoveryDump.joinToString("\n\n")
+                    else -> null
+                }
+                val message = if (dumpBlock != null) {
+                    "$dumpBlock\n\n--- Connection attempts ---\n${errors.joinToString("\n")}"
+                } else {
+                    errors.joinToString("\n")
+                }
+                throw CameraLinkException(message)
+            }
+
             reconnectJob?.cancel()
             reconnectJob = null
             startKeepalive(device)
@@ -385,6 +396,58 @@ object CameraCore {
         } catch (error: Throwable) {
             _state.value = CameraConnectionState.Failed(device, error.message ?: error.toString())
             throw error
+        }
+    }
+
+    /**
+     * Try every plausible transport path for an IP camera in order:
+     *   1. PTP/IP standard (CIPA type-12, port 15740 or discovery-reported port)
+     *   2. PTP/IP Fuji WiFi (CIPA type-11, ports 55740/55741, extended init)
+     *   3. Sony HTTP JSON-RPC — first the URL the camera advertised over SSDP,
+     *      then common guessed paths on the same host in case it has an HTTP
+     *      API but did not broadcast ScalarWebAPI.
+     *
+     * The first variant that opens successfully wins; every failed attempt is
+     * appended to [errors] with the exact transport/URL that was tried, so the
+     * user sees the full picture when *all* paths fail.
+     */
+    private suspend fun connectIpWithFallback(
+        device: CameraDevice.Ip,
+        engine: CameraDiscovery,
+        profile: CameraProfile,
+        context: Context,
+        errors: MutableList<String>,
+    ) {
+        // Variant 1 — PTP/IP standard CIPA type-12. Use whatever port the
+        // discovery layer reported (default 15740) on the standard profile.
+        runCatching { connectPtp(device, engine, profile, context) }
+            .onSuccess { return }
+            .onFailure { errors.add("PTP/IP std (port ${device.port}): ${it.message}") }
+
+        // Variant 2 — PTP/IP Fuji WiFi CIPA type-11. Many Sony, Canon and other
+        // cameras that do not speak CIPA type-12 answer on these ports with
+        // the extended 82-byte init handshake, regardless of their brand.
+        runCatching {
+            val fujiProfile = profile.copy(initPort = 55740, extendedInit = true)
+            val fujiDevice = device.copy(port = 55740)
+            connectPtp(fujiDevice, engine, fujiProfile, context)
+        }.onSuccess { return }
+            .onFailure { errors.add("PTP/IP Fuji (port 55740): ${it.message}") }
+
+        // Variant 3 — Sony HTTP JSON-RPC. We always try this even when the
+        // camera did not advertise ScalarWebAPI: the discovered URL first, then
+        // common guessed paths on the same host. A "connection refused" here
+        // tells the user there is simply no HTTP listener on that host.
+        val httpCandidates = buildList {
+            device.actionListUrl?.let { add(it) }
+            add("http://${device.host}:${device.port}/sony")
+            add("http://${device.host}/sony")
+            add("http://${device.host}:8080/sony")
+        }
+        for (baseUrl in httpCandidates) {
+            runCatching { connectHttpSony(device, profile, context, baseUrl) }
+                .onSuccess { return }
+                .onFailure { errors.add("Sony HTTP ($baseUrl): ${it.message}") }
         }
     }
 
@@ -427,9 +490,8 @@ object CameraCore {
         device: CameraDevice.Ip,
         profile: CameraProfile,
         context: Context,
+        baseUrl: String,
     ) {
-        val baseUrl = device.actionListUrl
-            ?: throw CameraLinkException("Sony HTTP device has no ActionList URL advertised")
         val transport = io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport(baseUrl)
         transport.onLinkBroken = { handleLinkBroken(transport.label) }
         val path = TransportPath.HTTP_IP_SONY_NEX

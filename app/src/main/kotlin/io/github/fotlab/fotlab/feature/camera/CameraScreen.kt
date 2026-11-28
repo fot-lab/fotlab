@@ -1,9 +1,12 @@
 package io.github.fotlab.fotlab.feature.camera
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +26,8 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -68,7 +73,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.fotlab.fotlab.R
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDevice
-import io.github.fotlab.fotlab.feature.camera.discovery.TransportKind
 import io.github.fotlab.fotlab.feature.camera.model.CameraEventCode
 import io.github.fotlab.fotlab.feature.camera.model.CameraLink
 import io.github.fotlab.fotlab.feature.camera.model.CameraQueueStates
@@ -149,6 +153,7 @@ fun CameraScreen() {
     var selection by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showErrorDialog by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<TransferProgress?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     var gridMode by remember { mutableStateOf(false) }
@@ -530,12 +535,14 @@ fun CameraScreen() {
                 if (busy) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
-                errorMessage?.let { message ->
-                    Text(
-                        text = stringResource(id = R.string.camera_error, message),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                errorMessage?.let {
+                    TextButton(onClick = { showErrorDialog = true }) {
+                        Text(
+                            text = stringResource(id = R.string.camera_error_show),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
                 }
                 progress?.let { value ->
                     val label = when (value.state) {
@@ -771,19 +778,27 @@ fun CameraScreen() {
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                     ) {
-                                                        val transportLabelId = when (device) {
-                                                            is CameraDevice.Usb -> R.string.camera_label_ptp_usb
-                                                            is CameraDevice.Ip ->
-                                                                if (device.transportKind == TransportKind.HTTP_SONY) {
-                                                                    R.string.camera_label_http_ip
-                                                                } else {
-                                                                    R.string.camera_label_ptp_ip
-                                                                }
+                                                        val sources = when (device) {
+                                                            is CameraDevice.Usb -> listOf("usb")
+                                                            is CameraDevice.Ip -> device.sources
                                                         }
-                                                        Text(
-                                                            text = stringResource(id = transportLabelId),
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                        )
+                                                        sources.forEach { src ->
+                                                            val labelId = when (src) {
+                                                                "ssdp" -> R.string.camera_source_ssdp
+                                                                "mdns" -> R.string.camera_source_mdns
+                                                                "usb" -> R.string.camera_source_usb
+                                                                "manual" -> R.string.camera_source_manual
+                                                                else -> null
+                                                            }
+                                                            if (labelId != null) {
+                                                                FilterChip(
+                                                                    selected = false,
+                                                                    onClick = {},
+                                                                    enabled = false,
+                                                                    label = { Text(stringResource(id = labelId)) },
+                                                                )
+                                                            }
+                                                        }
                                                         device.manufacturer?.let { brand ->
                                                             Text(
                                                                 text = brand,
@@ -974,6 +989,42 @@ fun CameraScreen() {
             },
             dismissButton = {
                 TextButton(onClick = { newFolderName = null }) {
+                    Text(text = stringResource(id = R.string.camera_action_cancel))
+                }
+            },
+        )
+    }
+
+    if (showErrorDialog) {
+        val fullMessage = errorMessage.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showErrorDialog = false },
+            title = { Text(text = stringResource(id = R.string.camera_error_dialog_title)) },
+            text = {
+                Text(
+                    text = fullMessage,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("camera error", fullMessage))
+                    Toast.makeText(
+                        context,
+                        stringResource(id = R.string.camera_error_copied),
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    showErrorDialog = false
+                }) {
+                    Text(text = stringResource(id = R.string.camera_error_copy))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showErrorDialog = false }) {
                     Text(text = stringResource(id = R.string.camera_action_cancel))
                 }
             },

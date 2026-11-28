@@ -280,9 +280,10 @@
     <string name="camera_status_connected">Connected to %1$s</string>
     <string name="camera_status_failed">Connection to %1$s failed</string>
     <string name="camera_section_devices">Cameras</string>
-    <string name="camera_label_ptp_usb">PTP/USB</string>
-    <string name="camera_label_ptp_ip">PTP/IP</string>
-    <string name="camera_label_http_ip">HTTP/IP</string>
+    <string name="camera_source_ssdp">SSDP</string>
+    <string name="camera_source_mdns">mDNS</string>
+    <string name="camera_source_usb">USB</string>
+    <string name="camera_source_manual">Manual</string>
     <string name="camera_label_storage">Storage %1$d</string>
     <string name="camera_label_size">%1$d B</string>
     <string name="camera_filter_all">All</string>
@@ -315,7 +316,10 @@
     <string name="camera_hint_host">Camera address</string>
     <string name="camera_delete_title">Delete selected files?</string>
     <string name="camera_delete_message">Delete %1$d selected file(s) from the camera?</string>
-    <string name="camera_error">Error: %1$s</string>
+    <string name="camera_error_show">View error details</string>
+    <string name="camera_error_dialog_title">Camera connection failed</string>
+    <string name="camera_error_copy">Copy</string>
+    <string name="camera_error_copied">Error details copied to clipboard</string>
     <string name="camera_empty_devices">No cameras found. Tap Refresh, or add one by address.</string>
     <string name="camera_empty_files">No files on this storage</string>
     <!-- screen: content descriptions -->
