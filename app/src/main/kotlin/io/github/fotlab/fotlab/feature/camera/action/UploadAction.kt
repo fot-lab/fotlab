@@ -27,18 +27,15 @@ object UploadAction {
         sizeBytes: Long,
         source: InputStream,
         progress: (Long) -> Unit = {},
-    ): Long = when (ctx.path) {
-        TransportPath.HTTP_IP_SONY_NEX,
-        TransportPath.PTP_USB_SONY_0X92XX -> throw UnsupportedOperationException(
-            "Sony paths do not support upload",
+    ): Long = when {
+        ctx.path.isHttp -> throw UnsupportedOperationException(
+            "Sony HTTP paths do not support upload",
         )
-        TransportPath.PTP_IP_STD_ISO,
-        TransportPath.PTP_USB_STD_ISO,
-        TransportPath.PTP_USB_FUJI_0XD2XX,
-        TransportPath.PTP_USB_CANON_0X91XX,
-        TransportPath.PTP_IP_CANON_0X91XX,
-        TransportPath.PTP_USB_NIKON_0X90XX,
-        TransportPath.PTP_IP_NIKON_0X90XX -> executeStandard(ctx, storageId, parent, name, sizeBytes, source, progress)
+        ctx.path == TransportPath.PTP_USB_SONY_0X92XX -> throw UnsupportedOperationException(
+            "Sony 0x92xx path does not support upload",
+        )
+        ctx.path.isPtp  -> executeStandard(ctx, storageId, parent, name, sizeBytes, source, progress)
+        else -> error("Unknown TransportPath: ${ctx.path}")
     }
 
     private suspend fun executeStandard(

@@ -39,11 +39,30 @@ class SonyHttpSession(
 
     suspend fun open(): SonyIdentity {
         try {
+            // 1. Validate camera service is alive (official spec: call this first).
+            val identities = transport.callCamera("getApplicationInfo")
+                .optJSONArray("result") ?: JSONArray()
+
+            // 2. Switch camera function to Contents Transfer BEFORE touching
+            //    avContent APIs. Sony Camera Remote API beta cameras default
+            //    to "Remote Shooting" after Wi-Fi connect; calling into
+            //    avContent from that state returns Illegal State (code 7).
+            //    Some older models (e.g. ILCE-7R running Smart Remote Control)
+            //    don't support switching and return an error — we tolerate
+            //    that gracefully because it means the model has no avContent
+            //    to offer.
+            runCatching {
+                transport.callCamera(
+                    SonyHttp.Camera.SET_CAMERA_FUNCTION,
+                    listOf(mapOf("cameraFunction" to SonyHttp.FunctionMode.CONTENTS_TRANSFER)),
+                )
+            }
+
+            // 3. Now safe to probe avContent surface.
             val schemes = transport.callAvContent("getSchemeList")
                 .optJSONArray("result")
                 ?.optJSONArray(0) ?: JSONArray()
-            val identities = transport.callCamera("getApplicationInfo")
-                .optJSONArray("result") ?: JSONArray()
+
             opened = true
             return SonyIdentity(
                 schemeList = (0 until schemes.length()).map { schemes.getJSONObject(it).optString("scheme") },

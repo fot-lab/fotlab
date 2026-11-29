@@ -25,6 +25,26 @@ object SonyHttp {
         const val GET_AVAILABLE_METHODS: String = "getAvailableMethod"
         const val START_REC_MODE: String = "startRecMode"
         const val STOP_REC_MODE: String = "stopRecMode"
+        /**
+         * Mandatory step before using avContent APIs on Sony Camera Remote
+         * API beta cameras. The camera defaults to "Remote Shooting" mode
+         * after Wi-Fi connect; calling [SET_CAMERA_FUNCTION] with
+         * [FUNCTION_CONTENTS_TRANSFER] switches it to file-transfer mode.
+         * Some older models (e.g. ILCE-7R) may not support switching — the
+         * call will return an error, which we tolerate as "no avContent
+         * available on this model".
+         */
+        const val SET_CAMERA_FUNCTION: String = "setCameraFunction"
+        const val GET_CAMERA_FUNCTION: String = "getCameraFunction"
+        const val GET_SUPPORTED_CAMERA_FUNCTION: String = "getSupportedCameraFunction"
+    }
+
+    // ── cameraFunction argument values ──────────────────────────────────
+    object FunctionMode {
+        /** Default after Wi-Fi connect — camera control only. */
+        const val REMOTE_SHOOTING: String = "Remote Shooting"
+        /** File browsing + download. Must be set before avContent calls. */
+        const val CONTENTS_TRANSFER: String = "Contents Transfer"
     }
 
     // ── avContent endpoint ────────────────────────────────────────────────

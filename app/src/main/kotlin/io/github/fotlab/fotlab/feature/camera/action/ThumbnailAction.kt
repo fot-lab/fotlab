@@ -12,16 +12,10 @@ import java.io.IOException
  */
 object ThumbnailAction {
 
-    suspend fun execute(ctx: CameraActionContext, handle: Long): ByteArray = when (ctx.path) {
-        TransportPath.HTTP_IP_SONY_NEX -> executeHttp(ctx, handle)
-        TransportPath.PTP_USB_STD_ISO,
-        TransportPath.PTP_IP_STD_ISO,
-        TransportPath.PTP_USB_SONY_0X92XX,
-        TransportPath.PTP_USB_CANON_0X91XX,
-        TransportPath.PTP_IP_CANON_0X91XX,
-        TransportPath.PTP_USB_NIKON_0X90XX,
-        TransportPath.PTP_IP_NIKON_0X90XX,
-        TransportPath.PTP_USB_FUJI_0XD2XX -> executePtp(ctx, handle)
+    suspend fun execute(ctx: CameraActionContext, handle: Long): ByteArray = when {
+        ctx.path.isHttp -> executeHttp(ctx, handle)
+        ctx.path.isPtp  -> executePtp(ctx, handle)
+        else -> error("Unknown TransportPath: ${ctx.path}")
     }
 
     private suspend fun executePtp(ctx: CameraActionContext, handle: Long): ByteArray {

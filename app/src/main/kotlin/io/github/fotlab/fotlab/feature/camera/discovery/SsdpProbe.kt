@@ -67,7 +67,15 @@ object SsdpProbe {
                 // Description XML as X_ScalarWebAPI_ActionList_URL, which we
                 // parse below. device.port stays at the PTP default (15740)
                 // unless mDNS reported a non-standard PTP port.
-                val description = fetchDescription(location)
+                //
+                // SonyImagingDevice (XPushList ST) cameras announce a Push-role
+                // Description XML in Location (e.g. DmsDescPush.xml) that does
+                // NOT contain ScalarWebAPI info. The Remote-role Description
+                // XML lives at a sibling path (DmsDescRmt.xml for the Push→Rmt
+                // pattern, or Desc.xml for generic UPnP devices). We try the
+                // primary Location URL first, then fall back to the canonical
+                // variants until we find one with actual content.
+                val description = fetchDescriptionWithFallbacks(location)
                 // Sony Camera Remote API beta (Smart Remote Control) devices
                 // do NOT broadcast X_ScalarWebAPI_ActionList_URL in the SSDP
                 // response headers — they publish it inside the Description XML
@@ -136,6 +144,65 @@ object SsdpProbe {
         }
         return result
     }
+
+    /**
+     * Fetch the Description XML from the primary [location] URL, then try
+     * canonical variants when the primary either returns empty content or
+     * lacks ScalarWebAPI info. The SonyImagingDevice family is the reason
+     * this exists: their SSDP responses advertise a Push-role Description
+     * XML (e.g. DmsDescPush.xml) that is missing camera/avContent service
+     * declarations, while the Remote-role Description XML (DmsDescRmt.xml)
+     * on the same port contains them.
+     *
+     * Returns the first non-empty map fetched, preferring any map that
+     * already contains X_ScalarWebAPI_ActionList_URL over one that does not.
+     */
+    private fun fetchDescriptionWithFallbacks(location: String): Map<String, String> {
+        val primary = fetchDescriptionSafe(location)
+        if (primary.containsKey("X_ScalarWebAPI_ActionList_URL") || primary.isNotEmpty()) {
+            if (primary.containsKey("X_ScalarWebAPI_ActionList_URL")) return primary
+        }
+        for (variant in descriptionVariants(location)) {
+            val alt = fetchDescriptionSafe(variant)
+            if (alt.containsKey("X_ScalarWebAPI_ActionList_URL")) return alt
+        }
+        // Nothing better — return whatever primary gave us (even if sparse)
+        return primary
+    }
+
+    /**
+     * Build sibling-path variants of the primary Description XML URL.
+     * Order is conservative:
+     *   1. Push→Rmt (DmsDescPush.xml → DmsDescRmt.xml) — SonyImagingDevice
+     *   2. Push→Remote (DmsDescPush.xml → DmsDescRemote.xml) — some Sony models
+     *   3. .../Desc.xml — generic UPnP
+     *   4. .../DmsDesc.xml — Sony generic
+     */
+    private fun descriptionVariants(location: String): List<String> {
+        val url = runCatching { URL(location) }.getOrNull() ?: return emptyList()
+        val base = "${url.protocol}://${url.host}${if (url.port != -1) ":${url.port}" else ""}"
+        val path = url.path
+        val dir = path.substringBeforeLast('/')
+        val file = path.substringAfterLast('/', missingDelimiterValue = "")
+        val siblings = mutableListOf<String>()
+        // Push → Rmt (most common SonyImagingDevice pattern)
+        siblings += "$dir/${file.replace("Push", "Rmt")}"
+        // Push → Remote
+        siblings += "$dir/${file.replace("Push", "Remote")}"
+        // .../Desc.xml
+        siblings += "$dir/Desc.xml"
+        // .../DmsDesc.xml
+        siblings += "$dir/DmsDesc.xml"
+        // DmsDescPush.xml → DmsDesc.xml (strip role suffix)
+        if (file.isNotBlank() && file.contains("Push") or file.contains("Rmt")) {
+            siblings += "$dir/${file.replace("Push", "").replace("Rmt", "")}"
+        }
+        return siblings.distinct().map { sibling -> base + sibling }
+    }
+
+    /** Safe wrapper around [fetchDescription] that returns emptyMap() on any error. */
+    private fun fetchDescriptionSafe(location: String): Map<String, String> =
+        runCatching { fetchDescription(location) }.getOrDefault(emptyMap())
 
     private fun fetchDescription(location: String): Map<String, String> {
         val connection = URL(location).openConnection().apply {

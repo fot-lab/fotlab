@@ -42,16 +42,13 @@ object ListObjectsAction {
         parent: Long = PTP_PARENT_ROOT,
         filter: PtpMediaFilter = PtpMediaFilter.ALL,
         batchSize: Int = 500,
-    ): List<PtpObject> = when (ctx.path) {
-        TransportPath.HTTP_IP_SONY_NEX -> executeHttp(ctx, storageId, filter)
-        TransportPath.PTP_USB_SONY_0X92XX -> listObjectsSonyContentList(ctx, storageId, filter)
-        TransportPath.PTP_USB_STD_ISO,
-        TransportPath.PTP_IP_STD_ISO,
-        TransportPath.PTP_USB_CANON_0X91XX,
-        TransportPath.PTP_IP_CANON_0X91XX,
-        TransportPath.PTP_USB_NIKON_0X90XX,
-        TransportPath.PTP_IP_NIKON_0X90XX,
-        TransportPath.PTP_USB_FUJI_0XD2XX -> executePtpStandard(ctx, storageId, parent, filter, batchSize)
+    ): List<PtpObject> = when {
+        ctx.path.isHttp -> executeHttp(ctx, storageId, filter)
+        // Sony 0x92xx ContentList returns parent-sentinel (handles < 0) vs
+        // standard PTP ObjectHandles where root is handle=0 — dedicated routine.
+        ctx.path == TransportPath.PTP_USB_SONY_0X92XX -> listObjectsSonyContentList(ctx, storageId, filter)
+        ctx.path.isPtp  -> executePtpStandard(ctx, storageId, parent, filter, batchSize)
+        else -> error("Unknown TransportPath: ${ctx.path}")
     }
 
     // ── Standard PTP path (with vendor fallback from Opcodes table) ─────

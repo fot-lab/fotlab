@@ -14,18 +14,12 @@ import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
  */
 object DeleteAction {
 
-    suspend fun execute(ctx: CameraActionContext, handle: Long) = when (ctx.path) {
-        TransportPath.HTTP_IP_SONY_NEX -> throw UnsupportedOperationException(
+    suspend fun execute(ctx: CameraActionContext, handle: Long) = when {
+        ctx.path.isHttp -> throw UnsupportedOperationException(
             "Sony HTTP API does not support delete",
         )
-        TransportPath.PTP_USB_STD_ISO,
-        TransportPath.PTP_IP_STD_ISO,
-        TransportPath.PTP_USB_SONY_0X92XX,
-        TransportPath.PTP_USB_CANON_0X91XX,
-        TransportPath.PTP_IP_CANON_0X91XX,
-        TransportPath.PTP_USB_NIKON_0X90XX,
-        TransportPath.PTP_IP_NIKON_0X90XX,
-        TransportPath.PTP_USB_FUJI_0XD2XX -> executePtp(ctx, handle)
+        ctx.path.isPtp  -> executePtp(ctx, handle)
+        else -> error("Unknown TransportPath: ${ctx.path}")
     }
 
     private suspend fun executePtp(ctx: CameraActionContext, handle: Long) {

@@ -17,20 +17,14 @@ object CreateFolderAction {
         storageId: Long,
         parent: Long,
         name: String,
-    ): Long = when (ctx.path) {
-        TransportPath.HTTP_IP_SONY_NEX -> throw UnsupportedOperationException(
+    ): Long = when {
+        ctx.path.isHttp -> throw UnsupportedOperationException(
             "Sony HTTP API does not support folder creation",
         )
-        TransportPath.PTP_USB_SONY_0X92XX -> throw UnsupportedOperationException(
+        ctx.path == TransportPath.PTP_USB_SONY_0X92XX -> throw UnsupportedOperationException(
             "Sony 0x92xx has no folder creation API",
         )
-        TransportPath.PTP_USB_STD_ISO,
-        TransportPath.PTP_IP_STD_ISO,
-        TransportPath.PTP_USB_CANON_0X91XX,
-        TransportPath.PTP_IP_CANON_0X91XX,
-        TransportPath.PTP_USB_NIKON_0X90XX,
-        TransportPath.PTP_IP_NIKON_0X90XX,
-        TransportPath.PTP_USB_FUJI_0XD2XX -> {
+        ctx.path.isPtp  -> {
             val session = ctx.ptpSession ?: throw java.io.IOException("No PTP session")
             val result = session.execute(
                 code = io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpStd.SEND_OBJECT,
@@ -39,5 +33,6 @@ object CreateFolderAction {
             )
             result.phase2ObjectHandle ?: -1L
         }
+        else -> error("Unknown TransportPath: ${ctx.path}")
     }
 }
