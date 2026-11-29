@@ -2,6 +2,7 @@ package io.github.fotlab.fotlab.feature.camera.routine
 
 import android.content.Context
 import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDiscovery
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDevice
 import io.github.fotlab.fotlab.feature.camera.discovery.UsbCameraDiscovery
@@ -44,7 +45,7 @@ fun watchUsbHotPlug(
     context: Context,
     engine: CameraDiscovery,
     onAttached: () -> Unit,
-    onDetached: (CameraDevice.Usb) -> Unit,
+    onDetached: (UsbDevice) -> Unit,
 ): android.content.BroadcastReceiver {
     val receiver = engine.usbDiscovery.hotPlugReceiver(
         onAttached = { onAttached() },

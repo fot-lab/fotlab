@@ -62,6 +62,9 @@ interface HandleLinkBrokenCallbacks {
     /** Write the new connection state. */
     fun onState(state: CameraConnectionState)
 
+    /** The host's active connection is set to null before failLink runs. */
+    fun onActiveCleared()
+
     /** Kick off a reconnect attempt when the link was IP-based. */
     fun onStartReconnect(device: CameraDevice)
 

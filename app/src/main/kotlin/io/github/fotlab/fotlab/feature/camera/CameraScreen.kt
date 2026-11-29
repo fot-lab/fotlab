@@ -84,6 +84,8 @@ import io.github.fotlab.fotlab.feature.camera.model.PtpObject
 import io.github.fotlab.fotlab.feature.camera.model.PtpStorage
 import io.github.fotlab.fotlab.feature.camera.model.TransferProgress
 import io.github.fotlab.fotlab.feature.camera.model.TransferState
+import io.github.fotlab.fotlab.feature.camera.routine.CameraConnectionState
+import io.github.fotlab.fotlab.feature.camera.routine.CameraRetryState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch

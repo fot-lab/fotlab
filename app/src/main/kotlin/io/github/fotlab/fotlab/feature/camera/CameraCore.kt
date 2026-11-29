@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Process-wide facade for the camera feature.
@@ -260,6 +261,7 @@ object CameraCore {
                 handleLinkBroken(scope, label, object : io.github.fotlab.fotlab.feature.camera.routine.HandleLinkBrokenCallbacks {
                     override fun currentActive() = active
                     override fun onState(state: CameraConnectionState) { _state.value = state }
+                    override fun onActiveCleared() { active = null }
                     override fun onStartReconnect(d: CameraDevice) { startReconnectOn(d) }
                     override fun onRetryExhausted(d: CameraDevice) { _retryState.value = CameraRetryState.Exhausted(d) }
                     override fun onDaemonStop() { appContext?.let { CameraConnectionDaemon.stop(it) } }
