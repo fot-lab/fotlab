@@ -28,6 +28,9 @@ object UploadAction {
         source: InputStream,
         progress: (Long) -> Unit = {},
     ): Long = when {
+        ctx.path.isDlna -> throw UnsupportedOperationException(
+            "DLNA ContentDirectory is read-only — upload not supported",
+        )
         ctx.path.isHttp -> throw UnsupportedOperationException(
             "Sony HTTP paths do not support upload",
         )

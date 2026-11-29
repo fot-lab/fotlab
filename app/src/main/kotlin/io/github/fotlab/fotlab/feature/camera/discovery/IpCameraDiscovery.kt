@@ -67,8 +67,10 @@ class IpCameraDiscovery(private val context: Context) {
                 // speaking PTP/IP over TCP; the ActionList_URL, by contrast,
                 // names a concrete HTTP endpoint that exists.
                 val mergedActionListUrl = existing.actionListUrl ?: device.actionListUrl
+                val mergedDlnaControlUrl = existing.dlnaControlUrl ?: device.dlnaControlUrl
                 val transportKind = when {
                     mergedActionListUrl != null -> TransportKind.HTTP_SONY
+                    mergedDlnaControlUrl != null -> TransportKind.DLNA
                     device.transportKind == TransportKind.HTTP_SONY ||
                         existing.transportKind == TransportKind.HTTP_SONY -> TransportKind.HTTP_SONY
                     else -> TransportKind.PTP
@@ -80,6 +82,7 @@ class IpCameraDiscovery(private val context: Context) {
                     port = if (existing.port != 15740) existing.port else device.port,
                     sources = (existing.sources + device.sources).distinct(),
                     actionListUrl = mergedActionListUrl,
+                    dlnaControlUrl = mergedDlnaControlUrl,
                     transportKind = transportKind,
                     discoveryDump = existing.discoveryDump + device.discoveryDump,
                 )

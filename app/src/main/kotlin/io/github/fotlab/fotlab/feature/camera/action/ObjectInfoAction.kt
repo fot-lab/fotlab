@@ -17,9 +17,8 @@ import java.nio.ByteOrder
 object ObjectInfoAction {
 
     suspend fun execute(ctx: CameraActionContext, handle: Long): PtpObjectInfo = when {
-        ctx.path.isHttp -> throw UnsupportedOperationException(
-            "Sony HTTP has no separate objectInfo — use list response",
-        )
+        ctx.path.isDlna -> throw UnsupportedOperationException("DLNA ContentDirectory has no separate objectInfo — use list response")
+        ctx.path.isHttp -> throw UnsupportedOperationException("Sony HTTP has no separate objectInfo — use list response")
         ctx.path.isPtp  -> executePtp(ctx, handle)
         else -> error("Unknown TransportPath: ${ctx.path}")
     }

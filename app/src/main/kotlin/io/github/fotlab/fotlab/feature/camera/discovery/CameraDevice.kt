@@ -5,11 +5,11 @@ import io.github.fotlab.fotlab.feature.camera.model.CameraLink
 
 /**
  * Upper-layer protocol spoken over the link. A USB link always uses PTP; an IP
- * link may speak PTP/IP (the default for Canon, Nikon, Sony wireless) or Sony's
- * HTTP API (`urn:schemas-sony-com:service:ScalarWebAPI:1`) used by older Sony
- * Cyber-shot / Handycam models.
+ * link may speak PTP/IP (the default for Canon, Nikon, Sony wireless), Sony's
+ * HTTP API (`urn:schemas-sony-com:service:ScalarWebAPI:1`), or DLNA MediaServer
+ * ContentDirectory browsing (Sony "Share" mode, ILCE-7R).
  */
-enum class TransportKind { PTP, HTTP_SONY }
+enum class TransportKind { PTP, HTTP_SONY, DLNA }
 
 /** A camera found by one of the discovery bearers. */
 sealed class CameraDevice {
@@ -43,7 +43,9 @@ sealed class CameraDevice {
         val friendlyName: String? = null,
         /** Sony HTTP API base URL (from SSDP `ActionList_URL`). Non-null implies [transportKind] is [TransportKind.HTTP_SONY]. */
         val actionListUrl: String? = null,
-        /** Upper-layer protocol; defaults to PTP/IP, may be HTTP_SONY for older Sony IP cameras. */
+        /** Full URL to the DLNA MediaServer ContentDirectory SOAP control endpoint — e.g. `http://10.0.0.1:64321/upnp/control/ContentDirectory`. */
+        val dlnaControlUrl: String? = null,
+        /** Upper-layer protocol; defaults to PTP/IP, may be HTTP_SONY or DLNA. */
         val transportKind: TransportKind = TransportKind.PTP,
         /** Raw discovery response fragments from every bearer that answered this host, for diagnostics on connect failure. */
         val discoveryDump: List<String> = emptyList(),
@@ -65,6 +67,8 @@ data class DiscoveredIpDevice(
     val sources: List<String> = emptyList(),
     /** Sony HTTP API base URL extracted from SSDP `X_ScalarWebAPI_ActionList_URL`. */
     val actionListUrl: String? = null,
+    /** Full URL to the DLNA ContentDirectory SOAP control endpoint. */
+    val dlnaControlUrl: String? = null,
     /** Upper-layer protocol negotiated at discovery time. */
     val transportKind: TransportKind = TransportKind.PTP,
     /** One free-form block per discovery source, containing every header / record the camera sent — for diagnostics on connect failure. */

@@ -28,6 +28,7 @@ object DownloadAction {
         output: OutputStream,
         progress: (Long) -> Unit = {},
     ): Long = when {
+        ctx.path.isDlna -> executeDlna(ctx, handle, output, progress)
         ctx.path.isHttp -> executeHttp(ctx, handle, output, progress)
         ctx.path.isPtp  -> executePtp(ctx, handle, totalBytes, output, progress)
         else -> error("Unknown TransportPath: ${ctx.path}")
@@ -83,6 +84,30 @@ object DownloadAction {
         val url = urls.bestUrl
             ?: throw IOException("Sony HTTP object $handle has no downloadable URL")
         val bytes = SonyHttpExecutor.download(ctx, url)
+        output.write(bytes); output.flush()
+        progress(bytes.size.toLong())
+        return bytes.size.toLong()
+    }
+
+    /** DLNA download — resolve the DIDL objectId for this handle, BrowseMetadata
+     *  to get the first `<res>` URL, then plain HTTP GET the whole file. */
+    private suspend fun executeDlna(
+        ctx: CameraActionContext,
+        handle: Long,
+        output: OutputStream,
+        progress: (Long) -> Unit,
+    ): Long {
+        val objectId = ctx.dlnaParentId(handle)
+            ?: throw IOException("No DLNA objectId cached for handle $handle")
+        val transport = ctx.dlnaTransport
+            ?: error("DLNA transport missing")
+        val result = transport.browse(objectId = objectId, browseFlag = "BrowseMetadata",
+            startingIndex = 0, requestedCount = 1)
+        val entry = result.entries.firstOrNull()
+            ?: throw IOException("DLNA BrowseMetadata returned no result for $objectId")
+        val url = entry.resourceUrls.firstOrNull()
+            ?: throw IOException("DLNA item $objectId has no resource URL")
+        val bytes = io.github.fotlab.fotlab.feature.camera.transport.DlnaHttp.download(url)
         output.write(bytes); output.flush()
         progress(bytes.size.toLong())
         return bytes.size.toLong()

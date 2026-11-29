@@ -32,8 +32,11 @@ enum class TransportPath(
     PTP_IP_STD_ISO( Transport.PTP, Link.IP,  Vendor.STD, Segment.ISO),
 
     // ── Sony ─────────────────────────────────────────────────────────
-    PTP_USB_SONY_0X92XX(     Transport.PTP, Link.USB, Vendor.SONY,   Segment.SONY_0X92XX),
-    HTTP_IP_SONY_NEX(        Transport.HTTP, Link.IP,  Vendor.SONY,   Segment.NEX),
+    PTP_USB_SONY_0X92XX( Transport.PTP, Link.USB, Vendor.SONY, Segment.SONY_0X92XX),
+    HTTP_IP_SONY_NEX(    Transport.HTTP, Link.IP,  Vendor.SONY, Segment.NEX),
+    // Sony "Share" mode (DmsDescPush.xml) — DLNA MediaServer, no ScalarWebAPI.
+    // Browsing/download via ContentDirectory SOAP over HTTP.
+    DLNA_IP_SONY_NEX(    Transport.DLNA, Link.IP,  Vendor.SONY, Segment.CONTENT_DIRECTORY),
 
     // ── Canon — 0x91xx works on both USB and PTP/IP ───────────────────
     PTP_USB_CANON_0X91XX(Transport.PTP, Link.USB, Vendor.CANON, Segment.CANON_0X91XX),
@@ -51,6 +54,7 @@ enum class TransportPath(
 
     val isPtp:   Boolean get() = transport == Transport.PTP
     val isHttp:  Boolean get() = transport == Transport.HTTP
+    val isDlna:  Boolean get() = transport == Transport.DLNA
     val isUsb:   Boolean get() = link == Link.USB
     val isIp:    Boolean get() = link == Link.IP
 
@@ -63,13 +67,14 @@ enum class TransportPath(
         if (isPtp && ptpStdOnly) Segment.ISO else segment
 }
 
-enum class Transport { PTP, HTTP }
+enum class Transport { PTP, HTTP, DLNA }
 enum class Link     { USB, IP }
 enum class Vendor   { STD, SONY, CANON, NIKON, FUJIFILM }
 enum class Segment  {
     ISO,            // Generic ISO 15740 standard commands
     SONY_0X92XX,    // Sony USB vendor block (0x9202-0x9250)
     NEX,            // Sony NEX HTTP ScalarWebAPI (JSON-RPC 2.0 over POST)
+    CONTENT_DIRECTORY, // UPnP MediaServer ContentDirectory (HTTP SOAP, generic DLNA)
     CANON_0X91XX,   // Canon vendor block (0x9101-0x917A), works on USB + IP
     NIKON_0X90XX,   // Nikon vendor block (0x90C4-0x9431), works on USB + IP
     FUJI_0XD2XX,    // Fuji USB vendor block (0xD212-0xDF01)

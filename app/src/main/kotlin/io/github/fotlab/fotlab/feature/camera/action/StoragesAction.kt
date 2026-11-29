@@ -21,6 +21,7 @@ import kotlinx.coroutines.delay
 object StoragesAction {
 
     suspend fun execute(ctx: CameraActionContext): List<PtpStorage> = when {
+        ctx.path.isDlna -> executeDlna(ctx)
         ctx.path.isHttp -> executeHttp(ctx)
         ctx.path.isPtp  -> executePtp(ctx)
         else -> error("Unknown TransportPath: ${ctx.path}")
@@ -90,6 +91,25 @@ object StoragesAction {
             }
         }
         return storages
+    }
+
+    // ── DLNA path (ContentDirectory SOAP) ───────────────────────────────
+
+    /** DLNA MediaServer has no "multiple storages" concept — the entire
+     *  ContentDirectory (root "0") is one synthetic storage. Browse(0)
+     *  yields top-level folders and images directly. */
+    private suspend fun executeDlna(ctx: CameraActionContext): List<PtpStorage> {
+        val transport = ctx.dlnaTransport
+            ?: error("DLNA transport missing")
+        val result = transport.browse(objectId = "0", browseFlag = "BrowseDirectChildren",
+            startingIndex = 0, requestedCount = 1)
+        if (result.entries.isEmpty() && result.totalMatched == 0) {
+            // Device answered with empty root — still return the synthetic storage
+            return listOf(PtpStorage(id = 1, description = "DLNA MediaServer"))
+        }
+        val name = result.entries.firstOrNull { it.type == DlnaEntry.Type.CONTAINER }
+            ?.title?.takeIf { it.isNotBlank() } ?: "DLNA MediaServer"
+        return listOf(PtpStorage(id = 1, description = name))
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────

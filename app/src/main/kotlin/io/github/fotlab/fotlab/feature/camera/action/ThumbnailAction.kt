@@ -13,10 +13,13 @@ import java.io.IOException
 object ThumbnailAction {
 
     suspend fun execute(ctx: CameraActionContext, handle: Long): ByteArray = when {
+        ctx.path.isDlna -> executeDlna(ctx, handle)
         ctx.path.isHttp -> executeHttp(ctx, handle)
         ctx.path.isPtp  -> executePtp(ctx, handle)
         else -> error("Unknown TransportPath: ${ctx.path}")
     }
+
+    // ── PTP path ─────────────────────────────────────────────────────────
 
     private suspend fun executePtp(ctx: CameraActionContext, handle: Long): ByteArray {
         val pair = Opcodes.thumbnail(ctx)
@@ -28,6 +31,8 @@ object ThumbnailAction {
         return result.data ?: throw IOException("Device returned no thumbnail for $handle")
     }
 
+    // ── HTTP path ────────────────────────────────────────────────────────
+
     private suspend fun executeHttp(ctx: CameraActionContext, handle: Long): ByteArray {
         val urls = ctx.objectUrlCache[handle]
             ?: throw IllegalStateException(
@@ -36,5 +41,24 @@ object ThumbnailAction {
         val url = urls.thumbnailUrl
             ?: throw IOException("Sony HTTP object $handle has no thumbnailUrl")
         return SonyHttpExecutor.download(ctx, url)
+    }
+
+    // ── DLNA path ────────────────────────────────────────────────────────
+
+    /** DLNA DIDL items may have multiple `<res>` elements; the second one
+     *  is typically the thumbnail. Fall back to the raw URL if none found. */
+    private suspend fun executeDlna(ctx: CameraActionContext, handle: Long): ByteArray {
+        val objectId = ctx.dlnaParentId(handle)
+            ?: throw IOException("No DLNA objectId cached for handle $handle")
+        val transport = ctx.dlnaTransport
+            ?: error("DLNA transport missing")
+        val result = transport.browse(objectId = objectId, browseFlag = "BrowseMetadata",
+            startingIndex = 0, requestedCount = 1)
+        val entry = result.entries.firstOrNull()
+            ?: throw IOException("DLNA BrowseMetadata returned no result for $objectId")
+        // Pick first non-raw res URL as thumbnail fallback
+        val url = entry.resourceUrls.firstOrNull()
+            ?: throw IOException("DLNA item $objectId has no resource URL")
+        return DlnaHttp.download(url)
     }
 }

@@ -43,6 +43,7 @@ object ListObjectsAction {
         filter: PtpMediaFilter = PtpMediaFilter.ALL,
         batchSize: Int = 500,
     ): List<PtpObject> = when {
+        ctx.path.isDlna -> executeDlna(ctx, storageId, parent, filter)
         ctx.path.isHttp -> executeHttp(ctx, storageId, filter)
         // Sony 0x92xx ContentList returns parent-sentinel (handles < 0) vs
         // standard PTP ObjectHandles where root is handle=0 — dedicated routine.
@@ -165,6 +166,62 @@ object ListObjectsAction {
             }
         }
         return result
+    }
+
+    // ── DLNA path (ContentDirectory SOAP) ───────────────────────────────
+
+    /** Browse the ContentDirectory. [parent] maps to objectId: PTP root → "0";
+     *  non-root [parent] is treated as a synthetic handle we made in a
+     *  previous DLNA Browse — we look up the original DIDL objectId from
+     *  the parent → objectId map built during the first listing. */
+    private suspend fun executeDlna(
+        ctx: CameraActionContext,
+        storageId: Long,
+        parent: Long,
+        filter: PtpMediaFilter,
+    ): List<PtpObject> {
+        val transport = ctx.dlnaTransport
+            ?: error("DLNA transport missing")
+        // PTP root = Browse objectId "0" (the only storage in DLNA world)
+        // Non-root parent = lookup original DIDL objectId from ctx.objectUrlCache...
+        // Actually we use a separate DlnaParentCache for this — see below.
+        val objectId = if (parent == PTP_PARENT_ROOT) "0" else {
+            ctx.dlnaParentId(parent) ?: "0"
+        }
+        val result = transport.browse(objectId = objectId, browseFlag = "BrowseDirectChildren",
+            startingIndex = 0, requestedCount = 100)
+        return result.entries.mapNotNull { entry ->
+            val handle = ctx.objectIdToHandle(entry.objectId)
+            ctx.cacheHandleObjectId(handle, entry.objectId)
+            when (entry.type) {
+                DlnaEntry.Type.CONTAINER -> PtpObject(
+                    handle = handle, name = entry.title.ifBlank { handle.toString() },
+                    format = PtpFormats.ASSOCIATION, sizeBytes = 0L,
+                    storageId = storageId, parent = parent, hasThumbnail = false,
+                )
+                DlnaEntry.Type.ITEM -> {
+                    val format = dlnaMimeTypeToPtpFormat(entry.mimeType)
+                    val accepted = filter == PtpMediaFilter.ALL || filter.accepts(format)
+                    if (!accepted) null else PtpObject(
+                        handle = handle, name = entry.suggestedFilename,
+                        format = format, sizeBytes = 0L,
+                        storageId = storageId, parent = parent, hasThumbnail = entry.resourceUrls.size > 1,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun dlnaMimeTypeToPtpFormat(mime: String?): Int = when {
+        mime == null -> PtpFormats.JPEG
+        mime.contains("jpeg") || mime.contains("jpg") -> PtpFormats.JPEG
+        mime.contains("png") -> PtpFormats.PNG
+        mime.contains("tiff") -> PtpFormats.TIFF
+        mime.contains("gif") -> PtpFormats.GIF
+        mime.contains("raw") -> 0x9004 // Sony ARW (generic raw)
+        mime.contains("mp4") -> 0x9582 // MP4 video
+        mime.contains("mpeg") -> 0x9580 // MPEG
+        else -> PtpFormats.JPEG
     }
 
     // ── HTTP path (Sony NEX ScalarWebAPI) ───────────────────────────────

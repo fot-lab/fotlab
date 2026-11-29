@@ -13,6 +13,7 @@ import io.github.fotlab.fotlab.feature.camera.protocol.PtpDeviceIdentity
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpSession
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpTransport
 import io.github.fotlab.fotlab.feature.camera.protocol.CameraLinkException
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaContentDirectoryTransport
 import io.github.fotlab.fotlab.feature.camera.transport.IpPtpTransport
 import io.github.fotlab.fotlab.feature.camera.protocol.SonyHttpSession
 import io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport
@@ -149,6 +150,53 @@ suspend fun connectHttpSony(
 }
 
 /**
+ * Open a DLNA MediaServer ContentDirectory HTTP SOAP session.
+ *
+ * This path handles Sony "Share" mode (DmsDescPush.xml) cameras like the
+ * ILCE-7R — they expose a pure DLNA MediaServer (deviceType MediaServer:1)
+ * with no ScalarWebAPI service. Browsing/download goes through ContentDirectory
+ * SOAP Browse responses containing DIDL-Lite XML.
+ *
+ * [connectUrl] is the SOAP control endpoint URL parsed from the camera's
+ * Description XML `<service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>` block.
+ *
+ * We validate by issuing a real Browse request (ObjectID="0", one entry) —
+ * this exercises the full HTTP/HTTPSOAP/DIDL parsing stack. If this fails,
+ * the fallback loop catches it and moves to the next candidate.
+ */
+suspend fun connectDlnaContentDirectory(
+    device: CameraDevice.Ip,
+    profile: CameraProfile,
+    context: Context,
+    controlUrl: String,
+    scope: CoroutineScope,
+    onLinkBroken: (String) -> Unit,
+): ActiveConnection {
+    val transport = DlnaContentDirectoryTransport(controlUrl)
+    transport.onLinkBroken = { onLinkBroken(transport.label) }
+
+    // Validate the link with a real Browse call — covers TCP refused →
+    // HTTP 404 → SOAP error → DIDL-Lite parse failure → success.
+    transport.browse(objectId = "0", browseFlag = "BrowseDirectChildren",
+        startingIndex = 0, requestedCount = 1)
+
+    val path = TransportPath.DLNA_IP_SONY_NEX
+    val routine = CameraRoutine.forDlna(
+        transport = transport,
+        path = path,
+        profile = profile,
+    )
+    val eventJob = scope.launch { /* no-op: DLNA has no event stream */ }
+    return ActiveConnection(
+        device = device,
+        routine = routine,
+        repository = CameraFileRepository(context, routine),
+        eventJob = eventJob,
+        dlnaTransport = transport,
+    )
+}
+
+/**
  * Try every plausible transport path for an IP camera in order:
  *   1. PTP/IP standard (CIPA type-12, port 15740 or discovery-reported port)
  *   2. PTP/IP Fuji WiFi (CIPA type-11, ports 55740/55741, extended init)
@@ -207,6 +255,17 @@ suspend fun connectIpWithFallback(
         }.onSuccess { return it to null }
             .onFailure { errors.add("Sony HTTP ($baseUrl): ${it.message}") }
     }
+
+    // Variant 4 — DLNA MediaServer ContentDirectory. This is the path for
+    // cameras that announce themselves as pure DLNA MediaServer devices
+    // (deviceType MediaServer:1, no ScalarWebAPI service) — e.g. Sony ILCE-7R
+    // "Share" mode. The SOAP controlURL is parsed from the Description XML.
+    runCatching {
+        val controlUrl = device.dlnaControlUrl
+            ?: "http://${device.host}:${device.port}/upnp/control/ContentDirectory"
+        connectDlnaContentDirectory(device, profile, context, controlUrl, scope, onLinkBroken)
+    }.onSuccess { return it to null }
+        .onFailure { errors.add("DLNA ContentDirectory (${device.dlnaControlUrl ?: "http://${device.host}:${device.port}/upnp/control/ContentDirectory"}): ${it.message}") }
 
     throw CameraLinkException(
         "All IP transport variants failed:\n${errors.joinToString("\n")}",

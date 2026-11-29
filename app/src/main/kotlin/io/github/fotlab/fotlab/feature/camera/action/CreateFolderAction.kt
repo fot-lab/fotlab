@@ -18,6 +18,7 @@ object CreateFolderAction {
         parent: Long,
         name: String,
     ): Long = when {
+        ctx.path.isDlna -> throw UnsupportedOperationException("DLNA ContentDirectory does not support folder creation")
         ctx.path.isHttp -> throw UnsupportedOperationException(
             "Sony HTTP API does not support folder creation",
         )

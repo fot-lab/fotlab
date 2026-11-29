@@ -43,14 +43,17 @@ class ActiveConnection(
     val routine: CameraRoutine,
     val repository: io.github.fotlab.fotlab.feature.camera.CameraFileRepository,
     val eventJob: kotlinx.coroutines.Job,
-    /** PTP session when [routine.protocol] is PTP, null for HTTP. */
+    /** PTP session when [routine.path.isPtp], null for HTTP / DLNA. */
     val ptpSession: PtpSession? = null,
-    /** HTTP transport when [routine.protocol] is HTTP_SONY, null for PTP. */
+    /** HTTP transport when [routine.path.isHttp], null otherwise. */
     val httpTransport: io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport? = null,
+    /** DLNA ContentDirectory transport when [routine.path.isDlna], null otherwise. */
+    val dlnaTransport: io.github.fotlab.fotlab.feature.camera.transport.DlnaContentDirectoryTransport? = null,
 ) {
-    /** Close whatever transport is alive — PTP or HTTP, both branches are no-op-safe. */
+    /** Close whatever transport is alive — PTP / HTTP / DLNA, all no-op-safe. */
     suspend fun closeAll() {
         ptpSession?.close()
         httpTransport?.close()
+        dlnaTransport?.close()
     }
 }

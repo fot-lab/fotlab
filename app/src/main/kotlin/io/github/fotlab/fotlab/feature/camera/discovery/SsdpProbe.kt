@@ -83,33 +83,32 @@ object SsdpProbe {
                 // header if present, otherwise fall back to the XML value.
                 val actionListUrl = extractActionListUrl(headers)
                     ?: description["X_ScalarWebAPI_ActionList_URL"]
+                val dlnaControlUrl = description["dlna_control_url"]
                 val friendlyName = description["friendlyName"] ?: ""
                 val modelName = description["modelName"]
                 val manufacturer = description["manufacturer"]?.trim()?.ifBlank { null }
                     ?: BrandMatcher.matchFromNames(friendlyName, modelName, host)
 
-                // HTTP_SONY is an authoritative claim: the camera published its
-                // ScalarWebAPI base URL in the SSDP response headers. Every host
-                // that answered with DigitalImaging earlier already lives in `found`;
-                // we merge the two claims — HTTP wins because the camera explicitly
-                // told us how to reach its HTTP API, whereas DigitalImaging was just
-                // a UPnP service announcement that may or may not actually speak PTP.
+                // Transport priority: HTTP_SONY > UPNP > PTP.
+                // HTTP_SONY is the camera explicitly giving us its Sony HTTP
+                // API base URL — most capable path.
+                // UPNP means we found a UPnP ContentDirectory controlURL in
+                // a MediaServer deviceType (e.g. Sony ILCE-7R Share mode).
+                // PTP is the safe fallback.
                 val existing = found[host]
-                val transportKind = if (actionListUrl != null) {
-                    TransportKind.HTTP_SONY
-                } else {
-                    existing?.transportKind ?: TransportKind.PTP
+                val transportKind = when {
+                    actionListUrl != null -> TransportKind.HTTP_SONY
+                    dlnaControlUrl != null -> TransportKind.DLNA
+                    else -> existing?.transportKind ?: TransportKind.PTP
                 }
                 val merged = DiscoveredIpDevice(
                     host = host,
                     name = friendlyName.ifBlank { existing?.name.orEmpty() },
                     manufacturer = manufacturer ?: existing?.manufacturer,
                     model = modelName ?: existing?.model,
-                    // Do NOT override port — it stays at default (15740) so
-                    // PTP fallback tries the CIPA standard port. mDNS merge will
-                    // overwrite this with a real non-standard PTP port if found.
                     sources = listOf("ssdp"),
                     actionListUrl = actionListUrl ?: existing?.actionListUrl,
+                    dlnaControlUrl = dlnaControlUrl ?: existing?.dlnaControlUrl,
                     transportKind = transportKind,
                     discoveryDump = listOf(formatSsdpDump(host, headers, description, SEARCH_TARGETS)),
                 )
@@ -218,18 +217,52 @@ object SsdpProbe {
             // parser once FEATURE_PROCESS_NAMESPACES is on). Sony Description
             // XML nests X_ScalarWebAPI_ActionList_URL inside <av:X_ScalarWebAPI_Service>.
             val keys = setOf(
-                "friendlyName", "manufacturer", "modelName",
+                "friendlyName", "manufacturer", "modelName", "deviceType",
                 "X_ScalarWebAPI_ActionList_URL",
             )
             val values = LinkedHashMap<String, String>()
+            // Walk the XML once. In addition to the flat keys above, we also
+            // drill into each <service> block to find a ContentDirectory
+            // service (UPnP standard file browsing) so we can extract its
+            // <controlURL> for the SOAP endpoint.
+            var inService = false
+            var inContentDirectoryService = false
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
-                if (event == XmlPullParser.START_TAG && parser.name in keys) {
-                    val key = parser.name
-                    val text = parser.nextText()?.trim().orEmpty()
-                    if (text.isNotEmpty()) values.putIfAbsent(key, text)
-                    event = parser.eventType
-                    continue
+                if (event == XmlPullParser.START_TAG) {
+                    val name = parser.name
+                    when {
+                        name == "service" -> {
+                            inService = true
+                            inContentDirectoryService = false
+                        }
+                        inService && name == "serviceType" -> {
+                            val st = parser.nextText()?.trim().orEmpty()
+                            if (st.startsWith("urn:schemas-upnp-org:service:ContentDirectory:")) {
+                                inContentDirectoryService = true
+                            }
+                            event = parser.eventType
+                            continue
+                        }
+                        inContentDirectoryService && name == "controlURL" -> {
+                            val rel = parser.nextText()?.trim().orEmpty()
+                            val base = URL(location)
+                            val url = if (rel.startsWith("http")) rel else
+                                "${base.protocol}://${base.host}${if (base.port != -1) ":${base.port}" else ""}$rel"
+                            values.putIfAbsent("dlna_control_url", url)
+                            event = parser.eventType
+                            continue
+                        }
+                        name in keys -> {
+                            val text = parser.nextText()?.trim().orEmpty()
+                            if (text.isNotEmpty()) values.putIfAbsent(name, text)
+                            event = parser.eventType
+                            continue
+                        }
+                    }
+                } else if (event == XmlPullParser.END_TAG && parser.name == "service") {
+                    inService = false
+                    inContentDirectoryService = false
                 }
                 event = parser.next()
             }

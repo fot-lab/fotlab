@@ -146,5 +146,23 @@ class CameraRoutine private constructor(
             )
             return CameraRoutine(ctx)
         }
+
+        /** Build a routine for a DLNA ContentDirectory transport on the given [TransportPath].
+         *  ptpStdOnly is fixed to false — DLNA does not speak PTP. */
+        fun forDlna(
+            transport: io.github.fotlab.fotlab.feature.camera.transport.DlnaContentDirectoryTransport,
+            path: TransportPath,
+            profile: CameraProfile,
+        ): CameraRoutine {
+            require(path.isDlna) { "forDlna() requires a DLNA path, got $path" }
+            val ctx = CameraActionContext(
+                path = path,
+                ptpStdOnly = false,
+                ptpSession = null,
+                profile = profile,
+                dlnaTransport = transport,
+            )
+            return CameraRoutine(ctx)
+        }
     }
 }

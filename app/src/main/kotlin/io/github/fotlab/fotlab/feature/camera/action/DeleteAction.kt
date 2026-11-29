@@ -15,9 +15,8 @@ import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 object DeleteAction {
 
     suspend fun execute(ctx: CameraActionContext, handle: Long) = when {
-        ctx.path.isHttp -> throw UnsupportedOperationException(
-            "Sony HTTP API does not support delete",
-        )
+        ctx.path.isDlna -> throw UnsupportedOperationException("DLNA ContentDirectory does not support delete")
+        ctx.path.isHttp -> throw UnsupportedOperationException("Sony HTTP API does not support delete")
         ctx.path.isPtp  -> executePtp(ctx, handle)
         else -> error("Unknown TransportPath: ${ctx.path}")
     }

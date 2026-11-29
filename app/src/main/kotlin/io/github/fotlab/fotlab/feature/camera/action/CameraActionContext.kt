@@ -29,8 +29,10 @@ data class CameraActionContext(
     val ptpSession: PtpSession?,
     /** Camera profile with chunk sizes, GUID variant, raw opcode tuning. */
     val profile: CameraProfile,
-    /** HTTP transport — non-null when [path.isHttp], null for PTP. */
+    /** HTTP transport — non-null when [path.isHttp], null otherwise. */
     val httpTransport: io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport? = null,
+    /** DLNA ContentDirectory transport — non-null when [path.isDlna], null otherwise. */
+    val dlnaTransport: io.github.fotlab.fotlab.feature.camera.transport.DlnaContentDirectoryTransport? = null,
     /** URL cache populated by HTTP list; synthetic handle → SonyObjectUrls. */
     val objectUrlCache: ObjectUrlCache = ObjectUrlCache(),
 ) {
@@ -52,6 +54,7 @@ data class CameraActionContext(
             TransportPath.PTP_IP_NIKON_0X90XX,
             TransportPath.PTP_USB_FUJI_0XD2XX -> ptpSession?.label ?: "ptp"
             TransportPath.HTTP_IP_SONY_NEX -> httpTransport?.label ?: "sony-http"
+            TransportPath.DLNA_IP_SONY_NEX -> dlnaTransport?.label ?: "dlna-contentdirectory"
         }
 }
 
@@ -61,13 +64,58 @@ data class CameraActionContext(
  * already advertise these URLs inline — we fill this cache during
  * [ListObjectsAction.executeHttp] and later routines just read it.
  * PTP paths leave the cache empty.
+ *
+ * Also holds DLNA ContentDirectory objectId ↔ handle mapping — DLNA objectId
+ * is a DIDL-Lite string (e.g. "0", "1", "3$42") that we must remember to
+ * translate synthetic handles back into real ContentDirectory objectIds for
+ * subsequent Browse calls on sub-folders.
  */
 class ObjectUrlCache {
     private val entries = HashMap<Long, SonyHttpContentAdapter.SonyObjectUrls>()
     operator fun set(handle: Long, urls: SonyHttpContentAdapter.SonyObjectUrls) { entries[handle] = urls }
     operator fun get(handle: Long): SonyHttpContentAdapter.SonyObjectUrls? = entries[handle]
     fun clear() = entries.clear()
+
+    // ── DLNA objectId ↔ handle mapping ────────────────────────────────────
+
+    private val objectIdToHandle = HashMap<String, Long>()
+    private val handleToObjectId = HashMap<Long, String>()
+
+    /** Convert a DIDL-Lite [objectId] string to a stable Long handle. Uses a
+     *  monotonic counter for pure-numeric objectIds; FNV-1a hash otherwise.
+     *  Returns cached value if the objectId was already seen. */
+    fun dlnaObjectIdToHandle(objectId: String): Long =
+        objectIdToHandle.getOrPut(objectId) {
+            objectId.toLongOrNull()
+                ?: fnv1a(objectId)
+        }
+
+    /** Remember the handle → objectId mapping for reverse lookup later. */
+    fun dlnaCacheHandle(handle: Long, objectId: String) {
+        handleToObjectId[handle] = objectId
+        objectIdToHandle[objectId] = handle
+    }
+
+    /** Reverse: given a synthetic handle, recover the original DIDL objectId. */
+    fun dlnaHandleToObjectId(handle: Long): String? = handleToObjectId[handle]
+
+    private fun fnv1a(s: String): Long {
+        var hash = 0xcbf29ce484222325L
+        for (c in s) { hash = hash xor c.code; hash = (hash * 0x100000001b3L) }
+        return hash
+    }
 }
+
+// ── CameraActionContext DLNA helpers (delegate to objectUrlCache) ───────
+
+fun CameraActionContext.objectIdToHandle(objectId: String): Long =
+    objectUrlCache.dlnaObjectIdToHandle(objectId)
+
+fun CameraActionContext.cacheHandleObjectId(handle: Long, objectId: String) =
+    objectUrlCache.dlnaCacheHandle(handle, objectId)
+
+fun CameraActionContext.dlnaParentId(handle: Long): String? =
+    objectUrlCache.dlnaHandleToObjectId(handle)
 
 // ────────────────────────────────────────────────────────────────────────
 // PTP executor — standard-first + busy retry, all in one place
