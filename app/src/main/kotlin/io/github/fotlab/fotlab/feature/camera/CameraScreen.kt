@@ -97,6 +97,7 @@ import io.github.fotlab.fotlab.feature.camera.model.TransferState
 import io.github.fotlab.fotlab.feature.camera.routine.CameraConnectionState
 import io.github.fotlab.fotlab.feature.camera.routine.CameraRetryState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -386,10 +387,8 @@ fun CameraScreen() {
         }
         context.registerReceiver(receiver, filter)
         try {
-            while (true) {
-                // Keep the coroutine alive so the receiver stays registered.
-                kotlinx.coroutines.suspendCancellableCoroutine { }
-            }
+            // Keep the coroutine alive so the receiver stays registered.
+            awaitCancellation()
         } finally {
             context.unregisterReceiver(receiver)
         }
@@ -480,7 +479,7 @@ fun CameraScreen() {
                     gridEnabled = connected && storageView,
                     // sync has a purpose in every non-queue mode: discover when idle,
                     // re-read the current folder while connected.
-                    refreshEnabled = !queueMode,
+                    refreshEnabled = viewMode != CameraViewMode.QUEUE,
                     hasSelection = hasSelection,
                     deleteEnabled = connected && hasSelection && storageView,
                     uploadEnabled = connected && storageView,
