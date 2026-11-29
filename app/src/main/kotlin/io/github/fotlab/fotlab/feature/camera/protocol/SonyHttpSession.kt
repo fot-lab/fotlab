@@ -4,6 +4,7 @@ import io.github.fotlab.fotlab.feature.camera.discovery.CameraDevice
 import io.github.fotlab.fotlab.feature.camera.model.CameraEvent
 import io.github.fotlab.fotlab.feature.camera.model.CameraLinkException
 import io.github.fotlab.fotlab.feature.camera.profile.CameraProfile
+import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
 import io.github.fotlab.fotlab.feature.camera.transport.SonyHttpException
 import io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport
 import kotlinx.coroutines.Dispatchers
