@@ -269,11 +269,9 @@ object CameraCore {
             }
             val onEvent: (CameraEvent) -> Unit = { event -> scope.launch { _events.emit(event) } }
 
-            val result: Pair<ActiveConnection, PtpDeviceIdentity?>
-            val errors = mutableListOf<String>()
-            when (device) {
+            val (connection, identity) = when (device) {
                 // USB has exactly one transport path — no fallback.
-                is CameraDevice.Usb -> result = connectPtp(
+                is CameraDevice.Usb -> connectPtp(
                     device, engine, profile, context, scope,
                     ptpStdOnly = _settings.value.ptpStdOnly,
                     onLinkBroken = onLinkBroken,
@@ -281,29 +279,15 @@ object CameraCore {
                     lastEvent = _lastEvent,
                 ).let { it.first to it.second }
 
-                is CameraDevice.Ip -> result = connectIpWithFallback(
+                is CameraDevice.Ip -> connectIpWithFallback(
                     device, engine, profile, context, scope,
                     ptpStdOnly = _settings.value.ptpStdOnly,
                     onLinkBroken = onLinkBroken,
                     onEvent = onEvent,
                     lastEvent = _lastEvent,
-                    errors = errors,
+                    errors = mutableListOf(),
                 )
             }
-            if (errors.isNotEmpty()) {
-                val dumpBlock = when (device) {
-                    is CameraDevice.Ip -> device.discoveryDump.joinToString("\n\n")
-                    else -> null
-                }
-                val message = if (dumpBlock != null) {
-                    "$dumpBlock\n\n--- Connection attempts ---\n${errors.joinToString("\n")}"
-                } else {
-                    errors.joinToString("\n")
-                }
-                throw CameraLinkException(message)
-            }
-
-            val (connection, identity) = result
             active = connection
             reconnectJob?.cancel()
             reconnectJob = null
@@ -319,7 +303,18 @@ object CameraCore {
                 }
             }
         } catch (error: Throwable) {
-            _state.value = CameraConnectionState.Failed(device, error.message ?: error.toString())
+            // Prepend discovery context (SSDP/mDNS responses) to IP-device errors
+            // so the user can see what the camera announced before the transport
+            // layer failed. USB devices have no discovery dump — leave as-is.
+            val baseMessage = error.message ?: error.toString()
+            val fullMessage = when (device) {
+                is CameraDevice.Ip -> {
+                    val dump = device.discoveryDump.joinToString("\n\n")
+                    if (dump.isBlank()) baseMessage else "$dump\n\n--- $baseMessage"
+                }
+                else -> baseMessage
+            }
+            _state.value = CameraConnectionState.Failed(device, fullMessage)
             throw error
         }
     }

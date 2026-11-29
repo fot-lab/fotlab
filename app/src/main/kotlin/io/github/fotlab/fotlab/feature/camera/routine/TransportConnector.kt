@@ -12,6 +12,7 @@ import io.github.fotlab.fotlab.feature.camera.profile.CameraProfile
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpDeviceIdentity
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpSession
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpTransport
+import io.github.fotlab.fotlab.feature.camera.protocol.CameraLinkException
 import io.github.fotlab.fotlab.feature.camera.transport.IpPtpTransport
 import io.github.fotlab.fotlab.feature.camera.protocol.SonyHttpSession
 import io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport
@@ -207,5 +208,7 @@ suspend fun connectIpWithFallback(
             .onFailure { errors.add("Sony HTTP ($baseUrl): ${it.message}") }
     }
 
-    error("All transport variants failed")
+    throw CameraLinkException(
+        "All IP transport variants failed:\n${errors.joinToString("\n")}",
+    )
 }
