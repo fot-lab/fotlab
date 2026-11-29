@@ -178,13 +178,18 @@ suspend fun connectIpWithFallback(
     }.onSuccess { return it }
         .onFailure { errors.add("PTP/IP Fuji (port 55740): ${it.message}") }
 
-    // Variant 3 — Sony HTTP JSON-RPC.
+    // Variant 3 — Sony Camera Remote API beta (ScalarWebAPI) HTTP JSON-RPC.
+    // The API base URL has exactly two authoritative sources:
+    //   1. The X_ScalarWebAPI_ActionList_URL the camera announced over SSDP
+    //      (either in the headers or inside the UPnP Description XML) — this
+    //      is the most precise value, complete with the correct port.
+    //   2. Sony's canonical API port 10000 at /sony — Camera Remote API beta
+    //      always listens there when Smart Remote Control is active.
+    // Any other port (80, 8080, or device.port which is a PTP port) is a guess
+    // with no protocol basis — skip it.
     val httpCandidates = buildList {
         device.actionListUrl?.let { add(it) }
         add("http://${device.host}:10000/sony")
-        add("http://${device.host}:${device.port}/sony")
-        add("http://${device.host}/sony")
-        add("http://${device.host}:8080/sony")
     }
     for (baseUrl in httpCandidates) {
         runCatching {
