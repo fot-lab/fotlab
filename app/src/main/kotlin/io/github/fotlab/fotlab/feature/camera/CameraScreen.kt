@@ -772,10 +772,22 @@ fun CameraScreen() {
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = device.displayName,
-                                                        style = MaterialTheme.typography.bodyLarge,
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = device.displayName,
+                                                            style = MaterialTheme.typography.bodyLarge,
+                                                        )
+                                                        if (device is CameraDevice.Ip) {
+                                                            Text(
+                                                                text = device.host,
+                                                                style = MaterialTheme.typography.bodySmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                    }
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
