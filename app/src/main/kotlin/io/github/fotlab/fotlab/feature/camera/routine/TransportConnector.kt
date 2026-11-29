@@ -13,6 +13,7 @@ import io.github.fotlab.fotlab.feature.camera.protocol.PtpDeviceIdentity
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpSession
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpTransport
 import io.github.fotlab.fotlab.feature.camera.transport.IpPtpTransport
+import io.github.fotlab.fotlab.feature.camera.protocol.SonyHttpSession
 import io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport
 import io.github.fotlab.fotlab.feature.camera.transport.UsbPtpTransport
 import kotlinx.coroutines.CoroutineScope
@@ -120,18 +121,16 @@ suspend fun connectHttpSony(
     scope: CoroutineScope,
     onLinkBroken: (String) -> Unit,
 ): ActiveConnection {
-    // Cheap connectivity probe — SonyCamera Remote API beta is HTTP JSON-RPC
-    // (stateless, no init handshake like PTP), so we need an explicit probe
-    // here. Without it connectHttpSony "succeeds" on the wrong baseUrl and the
-    // user never sees the real connection refusal until the first API call.
-    val url = java.net.URL(baseUrl)
-    val socket = java.net.Socket()
-    runCatching { socket.connect(java.net.InetSocketAddress(url.host, url.port), 3_000) }
-        .onSuccess { socket.close() }
-        .getOrThrow()
-
     val transport = SonyHttpTransport(baseUrl)
     transport.onLinkBroken = { onLinkBroken(transport.label) }
+
+    // Validate the link with the real JSON-RPC handshake — Sony Camera Remote
+    // API beta has no explicit openSession call, but SonyHttpSession.open()
+    // issues getSchemeList + getApplicationInfo which covers every layer of
+    // the path: TCP refused → HTTP 404 → JSON-RPC error → success. If this
+    // fails the fallback loop catches it and moves to the next candidate.
+    SonyHttpSession(transport).open()
+
     val path = TransportPath.HTTP_IP_SONY_NEX
     val routine = CameraRoutine.forHttp(
         transport = transport,
