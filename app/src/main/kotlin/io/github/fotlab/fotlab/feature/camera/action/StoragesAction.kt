@@ -4,6 +4,7 @@ import io.github.fotlab.fotlab.feature.camera.model.PtpResponseException
 import io.github.fotlab.fotlab.feature.camera.model.PtpStorage
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpFuji
+import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpStd
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -61,10 +62,10 @@ object StoragesAction {
     }
 
     private suspend fun fetchStorageInfo(ctx: CameraActionContext, id: Long): PtpStorage = try {
-        val pair = Opcodes.objectInfo(ctx) // storage info shares the ISO GetStorageInfo opcode
-        val standard = pair.standard ?: io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpStd.GET_STORAGE_INFO
+        val pair = Opcodes.storageInfo(ctx)
+        val standard = pair.standard ?: PtpStd.GET_STORAGE_INFO
         val result = PtpExecutor.executeNoRetry(
-            ctx = ctx, standard = standard, vendor = null,
+            ctx = ctx, standard = standard, vendor = pair.vendor,
             params = intArrayOf(id.toPtpInt()), expectDataIn = true,
         )
         decodeStorageInfo(result.data, id)

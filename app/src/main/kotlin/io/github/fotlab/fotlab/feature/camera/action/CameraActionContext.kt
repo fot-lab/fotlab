@@ -286,6 +286,18 @@ object Opcodes {
         Segment.NEX           -> throw IllegalStateException("storages() called on HTTP path")
     }
 
+    /** GetStorageInfo — per-volume detail after GetStorageIDs gave us the IDs. */
+    fun storageInfo(ctx: CameraActionContext): Pair = when (ctx.segment) {
+        // PIMA 15740 §10.3.4: every manufacturer answers GET_STORAGE_INFO (0x1005)
+        // with a standard StorageInfo dataset. No vendor opcode family overrides it.
+        Segment.ISO,
+        Segment.SONY_0X92XX,
+        Segment.CANON_0X91XX,
+        Segment.NIKON_0X90XX,
+        Segment.FUJI_0XD2XX -> Pair(PtpStd.GET_STORAGE_INFO, null)
+        Segment.NEX -> throw IllegalStateException("storageInfo() called on HTTP path")
+    }
+
     /** GetObjectHandles / CONTENT_LIST for file listing. */
     fun objectHandles(ctx: CameraActionContext): Pair = when (ctx.segment) {
         Segment.ISO          -> Pair(PtpStd.GET_OBJECT_HANDLES, null)
