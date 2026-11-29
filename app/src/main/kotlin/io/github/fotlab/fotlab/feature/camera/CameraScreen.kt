@@ -8,9 +8,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
-import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
@@ -591,7 +589,7 @@ fun CameraScreen() {
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     }
-                    val wifiConnected = wifiStatus.enabled && wifiStatus.ssid != null
+                    val wifiConnected = wifiStatus.connected
                     val wifiColor = if (wifiConnected) {
                         MaterialTheme.colorScheme.primary
                     } else {
@@ -636,10 +634,13 @@ fun CameraScreen() {
                                 modifier = Modifier.size(18.dp),
                             )
                             Text(
-                                text = if (wifiConnected) {
-                                    stringResource(id = R.string.camera_wifi_connected, wifiStatus.ssid!!)
-                                } else {
-                                    stringResource(id = R.string.camera_wifi_disconnected)
+                                text = when {
+                                    wifiConnected && wifiStatus.ssid != null ->
+                                        stringResource(id = R.string.camera_wifi_connected, wifiStatus.ssid)
+                                    wifiConnected ->
+                                        stringResource(id = R.string.camera_wifi_connected_no_ssid)
+                                    else ->
+                                        stringResource(id = R.string.camera_wifi_disconnected)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = wifiColor,
@@ -1305,23 +1306,24 @@ private fun filterLabel(filter: PtpMediaFilter): Int = when (filter) {
 }
 
 /** Snapshot of the device's Wi-Fi state, for the idle connectivity row. */
-private data class WifiStatus(val enabled: Boolean, val ssid: String?)
+private data class WifiStatus(val enabled: Boolean, val connected: Boolean, val ssid: String?)
 
 /**
- * Reads the current Wi-Fi state. Returns a non-null SSID only when the device has an
- * active Wi-Fi connection (not just enabled) — the SSID is stripped of the surrounding
- * quotes Android's [WifiInfo.getSSID] always adds.
+ * Reads the current Wi-Fi state.
+ *
+ * [connected] is true when the device has an active Wi-Fi association — we check
+ * [WifiInfo.getNetworkId] (non -1 means associated) rather than SSID alone, because
+ * some Android versions / ROMs report `<unknown ssid>` even while the radio is
+ * connected. [ssid] is best-effort; null does *not* imply disconnected.
  */
 private fun readWifiStatus(context: Context): WifiStatus {
     val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        ?: return WifiStatus(enabled = false, ssid = null)
-    if (!wifiManager.isWifiEnabled) return WifiStatus(enabled = false, ssid = null)
-    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        wifiManager.connectionInfo
-    } else {
-        @Suppress("DEPRECATION")
-        wifiManager.connectionInfo
-    }
-    val ssid = info?.ssid?.takeIf { it != WifiManager.UNKNOWN_SSID }?.removeSurrounding("\"")
-    return WifiStatus(enabled = true, ssid = ssid)
+        ?: return WifiStatus(enabled = false, connected = false, ssid = null)
+    if (!wifiManager.isWifiEnabled) return WifiStatus(enabled = false, connected = false, ssid = null)
+    val info = @Suppress("DEPRECATION") wifiManager.connectionInfo
+    val connected = info != null && info.networkId != -1
+    val ssid = info?.ssid
+        ?.takeIf { it.isNotBlank() && it != WifiManager.UNKNOWN_SSID }
+        ?.removeSurrounding("\"")
+    return WifiStatus(enabled = true, connected = connected, ssid = ssid)
 }
