@@ -246,7 +246,7 @@ object SsdpProbe {
         searchTargets: List<String>,
     ): String = buildString {
         appendLine("=== SSDP (host=$host) ===")
-        appendLine("M-SEARCH targets:")
+        appendLine("M-SEARCH targets sent by client:")
         searchTargets.forEach { appendLine("  ST: $it") }
         appendLine()
         appendLine("Response headers:")

@@ -120,6 +120,16 @@ suspend fun connectHttpSony(
     scope: CoroutineScope,
     onLinkBroken: (String) -> Unit,
 ): ActiveConnection {
+    // Cheap connectivity probe — SonyCamera Remote API beta is HTTP JSON-RPC
+    // (stateless, no init handshake like PTP), so we need an explicit probe
+    // here. Without it connectHttpSony "succeeds" on the wrong baseUrl and the
+    // user never sees the real connection refusal until the first API call.
+    val url = java.net.URL(baseUrl)
+    val socket = java.net.Socket()
+    runCatching { socket.connect(java.net.InetSocketAddress(url.host, url.port), 3_000) }
+        .onSuccess { socket.close() }
+        .getOrThrow()
+
     val transport = SonyHttpTransport(baseUrl)
     transport.onLinkBroken = { onLinkBroken(transport.label) }
     val path = TransportPath.HTTP_IP_SONY_NEX
