@@ -1,11 +1,18 @@
 package io.github.fotlab.fotlab.feature.camera
 
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +44,10 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.UsbOff
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -46,7 +57,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
@@ -166,6 +176,9 @@ fun CameraScreen() {
     var pendingDuplicates by remember { mutableStateOf<DuplicatePrompt?>(null) }
     // The queue's multi-selection: the rows a long press picked.
     var queueSelection by remember { mutableStateOf<Set<Long>>(emptySet()) }
+
+    // Wi-Fi connectivity for the idle-state connectivity row.
+    var wifiStatus by remember { mutableStateOf(readWifiStatus(context)) }
 
     // The queue, read from the table — the same rows the transfer service works through.
     val queueBatches by CameraCore.queueBatches().collectAsState(initial = emptyList())
@@ -359,6 +372,29 @@ fun CameraScreen() {
         }
     }
 
+    // Wi-Fi state broadcast receiver — refreshes the connectivity row whenever Wi-Fi
+    // is toggled or the network switches. Registered for the lifetime of this screen.
+    LaunchedEffect(Unit) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, intent: Intent) {
+                wifiStatus = readWifiStatus(ctx)
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
+        }
+        context.registerReceiver(receiver, filter)
+        try {
+            while (true) {
+                // Keep the coroutine alive so the receiver stays registered.
+                kotlinx.coroutines.suspendCancellableCoroutine { }
+            }
+        } finally {
+            context.unregisterReceiver(receiver)
+        }
+    }
+
     BackHandler(enabled = drawerState.isOpen || path.isNotEmpty()) {
         scope.launch {
             when {
@@ -442,7 +478,9 @@ fun CameraScreen() {
                     queueSelectionActive = queueSelection.isNotEmpty(),
                     gridMode = gridMode,
                     gridEnabled = connected && storageView,
-                    refreshEnabled = connected && selectedStorage != null && storageView,
+                    // sync has a purpose in every non-queue mode: discover when idle,
+                    // re-read the current folder while connected.
+                    refreshEnabled = !queueMode,
                     hasSelection = hasSelection,
                     deleteEnabled = connected && hasSelection && storageView,
                     uploadEnabled = connected && storageView,
@@ -454,7 +492,18 @@ fun CameraScreen() {
                         }
                     },
                     onToggleGrid = { gridMode = !gridMode },
-                    onRefresh = { refreshCurrentFolder() },
+                    onRefresh = {
+                        if (connection is CameraConnectionState.Connected) {
+                            refreshCurrentFolder()
+                        } else {
+                            // Idle / Connecting / Failed — (re-)scan for cameras.
+                            errorMessage = null
+                            runCatching { CameraCore.discover() }
+                                .onFailure { error ->
+                                    errorMessage = error.message ?: error.toString()
+                                }
+                        }
+                    },
                     onSelectAll = {
                         // The trio acts on whichever list is on screen: the camera's files in
                         // the storage view, the queue's rows in the queue view.
@@ -532,11 +581,76 @@ fun CameraScreen() {
                         connection.device.displayName,
                     )
                 }
+
+                // Connectivity row — shown whenever there is no live camera session, so the user
+                // can see at a glance whether USB or Wi-Fi is available before they try to
+                // connect anything. Omitted while already connected to a camera.
+                if (connection !is CameraConnectionState.Connected) {
+                    val hasUsb = devices.any { it is CameraDevice.Usb }
+                    val usbColor = if (hasUsb) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    val wifiConnected = wifiStatus.enabled && wifiStatus.ssid != null
+                    val wifiColor = if (wifiConnected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (hasUsb) Icons.Filled.Usb else Icons.Filled.UsbOff,
+                                contentDescription = null,
+                                tint = usbColor,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = if (hasUsb) {
+                                    stringResource(id = R.string.camera_usb_connected)
+                                } else {
+                                    stringResource(id = R.string.camera_usb_disconnected)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = usbColor,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.clickable {
+                                context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (wifiConnected) Icons.Filled.Wifi else Icons.Filled.WifiOff,
+                                contentDescription = null,
+                                tint = wifiColor,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = if (wifiConnected) {
+                                    stringResource(id = R.string.camera_wifi_connected, wifiStatus.ssid!!)
+                                } else {
+                                    stringResource(id = R.string.camera_wifi_disconnected)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = wifiColor,
+                            )
+                        }
+                    }
+                }
+
                 Text(text = status, style = MaterialTheme.typography.titleMedium)
 
-                if (busy) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-                }
                 errorMessage?.let {
                     TextButton(onClick = { showErrorDialog = true }) {
                         Text(
@@ -714,19 +828,15 @@ fun CameraScreen() {
                                 }
                             }
                         } else {
-                            Text(
-                                text = stringResource(id = R.string.camera_section_devices),
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.padding(top = 16.dp),
-                            )
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 OutlinedTextField(
                                     value = hostInput,
                                     onValueChange = { hostInput = it },
-                                    label = { Text(text = stringResource(id = R.string.camera_hint_host)) },
+                                    label = { Text(text = stringResource(id = R.string.camera_section_manual)) },
+                                    placeholder = { Text(text = stringResource(id = R.string.camera_hint_host)) },
                                     modifier = Modifier.weight(1f),
                                     singleLine = true,
                                 )
@@ -739,21 +849,6 @@ fun CameraScreen() {
                                 }) {
                                     Text(text = stringResource(id = R.string.camera_action_add))
                                 }
-                            }
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        errorMessage = null
-                                        runCatching { CameraCore.discover() }.onFailure { error ->
-                                            errorMessage = error.message ?: error.toString()
-                                        }
-                                        busy = false
-                                    }
-                                },
-                                modifier = Modifier.padding(top = 8.dp),
-                            ) {
-                                Text(text = stringResource(id = R.string.camera_action_refresh))
                             }
 
                             LazyColumn(modifier = Modifier.fillMaxSize().padding(top = 8.dp)) {
@@ -1208,4 +1303,26 @@ private fun filterLabel(filter: PtpMediaFilter): Int = when (filter) {
     PtpMediaFilter.ALL -> R.string.camera_filter_all
     PtpMediaFilter.IMAGE -> R.string.camera_filter_image
     PtpMediaFilter.VIDEO -> R.string.camera_filter_video
+}
+
+/** Snapshot of the device's Wi-Fi state, for the idle connectivity row. */
+private data class WifiStatus(val enabled: Boolean, val ssid: String?)
+
+/**
+ * Reads the current Wi-Fi state. Returns a non-null SSID only when the device has an
+ * active Wi-Fi connection (not just enabled) — the SSID is stripped of the surrounding
+ * quotes Android's [WifiInfo.getSSID] always adds.
+ */
+private fun readWifiStatus(context: Context): WifiStatus {
+    val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        ?: return WifiStatus(enabled = false, ssid = null)
+    if (!wifiManager.isWifiEnabled) return WifiStatus(enabled = false, ssid = null)
+    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        wifiManager.connectionInfo
+    } else {
+        @Suppress("DEPRECATION")
+        wifiManager.connectionInfo
+    }
+    val ssid = info?.ssid?.takeIf { it != WifiManager.UNKNOWN_SSID }?.removeSurrounding("\"")
+    return WifiStatus(enabled = true, ssid = ssid)
 }

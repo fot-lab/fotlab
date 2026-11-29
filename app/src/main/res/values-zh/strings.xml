@@ -244,12 +244,17 @@
     <string name="camera_transfer_failed">传输失败</string>
     <string name="camera_transfer_cancelled">传输已取消</string>
     <string name="camera_transfer_progress">%1$s · %2$d%%</string>
+    <!-- screen: connectivity row (shown when idle, above status) -->
+    <string name="camera_usb_connected">USB 已连接</string>
+    <string name="camera_usb_disconnected">USB 未连接</string>
+    <string name="camera_wifi_connected">Wi-Fi · %1$s</string>
+    <string name="camera_wifi_disconnected">Wi-Fi 未连接</string>
     <!-- screen: labels -->
     <string name="camera_status_idle">未连接</string>
     <string name="camera_status_connecting">正在连接 %1$s</string>
     <string name="camera_status_connected">已连接 %1$s</string>
     <string name="camera_status_failed">连接 %1$s 失败</string>
-    <string name="camera_section_devices">相机设备</string>
+    <string name="camera_section_manual">手动输入</string>
     <string name="camera_source_ssdp">SSDP</string>
     <string name="camera_source_mdns">mDNS</string>
     <string name="camera_source_usb">USB</string>
