@@ -9,6 +9,7 @@ import io.github.fotlab.fotlab.feature.camera.model.PtpObjectInfo
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpSony
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaEntry
 import kotlinx.coroutines.delay
 
 /**
@@ -212,15 +213,15 @@ object ListObjectsAction {
         }
     }
 
-    private fun dlnaMimeTypeToPtpFormat(mime: String?): Int = when {
+    private fun dlnaMimeTypeToPtpFormat(mime: String?): Long = when {
         mime == null -> PtpFormats.JPEG
         mime.contains("jpeg") || mime.contains("jpg") -> PtpFormats.JPEG
         mime.contains("png") -> PtpFormats.PNG
         mime.contains("tiff") -> PtpFormats.TIFF
         mime.contains("gif") -> PtpFormats.GIF
-        mime.contains("raw") -> 0x9004 // Sony ARW (generic raw)
-        mime.contains("mp4") -> 0x9582 // MP4 video
-        mime.contains("mpeg") -> 0x9580 // MPEG
+        mime.contains("raw") -> 0x9004L // Sony ARW (generic raw)
+        mime.contains("mp4") -> 0x9582L // MP4 video
+        mime.contains("mpeg") -> 0x9580L // MPEG
         else -> PtpFormats.JPEG
     }
 

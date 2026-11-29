@@ -1,6 +1,7 @@
 package io.github.fotlab.fotlab.feature.camera.action
 
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaHttp
 import java.io.IOException
 
 /**

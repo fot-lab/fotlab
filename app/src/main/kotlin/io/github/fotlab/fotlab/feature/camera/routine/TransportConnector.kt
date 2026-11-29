@@ -9,10 +9,10 @@ import io.github.fotlab.fotlab.feature.camera.discovery.CameraDiscovery
 import io.github.fotlab.fotlab.feature.camera.model.CameraEvent
 import io.github.fotlab.fotlab.feature.camera.profile.CameraFamily
 import io.github.fotlab.fotlab.feature.camera.profile.CameraProfile
+import io.github.fotlab.fotlab.feature.camera.model.CameraLinkException
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpDeviceIdentity
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpSession
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpTransport
-import io.github.fotlab.fotlab.feature.camera.protocol.CameraLinkException
 import io.github.fotlab.fotlab.feature.camera.transport.DlnaContentDirectoryTransport
 import io.github.fotlab.fotlab.feature.camera.transport.IpPtpTransport
 import io.github.fotlab.fotlab.feature.camera.protocol.SonyHttpSession

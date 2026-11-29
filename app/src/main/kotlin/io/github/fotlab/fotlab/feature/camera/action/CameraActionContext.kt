@@ -100,8 +100,10 @@ class ObjectUrlCache {
     fun dlnaHandleToObjectId(handle: Long): String? = handleToObjectId[handle]
 
     private fun fnv1a(s: String): Long {
-        var hash = 0xcbf29ce484222325L
-        for (c in s) { hash = hash xor c.code; hash = (hash * 0x100000001b3L) }
+        // FNV-1a 64-bit offset basis (-3750763034362895835 signed = 0xcbf29ce484222325 unsigned)
+        // Written as signed decimal so Kotlin treats it as Long on all versions.
+        var hash = -3750763034362895835L
+        for (c in s) { hash = hash xor c.code.toLong(); hash = hash * 0x100000001b3L }
         return hash
     }
 }
@@ -343,7 +345,7 @@ object Opcodes {
         Segment.CANON_0X91XX,
         Segment.NIKON_0X90XX,
         Segment.FUJI_0XD2XX -> Pair(PtpStd.GET_STORAGE_INFO, null)
-        Segment.NEX -> throw IllegalStateException("storageInfo() called on HTTP path")
+        Segment.NEX, Segment.CONTENT_DIRECTORY -> throw IllegalStateException("storageInfo() called on HTTP path")
     }
 
     /** GetObjectHandles / CONTENT_LIST for file listing. */

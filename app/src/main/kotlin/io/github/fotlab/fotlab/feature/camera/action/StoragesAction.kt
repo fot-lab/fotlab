@@ -6,6 +6,7 @@ import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpFuji
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpStd
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaEntry
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.delay

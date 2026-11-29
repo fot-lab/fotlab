@@ -1,5 +1,6 @@
 package io.github.fotlab.fotlab.feature.camera.transport
 
+import android.util.Xml
 import io.github.fotlab.fotlab.feature.camera.model.CameraLinkException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -126,7 +127,7 @@ class DlnaContentDirectoryTransport(
         private const val CONNECT_TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 30_000
 
-        private const val SOAP_ENVELOPE = """
+        internal const val SOAP_ENVELOPE = """
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"
             s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
   <s:Body>
