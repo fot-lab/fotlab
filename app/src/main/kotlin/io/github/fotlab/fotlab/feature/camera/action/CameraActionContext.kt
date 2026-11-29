@@ -333,7 +333,7 @@ object Opcodes {
         Segment.CANON_0X91XX  -> Pair(PtpStd.GET_STORAGE_IDS, PtpCanon.STORAGE_IDS)
         Segment.NIKON_0X90XX  -> Pair(PtpStd.GET_STORAGE_IDS, null)
         Segment.FUJI_0XD2XX   -> Pair(PtpStd.GET_STORAGE_IDS, null)
-        Segment.NEX           -> throw IllegalStateException("storages() called on HTTP path")
+        Segment.NEX, Segment.CONTENT_DIRECTORY -> throw IllegalStateException("storages() called on HTTP path")
     }
 
     /** GetStorageInfo — per-volume detail after GetStorageIDs gave us the IDs. */
@@ -355,7 +355,7 @@ object Opcodes {
         Segment.CANON_0X91XX -> Pair(PtpStd.GET_OBJECT_HANDLES, PtpCanon.OBJECT_HANDLES)
         Segment.NIKON_0X90XX -> Pair(PtpStd.GET_OBJECT_HANDLES, PtpNikon.OBJECT_HANDLES)
         Segment.FUJI_0XD2XX  -> Pair(PtpStd.GET_OBJECT_HANDLES, null)
-        Segment.NEX          -> throw IllegalStateException("objectHandles() called on HTTP path")
+        Segment.NEX, Segment.CONTENT_DIRECTORY -> throw IllegalStateException("objectHandles() called on HTTP path")
     }
 
     /** GetObjectInfo — per-object metadata. */
@@ -365,7 +365,7 @@ object Opcodes {
         Segment.CANON_0X91XX -> Pair(PtpStd.GET_OBJECT_INFO, PtpCanon.OBJECT_INFO_EX)
         Segment.NIKON_0X90XX -> Pair(PtpStd.GET_OBJECT_INFO, null)
         Segment.FUJI_0XD2XX  -> Pair(PtpStd.GET_OBJECT_INFO, null)
-        Segment.NEX          -> throw IllegalStateException("objectInfo() called on HTTP path")
+        Segment.NEX, Segment.CONTENT_DIRECTORY -> throw IllegalStateException("objectInfo() called on HTTP path")
     }
 
     /** GetPartialObject — range download in chunks. */
@@ -375,7 +375,7 @@ object Opcodes {
         Segment.CANON_0X91XX -> Pair(PtpStd.GET_PARTIAL_OBJECT, PtpCanon.PARTIAL_OBJECT)
         Segment.NIKON_0X90XX -> Pair(PtpStd.GET_PARTIAL_OBJECT, PtpNikon.PARTIAL_OBJECT)
         Segment.FUJI_0XD2XX  -> Pair(PtpStd.GET_PARTIAL_OBJECT, PtpSony.PARTIAL_OBJECT /* placeholder */)
-        Segment.NEX          -> throw IllegalStateException("partialObject() called on HTTP path")
+        Segment.NEX, Segment.CONTENT_DIRECTORY -> throw IllegalStateException("partialObject() called on HTTP path")
     }
 
     /** GetThumb — thumbnail bytes. */
@@ -385,7 +385,7 @@ object Opcodes {
         Segment.CANON_0X91XX -> Pair(PtpStd.GET_THUMB, PtpCanon.THUMB)
         Segment.NIKON_0X90XX -> Pair(PtpStd.GET_THUMB, PtpNikon.THUMB)
         Segment.FUJI_0XD2XX  -> Pair(PtpStd.GET_THUMB, null)
-        Segment.NEX          -> throw IllegalStateException("thumbnail() called on HTTP path")
+        Segment.NEX, Segment.CONTENT_DIRECTORY -> throw IllegalStateException("thumbnail() called on HTTP path")
     }
 
     /** DeleteObject — remote delete. */
@@ -395,6 +395,6 @@ object Opcodes {
         Segment.CANON_0X91XX -> Pair(PtpStd.DELETE_OBJECT, null)
         Segment.NIKON_0X90XX -> Pair(PtpStd.DELETE_OBJECT, null)
         Segment.FUJI_0XD2XX  -> Pair(PtpStd.DELETE_OBJECT, null)
-        Segment.NEX          -> throw IllegalStateException("delete() called on HTTP path")
+        Segment.NEX, Segment.CONTENT_DIRECTORY -> throw IllegalStateException("delete() called on HTTP path")
     }
 }
