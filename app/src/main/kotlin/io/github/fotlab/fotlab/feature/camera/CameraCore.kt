@@ -435,11 +435,15 @@ object CameraCore {
             .onFailure { errors.add("PTP/IP Fuji (port 55740): ${it.message}") }
 
         // Variant 3 — Sony HTTP JSON-RPC. We always try this even when the
-        // camera did not advertise ScalarWebAPI: the discovered URL first, then
-        // common guessed paths on the same host. A "connection refused" here
-        // tells the user there is simply no HTTP listener on that host.
+        // camera did not advertise ScalarWebAPI: the discovered URL first,
+        // then Sony's canonical API port (10000, where Camera Remote API beta
+        // always listens), then common guessed paths on the same host.
         val httpCandidates = buildList {
             device.actionListUrl?.let { add(it) }
+            // Sony Camera Remote API beta (Smart Remote Control) exposes its
+            // HTTP JSON-RPC on port 10000 at /sony; the Location header port
+            // (e.g. 64321) is only the UPnP description endpoint.
+            add("http://${device.host}:10000/sony")
             add("http://${device.host}:${device.port}/sony")
             add("http://${device.host}/sony")
             add("http://${device.host}:8080/sony")

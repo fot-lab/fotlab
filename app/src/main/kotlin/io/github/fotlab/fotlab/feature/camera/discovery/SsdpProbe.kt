@@ -56,11 +56,25 @@ object SsdpProbe {
                     String(response.data, response.offset, response.length, StandardCharsets.UTF_8),
                 )
                 val location = headers["location"] ?: continue
-                val host = runCatching { URL(location).host }.getOrNull()
+                val locationUrl = runCatching { URL(location) }.getOrNull()
+                val host = locationUrl?.host
                     ?: response.address.hostAddress
                     ?: continue
+                // Do NOT use the Location URL's port as the camera port. The
+                // Location points to the UPnP Description XML endpoint (an HTTP
+                // URL), not the PTP port or the Sony HTTP API port. The real HTTP
+                // API base URL (e.g. http://host:10000/sony) lives inside the
+                // Description XML as X_ScalarWebAPI_ActionList_URL, which we
+                // parse below. device.port stays at the PTP default (15740)
+                // unless mDNS reported a non-standard PTP port.
                 val description = fetchDescription(location)
+                // Sony Camera Remote API beta (Smart Remote Control) devices
+                // do NOT broadcast X_ScalarWebAPI_ActionList_URL in the SSDP
+                // response headers — they publish it inside the Description XML
+                // under <av:X_ScalarWebAPI_ActionList_URL> instead. Prefer the
+                // header if present, otherwise fall back to the XML value.
                 val actionListUrl = extractActionListUrl(headers)
+                    ?: description["X_ScalarWebAPI_ActionList_URL"]
                 val friendlyName = description["friendlyName"] ?: ""
                 val modelName = description["modelName"]
                 val manufacturer = description["manufacturer"]?.trim()?.ifBlank { null }
@@ -83,6 +97,9 @@ object SsdpProbe {
                     name = friendlyName.ifBlank { existing?.name.orEmpty() },
                     manufacturer = manufacturer ?: existing?.manufacturer,
                     model = modelName ?: existing?.model,
+                    // Do NOT override port — it stays at default (15740) so
+                    // PTP fallback tries the CIPA standard port. mDNS merge will
+                    // overwrite this with a real non-standard PTP port if found.
                     sources = listOf("ssdp"),
                     actionListUrl = actionListUrl ?: existing?.actionListUrl,
                     transportKind = transportKind,
@@ -125,10 +142,18 @@ object SsdpProbe {
             connectTimeout = LOCATION_TIMEOUT_MS
             readTimeout = LOCATION_TIMEOUT_MS
         }
-        val parser = Xml.newPullParser()
+        val parser = Xml.newPullParser().apply {
+            setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
+        }
         connection.getInputStream().use { stream ->
             parser.setInput(stream, "UTF-8")
-            val keys = setOf("friendlyName", "manufacturer", "modelName")
+            // Keys matched by local name (namespace prefix stripped by the
+            // parser once FEATURE_PROCESS_NAMESPACES is on). Sony Description
+            // XML nests X_ScalarWebAPI_ActionList_URL inside <av:X_ScalarWebAPI_Service>.
+            val keys = setOf(
+                "friendlyName", "manufacturer", "modelName",
+                "X_ScalarWebAPI_ActionList_URL",
+            )
             val values = LinkedHashMap<String, String>()
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
