@@ -98,8 +98,8 @@ class DlnaContentDirectoryTransport(
                 conn.outputStream.use { it.write(soapBody.toByteArray()) }
                 val code = conn.responseCode
                 if (code < 200 || code >= 300) {
-                    val errorBody = runCatching {
-                        conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    val errorBody = runCatching<String> {
+                        conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
                     }.getOrDefault("")
                     val upnpError = parseSoapFault(errorBody)
                     val detail = upnpError?.let { "UPnP ${it.code}: ${it.description}" }
