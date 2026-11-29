@@ -259,13 +259,22 @@ suspend fun connectIpWithFallback(
     // Variant 4 — DLNA MediaServer ContentDirectory. This is the path for
     // cameras that announce themselves as pure DLNA MediaServer devices
     // (deviceType MediaServer:1, no ScalarWebAPI service) — e.g. Sony ILCE-7R
-    // "Share" mode. The SOAP controlURL is parsed from the Description XML.
-    runCatching {
-        val controlUrl = device.dlnaControlUrl
-            ?: "http://${device.host}:${device.port}/upnp/control/ContentDirectory"
-        connectDlnaContentDirectory(device, profile, context, controlUrl, scope, onLinkBroken)
-    }.onSuccess { return it to null }
-        .onFailure { errors.add("DLNA ContentDirectory (${device.dlnaControlUrl ?: "http://${device.host}:${device.port}/upnp/control/ContentDirectory"}): ${it.message}") }
+    // "Share" mode. The SOAP controlURL is parsed from the Description XML's
+    // ContentDirectory service <controlURL> — a relative path that we resolve
+    // against the SSDP Location host+port.
+    //
+    // IMPORTANT: We do NOT fall back to device.port here. device.port is the
+    // PTP port (default 15740), but DLNA MediaServer runs on the SSDP
+    // Description XML port (e.g. 64321). If discovery did not produce a
+    // dlnaControlUrl, the device simply is not a usable DLNA MediaServer —
+    // skip this variant entirely rather than guessing a wrong port.
+    val dlnaUrl = device.dlnaControlUrl
+    if (dlnaUrl != null) {
+        runCatching {
+            connectDlnaContentDirectory(device, profile, context, dlnaUrl, scope, onLinkBroken)
+        }.onSuccess { return it to null }
+            .onFailure { errors.add("DLNA ContentDirectory ($dlnaUrl): ${it.message}") }
+    }
 
     throw CameraLinkException(
         "All IP transport variants failed:\n${errors.joinToString("\n")}",
