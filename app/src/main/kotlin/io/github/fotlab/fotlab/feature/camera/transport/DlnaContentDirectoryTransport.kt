@@ -100,9 +100,10 @@ class DlnaContentDirectoryTransport(
                     val errorBody = runCatching {
                         conn.errorStream?.bufferedReader()?.use { it.readText() }
                     }.getOrDefault("")
-                    throw CameraLinkException(
-                        "DLNA Browse failed: HTTP $code $errorBody",
-                    )
+                    val upnpError = parseSoapFault(errorBody)
+                    val detail = upnpError?.let { "UPnP ${it.code}: ${it.description}" }
+                        ?: "HTTP $code ${errorBody.take(200)}"
+                    throw CameraLinkException("DLNA Browse failed: $detail")
                 }
                 conn.inputStream.bufferedReader().use { it.readText() }
             } catch (error: IOException) {
@@ -327,7 +328,12 @@ private fun parseDidlLite(xml: String): List<DlnaEntry> {
                 "res" -> {
                     if (inItem) {
                         val protocolInfo = parser.getAttributeValue(null, "protocolInfo").orEmpty()
-                        mimeType = protocolInfo.substringAfterLast(':').substringAfter(';', missingDelimiterValue = "").ifBlank { null }
+                        // protocolInfo format per UPnP spec: scheme:protocol:contentType:additionalInfo
+                        // e.g. "http-get:*:image/jpeg:*" or "http-get:*:image/jpeg:DLNA.ORG_PN=JPEG_LRG"
+                        // We want field 2 (contentType/MIME). Use limit=4 so additionalInfo may
+                        // safely contain colons (per spec it shouldn't, but some devices embed them).
+                        val parts = protocolInfo.split(':', limit = 4)
+                        mimeType = parts.getOrNull(2)?.takeIf { it.isNotBlank() && it != "*" }
                         val resUrl = parser.nextText()?.trim().orEmpty()
                         if (resUrl.isNotEmpty()) resourceUrls += resUrl
                     }
@@ -349,4 +355,54 @@ private fun parseDidlLite(xml: String): List<DlnaEntry> {
     }
     flush()
     return result
+}
+
+// ── SOAP Fault parser ──────────────────────────────────────────────────
+
+/** Parsed UPnP SOAP Fault from HTTP 500 response body. */
+private data class UpnpSoapError(val code: Int, val description: String)
+
+/**
+ * UPnP SOAP Fault body format per UPnP spec (HTTP 500 response):
+ * ```xml
+ * <s:Fault>
+ *   <faultcode>s:Client</faultcode>
+ *   <faultstring>UPnPError</faultstring>
+ *   <detail>
+ *     <UPnPError xmlns="urn:schemas-upnp-org:control-1-0">
+ *       <errorCode>601</errorCode>
+ *       <errorDescription>Invalid Browse Flag</errorDescription>
+ *     </UPnPError>
+ *   </detail>
+ * </s:Fault>
+ * ```
+ *
+ * ContentDirectory error codes (600–699):
+ *   600 NoSuchObject   601 InvalidBrowseFlag   602 UnsupportedSearch
+ *   603 NoSearchCapabilities  604 BadSortCriteria  605 NoSortCapabilities
+ *   606 NoSuchContainer  607 RestrictedObject  608 BadObject  609 CanNotProcess
+ *
+ * Returns null if the body is not a recognizable SOAP fault.
+ */
+private fun parseSoapFault(body: String): UpnpSoapError? {
+    if (body.isBlank()) return null
+    return runCatching {
+        val parser = Xml.newPullParser().apply {
+            setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        }
+        parser.setInput(body.reader())
+        var code: Int? = null
+        var description = ""
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.START_TAG) {
+                when (parser.name) {
+                    "errorCode" -> code = parser.nextText()?.trim()?.toIntOrNull()
+                    "errorDescription" -> description = parser.nextText()?.trim().orEmpty()
+                }
+            }
+            event = parser.next()
+        }
+        code?.let { UpnpSoapError(it, description.ifBlank { "Unknown UPnP error" }) }
+    }.getOrNull()
 }
