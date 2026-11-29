@@ -267,7 +267,7 @@ object CameraCore {
                     override fun onDaemonStop() { appContext?.let { CameraConnectionDaemon.stop(it) } }
                 })
             }
-            val onEvent: (CameraEvent) -> Unit = { event -> _events.emit(event) }
+            val onEvent: (CameraEvent) -> Unit = { event -> scope.launch { _events.emit(event) } }
 
             val result: Pair<ActiveConnection, PtpDeviceIdentity?>
             val errors = mutableListOf<String>()
