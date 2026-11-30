@@ -633,10 +633,11 @@ fun CameraScreen() {
                                 tint = wifiColor,
                                 modifier = Modifier.size(18.dp),
                             )
+                            val connectedSsid = wifiStatus.ssid
                             Text(
                                 text = when {
-                                    wifiConnected && wifiStatus.ssid != null ->
-                                        stringResource(id = R.string.camera_wifi_connected, wifiStatus.ssid)
+                                    wifiConnected && connectedSsid != null ->
+                                        stringResource(id = R.string.camera_wifi_connected, connectedSsid)
                                     wifiConnected ->
                                         stringResource(id = R.string.camera_wifi_connected_no_ssid)
                                     else ->
