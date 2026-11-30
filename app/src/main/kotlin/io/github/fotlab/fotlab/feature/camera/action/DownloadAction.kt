@@ -89,9 +89,12 @@ object DownloadAction {
     }
 
     /** DLNA download — reuse the DIDL entry captured during listing (or fall
-     *  back to BrowseMetadata), pick `PN_ORIGINAL` by protocolInfo, then stream
-     *  the res URL. XPushList lifecycle notifications are sent once per batch
-     *  by [CameraFileRepository] so a queued transfer reports real counts. */
+     *  back to BrowseMetadata), pick the resource that carries the full file
+     *  (RAW first, then `PN_ORIGINAL` / `JPEG_LRG`), then stream that res URL.
+     *  The selection never fails for a missing RAW rendition: a JPEG-only
+     *  server simply yields the largest still it advertises.
+     *  XPushList lifecycle notifications are sent once per batch by
+     *  [CameraFileRepository] so a queued transfer reports real counts. */
     private suspend fun executeDlna(
         ctx: CameraActionContext,
         handle: Long,
@@ -109,7 +112,7 @@ object DownloadAction {
                 ?: throw IOException("DLNA BrowseMetadata returned no result for $objectId")
         }
         val url = DlnaResourceSelector.original(entry)
-            ?: throw IOException("DLNA item ${entry.objectId} has no original resource URL")
+            ?: throw IOException("DLNA item ${entry.objectId} has no downloadable resource URL")
         return DlnaHttp.downloadTo(url, output) { copied -> progress(copied) }
     }
 

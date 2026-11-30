@@ -72,6 +72,8 @@ object PtpFormats {
     const val ASF: Long = 0x300CL
     const val QUICKTIME: Long = 0x300DL
     const val JPEG: Long = 0x3801L
+    /** Sony ARW container (vendor still-image format). */
+    const val ARW: Long = 0xB100L
     const val TIFF_EP: Long = 0x3802L
     const val BMP: Long = 0x3804L
     const val CIFF: Long = 0x3805L
@@ -86,6 +88,7 @@ object PtpFormats {
     private val IMAGE_FORMATS = longArrayOf(
         JPEG, TIFF_EP, BMP, CIFF, GIF, JFIF, PNG, TIFF, TIFF_IT, JP2, JPX,
         0x3803L, 0x3809L, 0x380AL, 0x3811L, 0x3812L, 0xB10BL,
+        ARW,
     ).toSet()
 
     private val VIDEO_FORMATS = longArrayOf(
@@ -124,6 +127,9 @@ object PtpFormats {
         format == JP2 || format == JPX -> "image/jp2"
         format == BMP -> "image/bmp"
         format == GIF -> "image/gif"
+        // RAW containers are stored as opaque files: no gallery app decodes them, and a
+        // wildcard would be rejected by SAF providers.
+        format == ARW -> "application/octet-stream"
         isImage(format) -> "image/*"
         format == AVI -> "video/x-msvideo"
         format == MPEG -> "video/mpeg"

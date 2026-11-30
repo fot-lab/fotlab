@@ -10,6 +10,7 @@ import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpSony
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
 import io.github.fotlab.fotlab.feature.camera.transport.DlnaEntry
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaResource
 import io.github.fotlab.fotlab.feature.camera.transport.DlnaResourceSelector
 import kotlinx.coroutines.delay
 
@@ -225,13 +226,17 @@ object ListObjectsAction {
                         ))
                     }
                     DlnaEntry.Type.ITEM -> {
-                        val format = dlnaMimeTypeToPtpFormat(entry.mimeType)
+                        val originalRes = DlnaResourceSelector.originalResource(entry)
+                        val format = dlnaFormatOf(originalRes, entry.mimeType)
                         val accepted = filter == PtpMediaFilter.ALL || filter.accepts(format)
                         if (accepted) {
                             val thumbnail = DlnaResourceSelector.thumbnail(entry)
-                            val original = DlnaResourceSelector.original(entry)
-                            val name = entry.suggestedFilename
-                            val size = entry.sizeBytes ?: 0L
+                            val original = originalRes?.url
+                            val name = entry.filenameFor(originalRes)
+                            // Advertise the size of the resource that will actually be streamed:
+                            // the download path verifies written bytes against this value, so
+                            // reporting the first <res> (often the thumbnail) would fail it.
+                            val size = originalRes?.sizeBytes ?: entry.sizeBytes ?: 0L
                             result += PtpObject(
                                 handle = handle, name = name,
                                 format = format, sizeBytes = size,
@@ -255,13 +260,22 @@ object ListObjectsAction {
         return result
     }
 
+    /**
+     * Format for a DLNA item, taken from the resource that will be downloaded: a RAW
+     * container keeps its RAW format even when the entry MIME advertises the JPEG side.
+     */
+    private fun dlnaFormatOf(resource: DlnaResource?, fallbackMime: String?): Long = when {
+        resource?.isRaw == true -> PtpFormats.ARW
+        else -> dlnaMimeTypeToPtpFormat(resource?.contentType?.takeIf { it.isNotBlank() } ?: fallbackMime)
+    }
+
     private fun dlnaMimeTypeToPtpFormat(mime: String?): Long = when {
         mime == null -> PtpFormats.JPEG
         mime.contains("jpeg") || mime.contains("jpg") -> PtpFormats.JPEG
         mime.contains("png") -> PtpFormats.PNG
         mime.contains("tiff") -> PtpFormats.TIFF
         mime.contains("gif") -> PtpFormats.GIF
-        mime.contains("raw") -> 0x9004L // Sony ARW (generic raw)
+        mime.contains("raw") -> PtpFormats.ARW
         mime.contains("mp4") -> 0x9582L // MP4 video
         mime.contains("mpeg") -> 0x9580L // MPEG
         else -> PtpFormats.JPEG

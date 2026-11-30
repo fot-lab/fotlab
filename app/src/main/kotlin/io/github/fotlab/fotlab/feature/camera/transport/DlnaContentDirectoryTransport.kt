@@ -413,11 +413,36 @@ data class DlnaResource(
     val contentType: String
         get() = protocolInfo.split(':', limit = 4).getOrNull(2)?.trim().orEmpty()
 
+    /** Lower-case file suffix of the URL path, without the dot; query and fragment ignored. */
+    val urlExtension: String?
+        get() {
+            val name = url.substringBefore('?').substringBefore('#').substringAfterLast('/')
+            val dot = name.lastIndexOf('.')
+            return if (dot in 0 until name.lastIndex) name.substring(dot + 1).lowercase() else null
+        }
+
+    /**
+     * True when this `<res>` addresses a RAW container, by declaration (MIME, profile) or
+     * by URL suffix. Declaration is preferred over content sniffing: skipping a multi-megabyte
+     * download just to inspect its header would cost more than a wrong guess.
+     */
+    val isRaw: Boolean
+        get() = contentType.contains("raw", ignoreCase = true) ||
+            profile?.contains("RAW", ignoreCase = true) == true ||
+            urlExtension?.let { it in RAW_EXTENSIONS } == true
+
     /** True when this resource is a thumbnail / proxy rather than the original. */
     val isThumbnail: Boolean
         get() = listOf("JPEG_TN", "JPEG_SM", "HEIF_TN", "THUMBNAIL").any {
             profile?.equals(it, ignoreCase = true) == true || protocolInfo.contains(it, ignoreCase = true)
         }
+
+    companion object {
+        /** RAW container suffixes seen from camera servers; used for the suffix check only. */
+        private val RAW_EXTENSIONS = setOf(
+            "arw", "sr2", "srf", "nef", "cr2", "cr3", "raf", "dng", "orf", "rw2", "pef", "x3f",
+        )
+    }
 }
 
 /** One DIDL-Lite entry — either a folder container or a media item. */
@@ -454,10 +479,27 @@ data class DlnaEntry(
     /** URL-only view kept for callers that do not need protocolInfo. */
     val resourceUrls: List<String> get() = resources.map { it.url }
 
-    /** Best-effort filename — uses title + extension derived from first resource MIME type. */
-    val suggestedFilename: String get() {
+    /** Best-effort filename — extension taken from the resource the download will stream. */
+    val suggestedFilename: String get() = filenameFor(DlnaResourceSelector.originalResource(this))
+
+    /**
+     * Filename for [resource], i.e. the `<res>` that will actually be requested.
+     *
+     * The suffix comes from the resource URL so a RAW container is named after its real
+     * container (`.ARW`) even when the entry title carries a JPEG suffix; only when the URL
+     * has no suffix at all does the advertised MIME decide.
+     */
+    fun filenameFor(resource: DlnaResource?): String {
         if (type == Type.CONTAINER) return title
-        val mime = mimeType ?: ""
+        val titleExt = title.substringAfterLast('.', "")
+        val resExt = resource?.urlExtension
+        if (!resExt.isNullOrBlank()) {
+            if (titleExt.equals(resExt, ignoreCase = true)) return title
+            val stem = if (titleExt.isBlank()) title else title.substringBeforeLast('.')
+            val suffix = if (resource?.isRaw == true) resExt.uppercase() else resExt
+            return "$stem.$suffix"
+        }
+        val mime = resource?.contentType?.takeIf { it.isNotBlank() } ?: mimeType ?: ""
         val ext = when {
             mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
             mime.contains("png") -> "png"
@@ -469,19 +511,33 @@ data class DlnaEntry(
             mime.contains("x-matroska") -> "mkv"
             else -> ""
         }
-        return if (ext.isNotEmpty() && !title.endsWith(".$ext")) "$title.$ext" else title
+        return if (ext.isNotEmpty() && !title.endsWith(".$ext", ignoreCase = true)) "$title.$ext" else title
     }
 }
 
 /** Chooses between the original file and a thumbnail/proxy `<res>`. */
 object DlnaResourceSelector {
-    /** Original = `PN_ORIGINAL`; non-profile servers fall back to raw/full-size. */
-    fun original(entry: DlnaEntry): String? {
+    /**
+     * The resource to stream for "original", in order:
+     *
+     * 1. a RAW container — declared MIME/profile `raw`, or a `.ARW`-style URL suffix;
+     * 2. `PN_ORIGINAL` — the camera's original still, usually the JPEG side;
+     * 3. `JPEG_LRG` — the 2M rendition camera apps settle for;
+     * 4. any non-thumbnail, then any resource at all.
+     *
+     * Steps 2-4 are the fallback path: a server that never exposes RAW still yields a
+     * usable file, so "no RAW available" is not an error for the caller.
+     */
+    fun originalResource(entry: DlnaEntry): DlnaResource? {
         val usable = entry.resources.filter { it.url.isNotBlank() }
-        return usable.firstOrNull { it.profile.equals("PN_ORIGINAL", ignoreCase = true) }?.url
-            ?: usable.firstOrNull { !it.isThumbnail && it.contentType.contains("raw", ignoreCase = true) }?.url
-            ?: usable.firstOrNull { !it.isThumbnail }?.url
+        usable.firstOrNull { it.isRaw }?.let { return it }
+        usable.firstOrNull { it.profile.equals("PN_ORIGINAL", ignoreCase = true) }?.let { return it }
+        usable.firstOrNull { it.profile.equals("JPEG_LRG", ignoreCase = true) }?.let { return it }
+        return usable.firstOrNull { !it.isThumbnail } ?: usable.firstOrNull()
     }
+
+    /** URL-only form of [originalResource]. */
+    fun original(entry: DlnaEntry): String? = originalResource(entry)?.url
 
     /** Explicit thumbnail profiles only; no "second res" guess. */
     fun thumbnail(entry: DlnaEntry): String? {
