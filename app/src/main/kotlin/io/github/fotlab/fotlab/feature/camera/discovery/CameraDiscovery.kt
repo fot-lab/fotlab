@@ -25,7 +25,12 @@ class CameraDiscovery(context: Context) {
             friendlyName = device.name.ifBlank { null },
             actionListUrl = device.actionListUrl,
             dlnaControlUrl = device.dlnaControlUrl,
+            pushControlUrl = device.pushControlUrl,
             transportKind = device.transportKind,
+            controlModel = device.controlModel,
+            scalarServices = device.scalarServices,
+            defaultFunction = device.defaultFunction,
+            contentSyncMode = device.contentSyncMode,
             discoveryDump = device.discoveryDump,
         )
     }

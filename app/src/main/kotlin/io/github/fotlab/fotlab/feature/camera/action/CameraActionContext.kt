@@ -1,6 +1,7 @@
 package io.github.fotlab.fotlab.feature.camera.action
 
 import io.github.fotlab.fotlab.feature.camera.model.CameraLinkException
+import io.github.fotlab.fotlab.feature.camera.model.PtpObjectInfo
 import io.github.fotlab.fotlab.feature.camera.model.PtpResponseException
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpSession
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpTransactionResult
@@ -9,6 +10,7 @@ import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpCanon
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpNikon
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpSony
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpStd
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaEntry
 import kotlinx.coroutines.delay
 
 /**
@@ -74,12 +76,30 @@ class ObjectUrlCache {
     private val entries = HashMap<Long, SonyHttpContentAdapter.SonyObjectUrls>()
     operator fun set(handle: Long, urls: SonyHttpContentAdapter.SonyObjectUrls) { entries[handle] = urls }
     operator fun get(handle: Long): SonyHttpContentAdapter.SonyObjectUrls? = entries[handle]
-    fun clear() = entries.clear()
+    fun clear() {
+        entries.clear()
+        objectInfos.clear()
+    }
+
+    /** Cache list-derived metadata so HTTP/DLNA downloads can build PtpObject
+     *  without a separate object-info round trip. */
+    fun cacheObjectInfo(handle: Long, info: PtpObjectInfo) { objectInfos[handle] = info }
+    fun objectInfo(handle: Long): PtpObjectInfo? = objectInfos[handle]
 
     // ── DLNA objectId ↔ handle mapping ────────────────────────────────────
 
     private val objectIdToHandle = HashMap<String, Long>()
     private val handleToObjectId = HashMap<Long, String>()
+    private val dlnaEntries = HashMap<Long, DlnaEntry>()
+    private val objectInfos = HashMap<Long, PtpObjectInfo>()
+
+    /** Cache the full DIDL entry (including protocolInfo) from the list pass. */
+    fun dlnaCacheEntry(handle: Long, entry: DlnaEntry) {
+        dlnaEntries[handle] = entry
+    }
+
+    /** Retrieve the DIDL entry captured during listing, if available. */
+    fun dlnaEntry(handle: Long): DlnaEntry? = dlnaEntries[handle]
 
     /** Convert a DIDL-Lite [objectId] string to a stable Long handle. Uses a
      *  monotonic counter for pure-numeric objectIds; FNV-1a hash otherwise.
@@ -118,6 +138,18 @@ fun CameraActionContext.cacheHandleObjectId(handle: Long, objectId: String) =
 
 fun CameraActionContext.dlnaParentId(handle: Long): String? =
     objectUrlCache.dlnaHandleToObjectId(handle)
+
+fun CameraActionContext.cacheDlnaEntry(handle: Long, entry: DlnaEntry) =
+    objectUrlCache.dlnaCacheEntry(handle, entry)
+
+fun CameraActionContext.dlnaEntry(handle: Long): DlnaEntry? =
+    objectUrlCache.dlnaEntry(handle)
+
+fun CameraActionContext.cacheObjectInfo(handle: Long, info: PtpObjectInfo) =
+    objectUrlCache.cacheObjectInfo(handle, info)
+
+fun CameraActionContext.cachedObjectInfo(handle: Long): PtpObjectInfo? =
+    objectUrlCache.objectInfo(handle)
 
 // ────────────────────────────────────────────────────────────────────────
 // PTP executor — standard-first + busy retry, all in one place

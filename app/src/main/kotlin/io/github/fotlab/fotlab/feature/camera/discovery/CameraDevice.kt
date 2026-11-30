@@ -11,6 +11,26 @@ import io.github.fotlab.fotlab.feature.camera.model.CameraLink
  */
 enum class TransportKind { PTP, HTTP_SONY, DLNA }
 
+/**
+ * File-transfer control model advertised by the camera.
+ *
+ * The values mirror the service/defaultFunction combination published in the
+ * camera Description XML. Keeping it separate from [TransportKind] lets the
+ * connection layer pick the right path before any protocol handshake, while
+ * still falling back to other bearers when the primary path fails.
+ */
+enum class CameraControlModel {
+    UNKNOWN,
+    PTP_IP,
+    PTP_SELECT_FUNCTION,
+    SCALAR,
+    CONTENTS_TRANSFER,
+    PAIRING,
+    CONTENTS_SYNC,
+    DLNA_PULL,
+    DLNA_PUSH,
+}
+
 /** A camera found by one of the discovery bearers. */
 sealed class CameraDevice {
     abstract val id: String
@@ -45,8 +65,18 @@ sealed class CameraDevice {
         val actionListUrl: String? = null,
         /** Full URL to the DLNA MediaServer ContentDirectory SOAP control endpoint — e.g. `http://10.0.0.1:64321/upnp/control/ContentDirectory`. */
         val dlnaControlUrl: String? = null,
+        /** Full URL to the Sony XPushList SOAP control endpoint, when the device declares it. */
+        val pushControlUrl: String? = null,
         /** Upper-layer protocol; defaults to PTP/IP, may be HTTP_SONY or DLNA. */
         val transportKind: TransportKind = TransportKind.PTP,
+        /** Capability-derived transfer model; UNKNOWN keeps the legacy fallback order. */
+        val controlModel: CameraControlModel = CameraControlModel.UNKNOWN,
+        /** Scalar service names advertised in Description XML (camera/avContent/etc.). */
+        val scalarServices: Set<String> = emptySet(),
+        /** Sony X_ScalarWebAPI_DefaultFunction value, when advertised. */
+        val defaultFunction: String? = null,
+        /** Sony X_ScalarWebAPI_ContentSync_Mode value, when advertised. */
+        val contentSyncMode: String? = null,
         /** Raw discovery response fragments from every bearer that answered this host, for diagnostics on connect failure. */
         val discoveryDump: List<String> = emptyList(),
     ) : CameraDevice() {
@@ -69,8 +99,18 @@ data class DiscoveredIpDevice(
     val actionListUrl: String? = null,
     /** Full URL to the DLNA ContentDirectory SOAP control endpoint. */
     val dlnaControlUrl: String? = null,
+    /** Full URL to the Sony XPushList SOAP control endpoint, when declared. */
+    val pushControlUrl: String? = null,
     /** Upper-layer protocol negotiated at discovery time. */
     val transportKind: TransportKind = TransportKind.PTP,
+    /** Capability-derived transfer model; UNKNOWN keeps the legacy fallback order. */
+    val controlModel: CameraControlModel = CameraControlModel.UNKNOWN,
+    /** Scalar service names advertised in Description XML (camera/avContent/etc.). */
+    val scalarServices: Set<String> = emptySet(),
+    /** Sony X_ScalarWebAPI_DefaultFunction value, when advertised. */
+    val defaultFunction: String? = null,
+    /** Sony X_ScalarWebAPI_ContentSync_Mode value, when advertised. */
+    val contentSyncMode: String? = null,
     /** One free-form block per discovery source, containing every header / record the camera sent — for diagnostics on connect failure. */
     val discoveryDump: List<String> = emptyList(),
 )

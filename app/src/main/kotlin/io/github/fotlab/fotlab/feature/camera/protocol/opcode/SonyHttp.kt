@@ -14,13 +14,17 @@ package io.github.fotlab.fotlab.feature.camera.protocol.opcode
  *
  * The API is stateless — there is no open/close handshake on the HTTP side.
  *
- * Methods we know are NOT supported: delete, upload, remote capture, live view.
- * They will throw UnsupportedOperationException if wired in.
+ * File-transfer methods are covered here (browse, original/thumbnail URLs,
+ * deleteContent). Upload, remote capture and live view remain out of scope.
  */
 object SonyHttp {
     // ── camera endpoint ──────────────────────────────────────────────────
     object Camera {
         const val GET_APPLICATION_INFO: String = "getApplicationInfo"
+        const val GET_VERSIONS: String = "getVersions"
+        const val GET_METHOD_TYPES: String = "getMethodTypes"
+        const val ACCESS_CONTROL: String = "accessControl"
+        const val ACT_ENABLE_METHODS: String = "actEnableMethods"
         const val GET_EVENT: String = "getEvent"
         const val GET_AVAILABLE_METHODS: String = "getAvailableMethod"
         const val START_REC_MODE: String = "startRecMode"
@@ -55,6 +59,7 @@ object SonyHttp {
         const val GET_CONTENT_LIST: String = "getContentList"
         const val GET_THUMBNAIL: String = "getThumbnail"
         const val GET_IMAGE: String = "getImage"
+        const val DELETE_CONTENT: String = "deleteContent"
     }
 
     // ── Endpoint paths (appended to base URL) ────────────────────────────────
@@ -65,6 +70,7 @@ object SonyHttp {
     const val VERSION_DEFAULT: String = "1.0"
     const val VERSION_CONTENT_COUNT: String = "1.2"
     const val VERSION_CONTENT_LIST: String = "1.3"
+    const val VERSION_DELETE_CONTENT: String = "1.0"
 
     // ── Error codes known from Sony API docs ─────────────────────────────
     object ErrorCode {

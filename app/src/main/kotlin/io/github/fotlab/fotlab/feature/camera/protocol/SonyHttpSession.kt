@@ -37,12 +37,48 @@ class SonyHttpSession(
     private val transport: SonyHttpTransport,
 ) {
     private var opened: Boolean = false
+    private var appMajorVersion: Int? = null
 
     suspend fun open(): SonyIdentity {
         try {
+            // 0. Version handshake — fail fast when the camera reports only an
+            //    API version we cannot parse. Older cameras may omit the method;
+            //    in that case we keep the historical 1.0 assumption.
+            val versions = runCatching {
+                transport.callCamera(SonyHttp.Camera.GET_VERSIONS)
+                    .optJSONArray("result")?.optJSONArray(0)
+            }.getOrNull()
+            if (versions != null && versions.length() > 0) {
+                val supported = (0 until versions.length()).any {
+                    versions.optJSONObject(it)?.optString("version") == SonyHttp.VERSION_DEFAULT
+                }
+                if (!supported) throw CameraLinkException("Sony HTTP unsupported API version")
+            }
+
             // 1. Validate camera service is alive (official spec: call this first).
-            val identities = transport.callCamera("getApplicationInfo")
+            val identities = transport.callCamera(SonyHttp.Camera.GET_APPLICATION_INFO)
                 .optJSONArray("result") ?: JSONArray()
+            appMajorVersion = (0 until identities.length())
+                .mapNotNull { identities.optString(it).trim().takeIf { value -> value.isNotBlank() } }
+                .mapNotNull { name -> name.substringAfterLast(' ').toIntOrNull() }
+                .firstOrNull()
+                ?.takeIf { it in 1..2 }
+            if (appMajorVersion == 1) {
+                runCatching {
+                    transport.callCamera(SonyHttp.Camera.GET_METHOD_TYPES, listOf("", "1.1"))
+                }
+            }
+            // Older firmware may not expose accessControl; activation is best-effort.
+            runCatching {
+                val available = transport.callCamera(SonyHttp.Camera.ACCESS_CONTROL)
+                    .optJSONArray("result")?.optJSONArray(0)
+                if (available?.toString()?.contains(SonyHttp.Camera.ACT_ENABLE_METHODS) == true) {
+                    transport.callCamera(
+                        SonyHttp.Camera.ACT_ENABLE_METHODS,
+                        listOf(SonyHttp.AvContent.GET_CONTENT_LIST, SonyHttp.AvContent.DELETE_CONTENT),
+                    )
+                }
+            }
 
             // 2. Switch camera function to Contents Transfer BEFORE touching
             //    avContent APIs. Sony Camera Remote API beta cameras default

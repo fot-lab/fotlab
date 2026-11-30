@@ -157,12 +157,14 @@ suspend fun connectHttpSony(
  * with no ScalarWebAPI service. Browsing/download goes through ContentDirectory
  * SOAP Browse responses containing DIDL-Lite XML.
  *
- * [connectUrl] is the SOAP control endpoint URL parsed from the camera's
+ * [controlUrl] is the SOAP control endpoint URL parsed from the camera's
  * Description XML `<service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>` block.
+ * [pushControlUrl] is the optional Sony XPushList endpoint from the same document.
  *
- * We validate by issuing a real Browse request (ObjectID="0", one entry) —
- * this exercises the full HTTP/HTTPSOAP/DIDL parsing stack. If this fails,
- * the fallback loop catches it and moves to the next candidate.
+ * Validation exercises the full HTTP/SOAP/DIDL stack with GetSortCapabilities
+ * and Browse. The transport resolves the real root ObjectID lazily: it tries
+ * the standard `"0"` first and only falls back to `"PushRoot"` when the
+ * standard root has no content.
  */
 suspend fun connectDlnaContentDirectory(
     device: CameraDevice.Ip,
@@ -171,14 +173,14 @@ suspend fun connectDlnaContentDirectory(
     controlUrl: String,
     scope: CoroutineScope,
     onLinkBroken: (String) -> Unit,
+    pushControlUrl: String? = null,
 ): ActiveConnection {
-    val transport = DlnaContentDirectoryTransport(controlUrl)
+    val transport = DlnaContentDirectoryTransport(controlUrl, pushControlUrl)
     transport.onLinkBroken = { onLinkBroken(transport.label) }
 
-    // Validate the link with a real Browse call — covers TCP refused →
-    // HTTP 404 → SOAP error → DIDL-Lite parse failure → success.
-    transport.browse(objectId = "0", browseFlag = "BrowseDirectChildren",
-        startingIndex = 0, requestedCount = 1)
+    // TCP refused → HTTP 404 → SOAP error → DIDL-Lite parse failure all throw.
+    // An empty directory is still a valid connection; only transport errors fail.
+    transport.resolveRootId()
 
     val path = TransportPath.DLNA_IP_SONY_NEX
     val routine = CameraRoutine.forDlna(
@@ -201,10 +203,13 @@ suspend fun connectDlnaContentDirectory(
  *   1. PTP/IP standard (CIPA type-12, port 15740 or discovery-reported port)
  *   2. PTP/IP Fuji WiFi (CIPA type-11, ports 55740/55741, extended init)
  *   3. Sony HTTP JSON-RPC — first the URL the camera advertised over SSDP,
- *      then Sony's canonical API port (10000), then guessed paths.
+ *      then Sony's canonical API port (10000)
+ *   4. DLNA MediaServer ContentDirectory (when discovery found a controlURL)
  *
- * The first variant that opens successfully wins; every failed attempt is
- * appended to [errors] with the exact transport/URL that was tried.
+ * The order is fixed and identical for every device — no per-model
+ * special-casing. The first variant that opens successfully wins; every
+ * failed attempt is appended to [errors] with the exact transport/URL
+ * that was tried.
  *
  * Returns the winning connection + identity; throws on final failure.
  */
@@ -220,60 +225,53 @@ suspend fun connectIpWithFallback(
     lastEvent: MutableStateFlow<CameraEvent?>,
     errors: MutableList<String>,
 ): Pair<ActiveConnection, PtpDeviceIdentity?> {
-    // Variant 1 — PTP/IP standard CIPA type-12.
-    runCatching {
-        connectPtp(device, engine, profile, context, scope, ptpStdOnly,
-            onLinkBroken, onEvent, lastEvent)
-    }.onSuccess { return it }
-        .onFailure { errors.add("PTP/IP std (port ${device.port}): ${it.message}") }
+    // Fixed attempt order for every device — no per-model special-casing.
+    // Trying each bearer is cheap and harmless; the first that opens wins
+    // and every failure is logged into [errors] for diagnostics.
+    //   1. PTP/IP standard  2. PTP/IP Fuji  3. Sony HTTP JSON-RPC  4. DLNA.
+    for (variant in listOf("ptp", "fuji", "http", "dlna")) {
+        when (variant) {
+            "ptp" -> runCatching {
+                connectPtp(device, engine, profile, context, scope, ptpStdOnly,
+                    onLinkBroken, onEvent, lastEvent)
+            }.onSuccess { return it }.onFailure {
+                errors.add("PTP/IP std (port ${device.port}): ${it.message}")
+            }
 
-    // Variant 2 — PTP/IP Fuji WiFi CIPA type-11.
-    runCatching {
-        val fujiProfile = profile.copy(initPort = 55740, extendedInit = true)
-        val fujiDevice = device.copy(port = 55740)
-        connectPtp(fujiDevice, engine, fujiProfile, context, scope, ptpStdOnly,
-            onLinkBroken, onEvent, lastEvent)
-    }.onSuccess { return it }
-        .onFailure { errors.add("PTP/IP Fuji (port 55740): ${it.message}") }
+            "fuji" -> runCatching {
+                val fujiProfile = profile.copy(initPort = 55740, extendedInit = true)
+                val fujiDevice = device.copy(port = 55740)
+                connectPtp(fujiDevice, engine, fujiProfile, context, scope, ptpStdOnly,
+                    onLinkBroken, onEvent, lastEvent)
+            }.onSuccess { return it }.onFailure {
+                errors.add("PTP/IP Fuji (port 55740): ${it.message}")
+            }
 
-    // Variant 3 — Sony Camera Remote API beta (ScalarWebAPI) HTTP JSON-RPC.
-    // The API base URL has exactly two authoritative sources:
-    //   1. The X_ScalarWebAPI_ActionList_URL the camera announced over SSDP
-    //      (either in the headers or inside the UPnP Description XML) — this
-    //      is the most precise value, complete with the correct port.
-    //   2. Sony's canonical API port 10000 at /sony — Camera Remote API beta
-    //      always listens there when Smart Remote Control is active.
-    // Any other port (80, 8080, or device.port which is a PTP port) is a guess
-    // with no protocol basis — skip it.
-    val httpCandidates = buildList {
-        device.actionListUrl?.let { add(it) }
-        add("http://${device.host}:10000/sony")
-    }
-    for (baseUrl in httpCandidates) {
-        runCatching {
-            connectHttpSony(device, profile, context, baseUrl, scope, onLinkBroken)
-        }.onSuccess { return it to null }
-            .onFailure { errors.add("Sony HTTP ($baseUrl): ${it.message}") }
-    }
+            "http" -> {
+                val candidates = buildList {
+                    device.actionListUrl?.let { add(it) }
+                    add("http://${device.host}:10000/sony")
+                }
+                for (baseUrl in candidates) {
+                    runCatching {
+                        connectHttpSony(device, profile, context, baseUrl, scope, onLinkBroken)
+                    }.onSuccess { return it to null }.onFailure {
+                        errors.add("Sony HTTP ($baseUrl): ${it.message}")
+                    }
+                }
+            }
 
-    // Variant 4 — DLNA MediaServer ContentDirectory. This is the path for
-    // cameras that announce themselves as pure DLNA MediaServer devices
-    // (deviceType MediaServer:1, no ScalarWebAPI service) — e.g. Sony ILCE-7R
-    // "Share" mode. The SOAP controlURL is parsed from the Description XML's
-    // ContentDirectory service <controlURL> — a relative path that we resolve
-    // against the SSDP Location host+port.
-    //
-    // IMPORTANT: We do NOT fall back to device.port here. device.port is the
-    // PTP port (default 15740), but DLNA MediaServer runs on the SSDP
-    // Description XML port (e.g. 64321). If discovery did not produce a
-    // dlnaControlUrl, the device simply is not a usable DLNA MediaServer —
-    // skip this variant entirely rather than guessing a wrong port.
-    val dlnaUrl = device.dlnaControlUrl
-    if (dlnaUrl != null) {
-        runCatching {
-            connectDlnaContentDirectory(device, profile, context, dlnaUrl, scope, onLinkBroken)
-        }.onSuccess { return it to null }
-            .onFailure { errors.add("DLNA ContentDirectory ($dlnaUrl): ${it.message}") }
+            "dlna" -> device.dlnaControlUrl?.let { dlnaUrl ->
+                runCatching {
+                    connectDlnaContentDirectory(
+                        device, profile, context, dlnaUrl, scope, onLinkBroken,
+                        pushControlUrl = device.pushControlUrl,
+                    )
+                }.onSuccess { return it to null }.onFailure {
+                    errors.add("DLNA ContentDirectory ($dlnaUrl): ${it.message}")
+                }
+            }
+        }
     }
 
     throw CameraLinkException(

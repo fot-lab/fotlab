@@ -1,5 +1,6 @@
 package io.github.fotlab.fotlab.feature.camera.action
 
+import io.github.fotlab.fotlab.feature.camera.model.PtpFormats
 import io.github.fotlab.fotlab.feature.camera.model.PtpObjectInfo
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpNikon
@@ -17,11 +18,22 @@ import java.nio.ByteOrder
 object ObjectInfoAction {
 
     suspend fun execute(ctx: CameraActionContext, handle: Long): PtpObjectInfo = when {
-        ctx.path.isDlna -> throw UnsupportedOperationException("DLNA ContentDirectory has no separate objectInfo — use list response")
-        ctx.path.isHttp -> throw UnsupportedOperationException("Sony HTTP has no separate objectInfo — use list response")
+        ctx.path.isDlna || ctx.path.isHttp -> cachedOrSynthetic(ctx, handle)
         ctx.path.isPtp  -> executePtp(ctx, handle)
         else -> error("Unknown TransportPath: ${ctx.path}")
     }
+
+    /**
+     * HTTP/DLNA advertise all metadata inline with the list response. Use the
+     * cached copy when available (the normal UI flow); a synthetic fallback
+     * keeps queued transfers from failing outright before the list is refreshed.
+     */
+    private fun cachedOrSynthetic(ctx: CameraActionContext, handle: Long): PtpObjectInfo =
+        ctx.cachedObjectInfo(handle) ?: PtpObjectInfo(
+            handle = handle,
+            format = PtpFormats.JPEG,
+            sizeBytes = 0L,
+        )
 
     private suspend fun executePtp(ctx: CameraActionContext, handle: Long): PtpObjectInfo {
         val pair = Opcodes.objectInfo(ctx)

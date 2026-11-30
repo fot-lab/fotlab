@@ -84,23 +84,24 @@ object SsdpProbe {
                 val actionListUrl = extractActionListUrl(headers)
                     ?: description["X_ScalarWebAPI_ActionList_URL"]
                 val dlnaControlUrl = description["dlna_control_url"]
+                val pushControlUrl = description["dlna_push_control_url"]
                 val friendlyName = description["friendlyName"] ?: ""
                 val modelName = description["modelName"]
                 val manufacturer = description["manufacturer"]?.trim()?.ifBlank { null }
                     ?: BrandMatcher.matchFromNames(friendlyName, modelName, host)
 
-                // Transport priority: HTTP_SONY > UPNP > PTP.
-                // HTTP_SONY is the camera explicitly giving us its Sony HTTP
-                // API base URL — most capable path.
-                // UPNP means we found a UPnP ContentDirectory controlURL in
-                // a MediaServer deviceType (e.g. Sony ILCE-7R Share mode).
-                // PTP is the safe fallback.
+                val scalarServices = description["scalar_service_types"]
+                    ?.split(',')
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.toSet()
+                    ?: emptySet()
+                val defaultFunction = description["X_ScalarWebAPI_DefaultFunction"]?.trim()?.ifBlank { null }
+                val contentSyncMode = description["X_ScalarWebAPI_ContentSync_Mode"]?.trim()?.ifBlank { null }
+                val controlModel = classifyControlModel(description, scalarServices, actionListUrl != null)
+
                 val existing = found[host]
-                val transportKind = when {
-                    actionListUrl != null -> TransportKind.HTTP_SONY
-                    dlnaControlUrl != null -> TransportKind.DLNA
-                    else -> existing?.transportKind ?: TransportKind.PTP
-                }
+                val transportKind = transportKindFor(controlModel, actionListUrl, dlnaControlUrl, existing?.transportKind)
                 val merged = DiscoveredIpDevice(
                     host = host,
                     name = friendlyName.ifBlank { existing?.name.orEmpty() },
@@ -109,7 +110,16 @@ object SsdpProbe {
                     sources = listOf("ssdp"),
                     actionListUrl = actionListUrl ?: existing?.actionListUrl,
                     dlnaControlUrl = dlnaControlUrl ?: existing?.dlnaControlUrl,
+                    pushControlUrl = pushControlUrl ?: existing?.pushControlUrl,
                     transportKind = transportKind,
+                    controlModel = if (controlModel != CameraControlModel.UNKNOWN) {
+                        controlModel
+                    } else {
+                        existing?.controlModel ?: CameraControlModel.UNKNOWN
+                    },
+                    scalarServices = scalarServices.ifEmpty { existing?.scalarServices ?: emptySet() },
+                    defaultFunction = defaultFunction ?: existing?.defaultFunction,
+                    contentSyncMode = contentSyncMode ?: existing?.contentSyncMode,
                     discoveryDump = listOf(formatSsdpDump(host, headers, description, SEARCH_TARGETS)),
                 )
                 found[host] = merged
@@ -118,6 +128,67 @@ object SsdpProbe {
             socket.close()
         }
         found.values.toList()
+    }
+
+    /**
+     * Single-return capability classification, mirroring the order used by the
+     * reference implementation: explicit defaultFunction first, then Scalar
+     * service set, then DLNA push, then DLNA pull, then PTP hints.
+     */
+    private fun classifyControlModel(
+        description: Map<String, String>,
+        scalarServices: Set<String>,
+        hasActionListUrl: Boolean,
+    ): CameraControlModel {
+        val defaultFunction = description["X_ScalarWebAPI_DefaultFunction"]?.trim()
+        val hasScalar = hasActionListUrl || scalarServices.isNotEmpty()
+        if (hasScalar && defaultFunction == "ContentsTransfer") return CameraControlModel.CONTENTS_TRANSFER
+        if (hasScalar) {
+            if (scalarServices.isEmpty() || scalarServices.any { it.equals("camera", ignoreCase = true) }) {
+                return CameraControlModel.SCALAR
+            }
+            if (scalarServices.any { it.equals("contentSync", ignoreCase = true) }) {
+                return when (description["X_ScalarWebAPI_ContentSync_Mode"]?.trim()) {
+                    "Pairing" -> CameraControlModel.PAIRING
+                    "Sync" -> CameraControlModel.CONTENTS_SYNC
+                    else -> CameraControlModel.SCALAR
+                }
+            }
+        }
+        if (description.containsKey("dlna_push_control_url")) return CameraControlModel.DLNA_PUSH
+        val sonyImaging = description["modelName"]?.let { model ->
+            model.startsWith("Bloggie", ignoreCase = true) ||
+                model.startsWith("SonyImaging", ignoreCase = true)
+        } ?: false
+        if (description.containsKey("dlna_control_url") && sonyImaging) return CameraControlModel.DLNA_PULL
+        if (description.containsKey("X_PTP_Versions")) {
+            val mediaServer = description["X_PTP_MediaServerSupport"]?.trim()?.let {
+                it.equals("1") || it.equals("true", ignoreCase = true) || it.equals("enable", ignoreCase = true)
+            } ?: false
+            if (mediaServer) return CameraControlModel.PTP_SELECT_FUNCTION
+            return CameraControlModel.PTP_IP
+        }
+        return CameraControlModel.UNKNOWN
+    }
+
+    /** Translate the capability model into the existing coarse transport kind. */
+    private fun transportKindFor(
+        model: CameraControlModel,
+        actionListUrl: String?,
+        dlnaControlUrl: String?,
+        existing: TransportKind?,
+    ): TransportKind = when (model) {
+        CameraControlModel.CONTENTS_TRANSFER,
+        CameraControlModel.SCALAR,
+        CameraControlModel.PAIRING,
+        CameraControlModel.CONTENTS_SYNC -> TransportKind.HTTP_SONY
+        CameraControlModel.DLNA_PULL, CameraControlModel.DLNA_PUSH -> TransportKind.DLNA
+        CameraControlModel.PTP_IP, CameraControlModel.PTP_SELECT_FUNCTION -> TransportKind.PTP
+        CameraControlModel.UNKNOWN -> when {
+            actionListUrl != null -> TransportKind.HTTP_SONY
+            dlnaControlUrl != null -> TransportKind.DLNA
+            else -> existing ?: TransportKind.PTP
+        }
     }
 
     private fun buildSearch(target: String): String = buildString {
@@ -157,16 +228,39 @@ object SsdpProbe {
      * already contains X_ScalarWebAPI_ActionList_URL over one that does not.
      */
     private fun fetchDescriptionWithFallbacks(location: String): Map<String, String> {
-        val primary = fetchDescriptionSafe(location)
-        if (primary.containsKey("X_ScalarWebAPI_ActionList_URL") || primary.isNotEmpty()) {
-            if (primary.containsKey("X_ScalarWebAPI_ActionList_URL")) return primary
+        // Merge by key: the Push-role document carries ContentDirectory/XPushList
+        // control URLs while the Remote-role sibling may carry ScalarWebAPI.
+        // Returning one whole map would silently discard the other's fields.
+        val merged = LinkedHashMap<String, String>()
+        fun absorb(map: Map<String, String>) {
+            map.forEach { (key, value) -> merged.putIfAbsent(key, value) }
         }
+        absorb(fetchDescriptionSafe(location))
         for (variant in descriptionVariants(location)) {
-            val alt = fetchDescriptionSafe(variant)
-            if (alt.containsKey("X_ScalarWebAPI_ActionList_URL")) return alt
+            if (merged.containsKey("X_ScalarWebAPI_ActionList_URL") &&
+                merged.containsKey("dlna_control_url") &&
+                merged.containsKey("dlna_push_control_url")
+            ) break
+            absorb(fetchDescriptionSafe(variant))
         }
-        // Nothing better — return whatever primary gave us (even if sparse)
-        return primary
+        // DigitalImaging capabilities live in a separate SCPD document referenced
+        // from the device description. They are the only way to distinguish
+        // PTP-only cameras from cameras that can expose a file browser.
+        merged["ptp_scpd_url"]?.let { rel ->
+            resolveDescriptionUrl(location, rel)?.let { url -> absorb(fetchDescriptionSafe(url)) }
+        }
+        return merged
+    }
+
+    /** Resolve a Description-XML relative URL against the Location document. */
+    private fun resolveDescriptionUrl(location: String, relative: String): String? {
+        if (relative.startsWith("http", ignoreCase = true)) return relative
+        val base = runCatching { URL(location) }.getOrNull() ?: return null
+        val path = if (relative.startsWith("/")) relative else {
+            val dir = base.path.substringBeforeLast('/')
+            "$dir/${relative.removePrefix("./")}"
+        }
+        return "${base.protocol}://${base.host}${if (base.port != -1) ":${base.port}" else ""}$path"
     }
 
     /**
@@ -218,7 +312,9 @@ object SsdpProbe {
             // XML nests X_ScalarWebAPI_ActionList_URL inside <av:X_ScalarWebAPI_Service>.
             val keys = setOf(
                 "friendlyName", "manufacturer", "modelName", "deviceType",
-                "X_ScalarWebAPI_ActionList_URL",
+                "X_ScalarWebAPI_ActionList_URL", "X_ScalarWebAPI_DefaultFunction",
+                "X_ScalarWebAPI_ContentSync_Mode", "X_PTP_Versions",
+                "X_PTP_MediaServerSupport", "X_PTP_RemoteControlSupport",
             )
             val values = LinkedHashMap<String, String>()
             // Walk the XML once. In addition to the flat keys above, we also
@@ -226,7 +322,8 @@ object SsdpProbe {
             // service (UPnP standard file browsing) so we can extract its
             // <controlURL> for the SOAP endpoint.
             var inService = false
-            var inContentDirectoryService = false
+            var serviceKey: String? = null
+            var currentServiceType: String? = null
             var event = parser.eventType
             while (event != XmlPullParser.END_DOCUMENT) {
                 if (event == XmlPullParser.START_TAG) {
@@ -234,22 +331,45 @@ object SsdpProbe {
                     when {
                         name == "service" -> {
                             inService = true
-                            inContentDirectoryService = false
+                            serviceKey = null
+                            currentServiceType = null
                         }
                         inService && name == "serviceType" -> {
                             val st = parser.nextText()?.trim().orEmpty()
-                            if (st.startsWith("urn:schemas-upnp-org:service:ContentDirectory:")) {
-                                inContentDirectoryService = true
+                            currentServiceType = st
+                            serviceKey = when {
+                                st.startsWith("urn:schemas-upnp-org:service:ContentDirectory:") ->
+                                    "dlna_control_url"
+                                st.startsWith("urn:schemas-sony-com:service:XPushList:") ->
+                                    "dlna_push_control_url"
+                                else -> null
                             }
                             event = parser.eventType
                             continue
                         }
-                        inContentDirectoryService && name == "controlURL" -> {
+                        inService && name == "SCPDURL" &&
+                            currentServiceType?.startsWith("urn:schemas-sony-com:service:DigitalImaging:") == true -> {
+                            val rel = parser.nextText()?.trim().orEmpty()
+                            if (rel.isNotBlank()) values.putIfAbsent("ptp_scpd_url", rel)
+                            event = parser.eventType
+                            continue
+                        }
+                        name == "X_ScalarWebAPI_ServiceType" -> {
+                            val serviceName = parser.nextText()?.trim().orEmpty()
+                            if (serviceName.isNotBlank()) {
+                                values.merge("scalar_service_types", serviceName) { old, value ->
+                                    if (old.contains(value)) old else "$old,$value"
+                                }
+                            }
+                            event = parser.eventType
+                            continue
+                        }
+                        inService && serviceKey != null && name == "controlURL" -> {
                             val rel = parser.nextText()?.trim().orEmpty()
                             val base = URL(location)
                             val url = if (rel.startsWith("http")) rel else
                                 "${base.protocol}://${base.host}${if (base.port != -1) ":${base.port}" else ""}$rel"
-                            values.putIfAbsent("dlna_control_url", url)
+                            values.putIfAbsent(serviceKey!!, url)
                             event = parser.eventType
                             continue
                         }
@@ -262,7 +382,8 @@ object SsdpProbe {
                     }
                 } else if (event == XmlPullParser.END_TAG && parser.name == "service") {
                     inService = false
-                    inContentDirectoryService = false
+                    serviceKey = null
+                    currentServiceType = null
                 }
                 event = parser.next()
             }

@@ -2,6 +2,7 @@ package io.github.fotlab.fotlab.feature.camera.action
 
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.transport.DlnaHttp
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaResourceSelector
 import java.io.IOException
 
 /**
@@ -46,20 +47,22 @@ object ThumbnailAction {
 
     // ── DLNA path ────────────────────────────────────────────────────────
 
-    /** DLNA DIDL items may have multiple `<res>` elements; the second one
-     *  is typically the thumbnail. Fall back to the raw URL if none found. */
+    /** Use the DIDL entry cached during listing and select a thumbnail `<res>`
+     *  by protocolInfo (JPEG_TN / JPEG_SM / HEIF_TN), falling back to the
+     *  secondary resource. BrowseMetadata is only used when the cache was lost. */
     private suspend fun executeDlna(ctx: CameraActionContext, handle: Long): ByteArray {
-        val objectId = ctx.dlnaParentId(handle)
-            ?: throw IOException("No DLNA objectId cached for handle $handle")
-        val transport = ctx.dlnaTransport
-            ?: error("DLNA transport missing")
-        val result = transport.browse(objectId = objectId, browseFlag = "BrowseMetadata",
-            startingIndex = 0, requestedCount = 1)
-        val entry = result.entries.firstOrNull()
-            ?: throw IOException("DLNA BrowseMetadata returned no result for $objectId")
-        // Pick first non-raw res URL as thumbnail fallback
-        val url = entry.resourceUrls.firstOrNull()
-            ?: throw IOException("DLNA item $objectId has no resource URL")
+        val entry = ctx.dlnaEntry(handle) ?: run {
+            val objectId = ctx.dlnaParentId(handle)
+                ?: throw IOException("No DLNA objectId cached for handle $handle")
+            val transport = ctx.dlnaTransport
+                ?: error("DLNA transport missing")
+            val result = transport.browse(objectId = objectId, browseFlag = "BrowseMetadata",
+                startingIndex = 0, requestedCount = 1)
+            result.entries.firstOrNull()
+                ?: throw IOException("DLNA BrowseMetadata returned no result for $objectId")
+        }
+        val url = DlnaResourceSelector.thumbnail(entry)
+            ?: throw IOException("DLNA item ${entry.objectId} has no resource URL")
         return DlnaHttp.download(url)
     }
 }

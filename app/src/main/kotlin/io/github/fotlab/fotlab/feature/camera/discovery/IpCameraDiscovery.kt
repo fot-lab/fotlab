@@ -68,12 +68,18 @@ class IpCameraDiscovery(private val context: Context) {
                 // names a concrete HTTP endpoint that exists.
                 val mergedActionListUrl = existing.actionListUrl ?: device.actionListUrl
                 val mergedDlnaControlUrl = existing.dlnaControlUrl ?: device.dlnaControlUrl
-                val transportKind = when {
-                    mergedActionListUrl != null -> TransportKind.HTTP_SONY
-                    mergedDlnaControlUrl != null -> TransportKind.DLNA
-                    device.transportKind == TransportKind.HTTP_SONY ||
-                        existing.transportKind == TransportKind.HTTP_SONY -> TransportKind.HTTP_SONY
-                    else -> TransportKind.PTP
+                val mergedPushControlUrl = existing.pushControlUrl ?: device.pushControlUrl
+                val mergedModel = mergeControlModel(existing.controlModel, device.controlModel)
+                val transportKind = when (mergedModel) {
+                    CameraControlModel.CONTENTS_TRANSFER, CameraControlModel.SCALAR,
+                    CameraControlModel.PAIRING, CameraControlModel.CONTENTS_SYNC -> TransportKind.HTTP_SONY
+                    CameraControlModel.DLNA_PULL, CameraControlModel.DLNA_PUSH -> TransportKind.DLNA
+                    CameraControlModel.PTP_IP, CameraControlModel.PTP_SELECT_FUNCTION -> TransportKind.PTP
+                    CameraControlModel.UNKNOWN -> when {
+                        mergedActionListUrl != null -> TransportKind.HTTP_SONY
+                        mergedDlnaControlUrl != null -> TransportKind.DLNA
+                        else -> TransportKind.PTP
+                    }
                 }
                 byHost[device.host] = existing.copy(
                     name = existing.name.ifBlank { device.name },
@@ -83,11 +89,22 @@ class IpCameraDiscovery(private val context: Context) {
                     sources = (existing.sources + device.sources).distinct(),
                     actionListUrl = mergedActionListUrl,
                     dlnaControlUrl = mergedDlnaControlUrl,
+                    pushControlUrl = mergedPushControlUrl,
                     transportKind = transportKind,
+                    controlModel = mergedModel,
+                    scalarServices = existing.scalarServices + device.scalarServices,
+                    defaultFunction = existing.defaultFunction ?: device.defaultFunction,
+                    contentSyncMode = existing.contentSyncMode ?: device.contentSyncMode,
                     discoveryDump = existing.discoveryDump + device.discoveryDump,
                 )
             }
         }
         return byHost.values.toList()
     }
+
+    /** A known model always beats UNKNOWN; conflicting known models keep the first. */
+    private fun mergeControlModel(
+        existing: CameraControlModel,
+        incoming: CameraControlModel,
+    ): CameraControlModel = if (existing == CameraControlModel.UNKNOWN) incoming else existing
 }

@@ -10,6 +10,7 @@ import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpSony
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
 import io.github.fotlab.fotlab.feature.camera.transport.DlnaEntry
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaResourceSelector
 import kotlinx.coroutines.delay
 
 /**
@@ -35,6 +36,8 @@ import kotlinx.coroutines.delay
 object ListObjectsAction {
 
     private const val MAX_LIST_PAGES = 10_000
+    private const val MAX_DLNA_PAGES = 200
+    private const val DLNA_PAGE_SIZE = 100
     private const val ALL_STORAGES_SENTINEL: Long = 0xFFFFFFFFL
 
     suspend fun execute(
@@ -171,10 +174,10 @@ object ListObjectsAction {
 
     // ── DLNA path (ContentDirectory SOAP) ───────────────────────────────
 
-    /** Browse the ContentDirectory. [parent] maps to objectId: PTP root → "0";
-     *  non-root [parent] is treated as a synthetic handle we made in a
-     *  previous DLNA Browse — we look up the original DIDL objectId from
-     *  the parent → objectId map built during the first listing. */
+    /** Browse the ContentDirectory. [parent] maps to objectId: PTP root → "0"
+     *  (the transport resolves this to the populated root, standard first);
+     *  non-root [parent] is looked up from the DIDL objectId map built during
+     *  the previous listing. All pages are collected, not just the first. */
     private suspend fun executeDlna(
         ctx: CameraActionContext,
         storageId: Long,
@@ -183,34 +186,73 @@ object ListObjectsAction {
     ): List<PtpObject> {
         val transport = ctx.dlnaTransport
             ?: error("DLNA transport missing")
-        // PTP root = Browse objectId "0" (the only storage in DLNA world)
-        // Non-root parent = lookup original DIDL objectId from ctx.objectUrlCache...
-        // Actually we use a separate DlnaParentCache for this — see below.
         val objectId = if (parent == PTP_PARENT_ROOT) "0" else {
             ctx.dlnaParentId(parent) ?: "0"
         }
-        val result = transport.browse(objectId = objectId, browseFlag = "BrowseDirectChildren",
-            startingIndex = 0, requestedCount = 100)
-        return result.entries.mapNotNull { entry ->
-            val handle = ctx.objectIdToHandle(entry.objectId)
-            ctx.cacheHandleObjectId(handle, entry.objectId)
-            when (entry.type) {
-                DlnaEntry.Type.CONTAINER -> PtpObject(
-                    handle = handle, name = entry.title.ifBlank { handle.toString() },
-                    format = PtpFormats.ASSOCIATION, sizeBytes = 0L,
-                    storageId = storageId, parent = parent, hasThumbnail = false,
-                )
-                DlnaEntry.Type.ITEM -> {
-                    val format = dlnaMimeTypeToPtpFormat(entry.mimeType)
-                    val accepted = filter == PtpMediaFilter.ALL || filter.accepts(format)
-                    if (!accepted) null else PtpObject(
-                        handle = handle, name = entry.suggestedFilename,
-                        format = format, sizeBytes = 0L,
-                        storageId = storageId, parent = parent, hasThumbnail = entry.resourceUrls.size > 1,
-                    )
+
+        val result = ArrayList<PtpObject>(128)
+        val seen = HashSet<Long>()
+        var start = 0
+        var pages = 0
+        var totalMatched = Int.MAX_VALUE
+        while (pages < MAX_DLNA_PAGES && start < totalMatched) {
+            pages++
+            val page = transport.browse(
+                objectId = objectId,
+                browseFlag = "BrowseDirectChildren",
+                startingIndex = start,
+                requestedCount = DLNA_PAGE_SIZE,
+            )
+            // Some servers omit TotalMatches; keep paging until a short page.
+            if (page.totalMatched > 0) totalMatched = page.totalMatched
+            if (page.entries.isEmpty() || page.numberReturned == 0) break
+            for (entry in page.entries) {
+                val handle = ctx.objectIdToHandle(entry.objectId)
+                if (!seen.add(handle)) continue
+                ctx.cacheHandleObjectId(handle, entry.objectId)
+                ctx.cacheDlnaEntry(handle, entry)
+                when (entry.type) {
+                    DlnaEntry.Type.CONTAINER -> {
+                        val name = entry.title.ifBlank { handle.toString() }
+                        result += PtpObject(
+                            handle = handle, name = name,
+                            format = PtpFormats.ASSOCIATION, sizeBytes = 0L,
+                            storageId = storageId, parent = parent, hasThumbnail = false,
+                        )
+                        ctx.cacheObjectInfo(handle, PtpObjectInfo(
+                            handle = handle, storageId = storageId,
+                            format = PtpFormats.ASSOCIATION, parent = parent, name = name,
+                        ))
+                    }
+                    DlnaEntry.Type.ITEM -> {
+                        val format = dlnaMimeTypeToPtpFormat(entry.mimeType)
+                        val accepted = filter == PtpMediaFilter.ALL || filter.accepts(format)
+                        if (accepted) {
+                            val thumbnail = DlnaResourceSelector.thumbnail(entry)
+                            val original = DlnaResourceSelector.original(entry)
+                            val name = entry.suggestedFilename
+                            val size = entry.sizeBytes ?: 0L
+                            result += PtpObject(
+                                handle = handle, name = name,
+                                format = format, sizeBytes = size,
+                                storageId = storageId, parent = parent,
+                                hasThumbnail = thumbnail != null && thumbnail != original,
+                            )
+                            ctx.cacheObjectInfo(handle, PtpObjectInfo(
+                                handle = handle, storageId = storageId, format = format,
+                                sizeBytes = size, parent = parent, name = name,
+                                pixelWidth = entry.width?.toLong() ?: 0L,
+                                pixelHeight = entry.height?.toLong() ?: 0L,
+                                thumbBytes = if (thumbnail != null) 1L else 0L,
+                            ))
+                        }
+                    }
                 }
             }
+            start += if (page.numberReturned > 0) page.numberReturned else page.entries.size
+            if (page.numberReturned < DLNA_PAGE_SIZE) break
         }
+        return result
     }
 
     private fun dlnaMimeTypeToPtpFormat(mime: String?): Long = when {
@@ -239,11 +281,25 @@ object ListObjectsAction {
         val sourceUri = buildSonySourceUri(target)
         val result = mutableListOf<PtpObject>()
         var start = 0
-        val pageSize = 100
+        val pageSize = 24 // Scalar WebAPI caps getContentList at 24 entries per call.
+        val contentTypes = when (filter) {
+            PtpMediaFilter.ALL -> emptyList()
+            PtpMediaFilter.IMAGE -> listOf("still")
+            PtpMediaFilter.VIDEO -> listOf("movie_mp4", "movie_xavcs")
+        }
         while (true) {
+            val params = LinkedHashMap<String, Any>().apply {
+                put("uri", sourceUri)
+                put("stIdx", start)
+                put("cnt", pageSize)
+                put("target", "all")
+                put("view", "flat")
+                put("sort", "")
+                if (contentTypes.isNotEmpty()) put("type", contentTypes)
+            }
             val response = SonyHttpExecutor.callAvContent(
                 ctx = ctx, method = SonyHttp.AvContent.GET_CONTENT_LIST,
-                params = listOf(mapOf("uri" to sourceUri, "stIdx" to start, "cnt" to pageSize, "view" to "flat", "sort" to "")),
+                params = listOf(params),
                 version = SonyHttp.VERSION_CONTENT_LIST,
             )
             val items = response.optJSONArray("result")?.optJSONArray(0) ?: break
@@ -251,10 +307,18 @@ object ListObjectsAction {
                 try {
                     val item = items.getJSONObject(i)
                     val handle = SonyHttpContentAdapter.makeSyntheticHandle(storageId, start + i)
-                    ctx.objectUrlCache[handle] = SonyHttpContentAdapter.extractUrls(item)
+                    val urls = SonyHttpContentAdapter.extractUrls(item)
+                    ctx.objectUrlCache[handle] = urls
                     val obj = SonyHttpContentAdapter.toPtpObject(item, storageId, handle.toInt())
                     val accepted = filter == PtpMediaFilter.ALL || filter.accepts(obj.format)
-                    if (accepted) result += obj
+                    if (accepted) {
+                        ctx.cacheObjectInfo(handle, PtpObjectInfo(
+                            handle = handle, storageId = obj.storageId, format = obj.format,
+                            sizeBytes = obj.sizeBytes, parent = obj.parent, name = obj.name,
+                            thumbBytes = if (urls.thumbnailUrl != null) 1L else 0L,
+                        ))
+                        result += obj
+                    }
                 } catch (_: Exception) { /* skip malformed */ }
             }
             start += items.length()

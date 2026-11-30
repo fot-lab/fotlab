@@ -72,6 +72,8 @@ object SonyHttpContentAdapter {
         val rawUrl: String?,
         val jpegUrl: String?,
         val thumbnailUrl: String?,
+        /** Content URI used by Scalar deleteContent, when the item came from getContentList. */
+        val uri: String? = null,
     ) {
         /** The URL to pull for the highest-quality content. */
         val bestUrl: String? get() = rawUrl ?: jpegUrl
@@ -94,6 +96,7 @@ object SonyHttpContentAdapter {
             rawUrl = rawUrl,
             jpegUrl = jpegUrl,
             thumbnailUrl = content.optString("thumbnailUrl").ifBlank { null },
+            uri = item.optString("uri").ifBlank { null },
         )
     }
 

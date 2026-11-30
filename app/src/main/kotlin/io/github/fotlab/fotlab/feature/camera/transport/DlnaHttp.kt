@@ -2,6 +2,8 @@ package io.github.fotlab.fotlab.feature.camera.transport
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -15,17 +17,53 @@ import java.net.URL
 object DlnaHttp {
 
     suspend fun download(url: String): ByteArray = withContext(Dispatchers.IO) {
+        val out = java.io.ByteArrayOutputStream()
+        downloadTo(url, out)
+        out.toByteArray()
+    }
+
+    /**
+     * Stream a res URL into [output]. Mirrors the reference client: require
+     * HTTP 200 + Content-Length, copy in bounded chunks, and verify the byte
+     * count so a truncated Wi-Fi transfer cannot be reported as success.
+     */
+    suspend fun downloadTo(
+        url: String,
+        output: OutputStream,
+        onProgress: (Long) -> Unit = {},
+    ): Long = withContext(Dispatchers.IO) {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 15_000
             readTimeout = 60_000
+            setRequestProperty("Connection", "close")
         }
         try {
             val code = conn.responseCode
-            if (code < 200 || code >= 300) {
-                throw IllegalStateException("DLNA download HTTP $code for $url")
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw IOException("DLNA download HTTP $code for $url")
             }
-            conn.inputStream.use { it.readBytes() }
+            val expected = conn.contentLengthLong
+            if (expected <= 0L) {
+                throw IOException("DLNA download missing Content-Length for $url")
+            }
+            val buffer = ByteArray(64 * 1024)
+            var copied = 0L
+            conn.inputStream.use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    output.write(buffer, 0, read)
+                    copied += read
+                    onProgress(copied)
+                }
+            }
+            output.flush()
+            if (copied != expected) {
+                throw IOException("DLNA download short read: expected $expected, got $copied")
+            }
+            copied
         } finally {
             conn.disconnect()
         }

@@ -67,6 +67,11 @@ class CameraFileRepository(
     suspend fun download(objects: List<PtpObject>, target: Uri? = null): List<Uri> =
         withContext(Dispatchers.IO) {
             val written = ArrayList<Uri>(objects.size)
+            val total = objects.size
+            var completedCount = 0
+            var failedCount = 0
+            routine.beginTransferBatch(total)
+            try {
         objects.forEachIndexed { index, item ->
             // CameraCore.download() already fetched objectInfo and built PtpObject, so the
             // handle → name/format/size mapping is authoritative here — do NOT re-query
@@ -110,6 +115,7 @@ class CameraFileRepository(
                     )
                 }
                 written += sink.uri
+                completedCount++
                 _progress.value = TransferProgress(
                     kind = TransferKind.DOWNLOAD,
                     objectName = name,
@@ -120,6 +126,7 @@ class CameraFileRepository(
                     state = TransferState.COMPLETED,
                 )
             } catch (error: Throwable) {
+                failedCount++
                 runCatching { sink.output.close() }
                 sink.discard()
                 _progress.value = TransferProgress(
@@ -134,7 +141,15 @@ class CameraFileRepository(
                 throw error
             }
         }
-        written
+            routine.endTransferBatch(total, completedCount + failedCount, if (failedCount == 0) 0 else 1)
+            written
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            routine.endTransferBatch(total, completedCount + failedCount, 2)
+            throw error
+        } catch (error: Throwable) {
+            routine.endTransferBatch(total, completedCount + failedCount, 1)
+            throw error
+        }
     }
 
     /**

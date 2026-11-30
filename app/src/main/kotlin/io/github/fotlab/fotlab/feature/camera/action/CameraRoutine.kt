@@ -79,6 +79,25 @@ class CameraRoutine private constructor(
         }
     }
 
+    // ── Batch transfer lifecycle (DLNA push notifications) ───────────
+
+    /** Announce the start of a queued download batch. No-op on non-DLNA paths. */
+    fun beginTransferBatch(total: Int) {
+        ctx.dlnaTransport?.notifyTransferStart()
+    }
+
+    /** Report summary progress; never called per file. */
+    fun reportTransferBatch(total: Int, transferred: Int) {
+        ctx.dlnaTransport?.notifyTransferProgress(total, transferred)
+    }
+
+    /** 0 = ok, 1 = failed, 2 = cancelled. */
+    fun endTransferBatch(total: Int, transferred: Int, errorCode: Int) {
+        val transport = ctx.dlnaTransport ?: return
+        transport.notifyTransferProgress(total, transferred)
+        transport.notifyTransferEnd(errorCode)
+    }
+
     // ── Write surface ─────────────────────────────────────────────────
 
     suspend fun delete(handle: Long) = DeleteAction.execute(ctx, handle)

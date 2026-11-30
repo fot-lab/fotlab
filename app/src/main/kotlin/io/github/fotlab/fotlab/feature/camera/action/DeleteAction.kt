@@ -1,6 +1,7 @@
 package io.github.fotlab.fotlab.feature.camera.action
 
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
+import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
 
 /**
  * Delete one object from the device.
@@ -9,16 +10,27 @@ import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
  * Sony 0x9250 needs a class byte in its parameter array on top of the handle.
  * Opcodes come from [Opcodes.delete].
  *
- * HTTP: Sony ScalarWebAPI exposes no delete method — NEX users who need
- * this have to plug into PTP/IP if the camera supports both.
+ * HTTP: Sony ScalarWebAPI `deleteContent` is used when the content URI was
+ * cached during listing; DLNA ContentDirectory has no delete action.
  */
 object DeleteAction {
 
     suspend fun execute(ctx: CameraActionContext, handle: Long) = when {
         ctx.path.isDlna -> throw UnsupportedOperationException("DLNA ContentDirectory does not support delete")
-        ctx.path.isHttp -> throw UnsupportedOperationException("Sony HTTP API does not support delete")
+        ctx.path.isHttp -> executeHttp(ctx, handle)
         ctx.path.isPtp  -> executePtp(ctx, handle)
         else -> error("Unknown TransportPath: ${ctx.path}")
+    }
+
+    private suspend fun executeHttp(ctx: CameraActionContext, handle: Long) {
+        val uri = ctx.objectUrlCache[handle]?.uri
+            ?: throw UnsupportedOperationException("No Scalar content URI cached for handle $handle")
+        SonyHttpExecutor.callAvContent(
+            ctx = ctx,
+            method = SonyHttp.AvContent.DELETE_CONTENT,
+            params = listOf(mapOf("targetUri" to uri)),
+            version = SonyHttp.VERSION_DELETE_CONTENT,
+        )
     }
 
     private suspend fun executePtp(ctx: CameraActionContext, handle: Long) {

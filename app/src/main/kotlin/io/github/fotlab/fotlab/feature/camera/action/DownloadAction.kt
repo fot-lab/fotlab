@@ -3,6 +3,8 @@ package io.github.fotlab.fotlab.feature.camera.action
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpSony
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpStd
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaHttp
+import io.github.fotlab.fotlab.feature.camera.transport.DlnaResourceSelector
 import java.io.IOException
 import java.io.OutputStream
 
@@ -83,34 +85,32 @@ object DownloadAction {
             )
         val url = urls.bestUrl
             ?: throw IOException("Sony HTTP object $handle has no downloadable URL")
-        val bytes = SonyHttpExecutor.download(ctx, url)
-        output.write(bytes); output.flush()
-        progress(bytes.size.toLong())
-        return bytes.size.toLong()
+        return SonyHttpExecutor.downloadTo(ctx, url, output) { copied -> progress(copied) }
     }
 
-    /** DLNA download — resolve the DIDL objectId for this handle, BrowseMetadata
-     *  to get the first `<res>` URL, then plain HTTP GET the whole file. */
+    /** DLNA download — reuse the DIDL entry captured during listing (or fall
+     *  back to BrowseMetadata), pick `PN_ORIGINAL` by protocolInfo, then stream
+     *  the res URL. XPushList lifecycle notifications are sent once per batch
+     *  by [CameraFileRepository] so a queued transfer reports real counts. */
     private suspend fun executeDlna(
         ctx: CameraActionContext,
         handle: Long,
         output: OutputStream,
         progress: (Long) -> Unit,
     ): Long {
-        val objectId = ctx.dlnaParentId(handle)
-            ?: throw IOException("No DLNA objectId cached for handle $handle")
         val transport = ctx.dlnaTransport
             ?: error("DLNA transport missing")
-        val result = transport.browse(objectId = objectId, browseFlag = "BrowseMetadata",
-            startingIndex = 0, requestedCount = 1)
-        val entry = result.entries.firstOrNull()
-            ?: throw IOException("DLNA BrowseMetadata returned no result for $objectId")
-        val url = entry.resourceUrls.firstOrNull()
-            ?: throw IOException("DLNA item $objectId has no resource URL")
-        val bytes = io.github.fotlab.fotlab.feature.camera.transport.DlnaHttp.download(url)
-        output.write(bytes); output.flush()
-        progress(bytes.size.toLong())
-        return bytes.size.toLong()
+        val entry = ctx.dlnaEntry(handle) ?: run {
+            val objectId = ctx.dlnaParentId(handle)
+                ?: throw IOException("No DLNA objectId cached for handle $handle")
+            val result = transport.browse(objectId = objectId, browseFlag = "BrowseMetadata",
+                startingIndex = 0, requestedCount = 1)
+            result.entries.firstOrNull()
+                ?: throw IOException("DLNA BrowseMetadata returned no result for $objectId")
+        }
+        val url = DlnaResourceSelector.original(entry)
+            ?: throw IOException("DLNA item ${entry.objectId} has no original resource URL")
+        return DlnaHttp.downloadTo(url, output) { copied -> progress(copied) }
     }
 
     private fun sonyPartialParams(handle: Long, offset: Long, size: Int, packedFormat: Long): IntArray = intArrayOf(
