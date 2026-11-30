@@ -521,19 +521,35 @@ object DlnaResourceSelector {
      * The resource to stream for "original", in order:
      *
      * 1. a RAW container — declared MIME/profile `raw`, or a `.ARW`-style URL suffix;
-     * 2. `PN_ORIGINAL` — the camera's original still, usually the JPEG side;
-     * 3. `JPEG_LRG` — the 2M rendition camera apps settle for;
+     * 2. Sony DLNA original — `profile == null` (protocolInfo PN field is wildcard `*`) AND
+     *    URL basename starts `ORG_`. Double condition prevents false positive on files that
+     *    merely happen to be named ORG_*. PNG_ORIGINAL is a Sony HTTP JSON-RPC token, not a
+     *    DLNA ContentDirectory concept, so it is intentionally absent from this path;
+     * 3. `JPEG_LRG` — the ~2M rendition camera apps settle for, best effort fallback when
+     *    the server does not expose a wildcard original;
      * 4. any non-thumbnail, then any resource at all.
      *
-     * Steps 2-4 are the fallback path: a server that never exposes RAW still yields a
+     * Steps 2-4 are the fallback chain: a server that never exposes RAW still yields a
      * usable file, so "no RAW available" is not an error for the caller.
      */
     fun originalResource(entry: DlnaEntry): DlnaResource? {
         val usable = entry.resources.filter { it.url.isNotBlank() }
         usable.firstOrNull { it.isRaw }?.let { return it }
-        usable.firstOrNull { it.profile.equals("PN_ORIGINAL", ignoreCase = true) }?.let { return it }
-        usable.firstOrNull { it.profile.equals("JPEG_LRG", ignoreCase = true) }?.let { return it }
+        // Sony ILCE-7R DLNA ContentDirectory marks the original file with protocolInfo
+        // wildcard PN (`http-get:*:image/jpeg:*` → profile=null) AND URL prefix ORG_.
+        // The LRG/SM/TN variants all carry explicit PN tokens, so profile=null alone is
+        // nearly sufficient; we also check ORG_ to guard against non-Sony MediaServers
+        // that may expose a wildcard resource that is not the original.
+        usable.firstOrNull { it.profile == null && urlBasename(it.url).startsWith("ORG_", ignoreCase = true) }
+            ?.let { return it }
+        usable.firstOrNull { it.profile?.equals("JPEG_LRG", ignoreCase = true) == true }?.let { return it }
         return usable.firstOrNull { !it.isThumbnail } ?: usable.firstOrNull()
+    }
+
+    /** Extract the path basename (no directory, no query, no fragment) for URL-prefix matching. */
+    private fun urlBasename(url: String): String {
+        val trimmed = url.substringBefore('?').substringBefore('#')
+        return trimmed.substringAfterLast('/')
     }
 
     /** URL-only form of [originalResource]. */
