@@ -56,3 +56,11 @@
 	path = external/libpict
 	url = ../libpict.git
 	branch = master
+[submodule "external/libsonyapi"]
+	path = external/libsonyapi
+	url = ../libsonyapi.git
+	branch = master
+[submodule "external/sony_camera_api"]
+	path = external/sony_camera_api
+	url = ../sony_camera_api.git
+	branch = develop
