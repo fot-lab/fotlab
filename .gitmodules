@@ -52,3 +52,7 @@
 	path = external/NikonCameraControl
 	url = ../NikonCameraControl.git
 	branch = main
+[submodule "external/libpict"]
+	path = external/libpict
+	url = ../libpict.git
+	branch = master
