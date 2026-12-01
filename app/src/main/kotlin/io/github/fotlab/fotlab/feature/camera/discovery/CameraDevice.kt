@@ -63,7 +63,13 @@ sealed class CameraDevice {
         val friendlyName: String? = null,
         /** Sony HTTP API base URL (from SSDP `ActionList_URL`). Non-null implies [transportKind] is [TransportKind.HTTP_SONY]. */
         val actionListUrl: String? = null,
-        /** Full URL to the DLNA MediaServer ContentDirectory SOAP control endpoint — e.g. `http://10.0.0.1:64321/upnp/control/ContentDirectory`. */
+        /**
+         * Full URL of the DLNA MediaServer ContentDirectory SOAP control endpoint,
+         * parsed from the Description XML `<controlURL>` — never constructed by us.
+         * The standard shape is `http://<host>:64321/upnp/control/ContentDirectory`;
+         * only the port (64321) has real-device evidence, the path is whatever the
+         * camera declares.
+         */
         val dlnaControlUrl: String? = null,
         /** Full URL to the Sony XPushList SOAP control endpoint, when the device declares it. */
         val pushControlUrl: String? = null,

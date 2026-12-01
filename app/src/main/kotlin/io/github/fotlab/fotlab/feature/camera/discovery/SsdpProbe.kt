@@ -11,12 +11,72 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.xmlpull.v1.XmlPullParser
 
+/** ContentDirectory (+ optional XPushList) endpoints resolved from a Description XML. */
+data class DlnaEndpoints(
+    /**
+     * Absolute SOAP control endpoint, exactly as the Description XML declares it
+     * (the standard shape is `http://<host>:<port>/upnp/control/<Service>`, but
+     * the path is never assumed — it is read from `<controlURL>`).
+     */
+    val controlUrl: String,
+    /** Sibling Sony XPushList endpoint, when the same document declares one. */
+    val pushControlUrl: String? = null,
+)
+
 /** SSDP M-SEARCH probe for cameras that announce themselves on the local network. */
 object SsdpProbe {
     private const val MULTICAST = "239.255.255.250"
     private const val PORT = 1900
     private const val SOCKET_TIMEOUT_MS = 4_400
     private const val LOCATION_TIMEOUT_MS = 2_500
+
+    /** Sony MediaServer serves its Description XML and ContentDirectory on this port. */
+    const val DLNA_PORT = 64321
+
+    /**
+     * Description XML paths tried when nothing advertised one.
+     *
+     * Only the first entry has real-device evidence: an ILCE-7R answered SSDP
+     * with `Location: http://10.0.0.1:64321/DmsDescPush.xml` (see
+     * `rules/REVIEW/detail/CAMERA-DISCOV-000001.md`). The other two are generic
+     * UPnP / Sony naming conventions — neither the Sony reference clients in
+     * `external/` nor our own captures ever name a description document beyond
+     * this one, so treat them as guesses that cost one 2.5 s round each when
+     * they miss. Order keeps the evidenced name first; the list stays short on
+     * purpose.
+     */
+    private val DLNA_DESC_PATHS = listOf(
+        "/DmsDescPush.xml", // evidenced
+        "/Desc.xml",        // convention, unverified
+        "/DmsDesc.xml",     // convention, unverified
+    )
+
+    /**
+     * Resolve ContentDirectory endpoints by reading the Description XML off
+     * `host:port` (64321 by default).
+     *
+     * Discovery normally hands us the description URL already, so this is the
+     * fallback for the cases where it did not: a manually typed IP, an SSDP
+     * answer whose location document was unreachable, or a camera whose
+     * advertised endpoint refused. Sony MediaServer devices serve the
+     * description on the ContentDirectory port itself, so the controlURL is
+     * recovered exactly the way the SSDP path does it — no path guessing.
+     *
+     * Returns null when no candidate document declares a ContentDirectory service.
+     */
+    suspend fun probeDlnaEndpoints(
+        host: String,
+        port: Int = DLNA_PORT,
+        paths: List<String> = DLNA_DESC_PATHS,
+    ): DlnaEndpoints? = withContext(Dispatchers.IO) {
+        for (path in paths) {
+            val description = fetchDescriptionSafe("http://$host:$port$path")
+            if (description.isEmpty()) continue
+            val control = description["dlna_control_url"] ?: continue
+            return@withContext DlnaEndpoints(control, description["dlna_push_control_url"])
+        }
+        null
+    }
 
     private val SEARCH_TARGETS = listOf(
         "urn:schemas-canon-com:service:ICPO-SmartPhoneEOSSystemService:1",

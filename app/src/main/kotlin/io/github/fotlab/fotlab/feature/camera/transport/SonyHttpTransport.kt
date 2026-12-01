@@ -32,6 +32,31 @@ class SonyHttpTransport(
     /** Hook fired exactly once when the link is torn down beyond recovery. */
     var onLinkBroken: (() -> Unit)? = null
 
+    /**
+     * Latest `getAvailableApiList` answer, one set per endpoint, written by
+     * [io.github.fotlab.fotlab.feature.camera.protocol.SonyHttpSession.open]
+     * after the handshake. Read it through [supportsCamera] / [supportsAvContent]
+     * rather than directly: a failed or impossible probe leaves the set empty,
+     * and empty must mean *unknown*, not *unsupported*.
+     */
+    @Volatile
+    var capabilities: SonyApiCapabilities = SonyApiCapabilities()
+        private set
+
+    /** Publish a fresh probe result. Called by the session layer, not by actions. */
+    fun updateCapabilities(camera: Set<String>? = null, avContent: Set<String>? = null) {
+        capabilities = SonyApiCapabilities(
+            camera = camera ?: capabilities.camera,
+            avContent = avContent ?: capabilities.avContent,
+        )
+    }
+
+    /** True when the `camera` endpoint currently answers [method] (unknown → true). */
+    fun supportsCamera(method: String): Boolean = capabilities.hasCamera(method)
+
+    /** True when the `avContent` endpoint currently answers [method] (unknown → true). */
+    fun supportsAvContent(method: String): Boolean = capabilities.hasAvContent(method)
+
     private val idCounter = AtomicInteger(0)
     @Volatile
     private var closed: Boolean = false
@@ -119,3 +144,29 @@ class SonyHttpTransport(
 
 /** Protocol-level error from the Sony JSON-RPC API (camera returned an "error" array). */
 class SonyHttpException(val code: Int, override val message: String) : RuntimeException("Sony API error $code: $message")
+
+/**
+ * Method availability as reported by Sony's `getAvailableApiList`, keyed by the
+ * endpoint the probe was posted to.
+ *
+ * Semantics that matter:
+ * - **Per endpoint.** The `camera` and `avContent` services each answer for
+ *   their own method namespace; the same body can accept `getContentList` on
+ *   `avContent` while `camera` has never heard of it.
+ * - **Per mode.** The list changes after `setCameraFunction` / `setShootMode`,
+ *   so a snapshot is only valid for the mode it was taken in.
+ * - **Empty means unknown.** Older firmware refuses the probe, and plenty of
+ *   bodies answer an empty array. Treating that as "unsupported" would disable
+ *   working features, so both [hasCamera] and [hasAvContent] answer `true` for
+ *   an empty set and only filter once a non-empty answer exists.
+ */
+data class SonyApiCapabilities(
+    val camera: Set<String> = emptySet(),
+    val avContent: Set<String> = emptySet(),
+) {
+    val cameraProbed: Boolean get() = camera.isNotEmpty()
+    val avContentProbed: Boolean get() = avContent.isNotEmpty()
+
+    fun hasCamera(method: String): Boolean = camera.isEmpty() || method in camera
+    fun hasAvContent(method: String): Boolean = avContent.isEmpty() || method in avContent
+}

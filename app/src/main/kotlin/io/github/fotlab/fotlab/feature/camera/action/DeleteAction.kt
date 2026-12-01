@@ -1,5 +1,6 @@
 package io.github.fotlab.fotlab.feature.camera.action
 
+import io.github.fotlab.fotlab.feature.camera.model.CameraLinkException
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
 
@@ -23,6 +24,17 @@ object DeleteAction {
     }
 
     private suspend fun executeHttp(ctx: CameraActionContext, handle: Long) {
+        // Availability gate from the connection-time `getAvailableApiList`
+        // probe (unknown → allowed). A body that never advertises
+        // deleteContent would otherwise answer with a bare error code.
+        val transport = ctx.httpTransport
+        if (transport != null && !transport.supportsAvContent(SonyHttp.AvContent.DELETE_CONTENT)) {
+            throw CameraLinkException(
+                "Sony HTTP: deleteContent is not in the camera's available API list " +
+                    "(reported: ${transport.capabilities.avContent.sorted().joinToString()})",
+            )
+        }
+
         val uri = ctx.objectUrlCache[handle]?.uri
             ?: throw UnsupportedOperationException("No Scalar content URI cached for handle $handle")
         SonyHttpExecutor.callAvContent(

@@ -6,6 +6,7 @@ import io.github.fotlab.fotlab.feature.camera.action.CameraRoutine
 import io.github.fotlab.fotlab.feature.camera.action.TransportPath
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDevice
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDiscovery
+import io.github.fotlab.fotlab.feature.camera.discovery.SsdpProbe
 import io.github.fotlab.fotlab.feature.camera.model.CameraEvent
 import io.github.fotlab.fotlab.feature.camera.profile.CameraFamily
 import io.github.fotlab.fotlab.feature.camera.profile.CameraProfile
@@ -204,7 +205,10 @@ suspend fun connectDlnaContentDirectory(
  *   2. PTP/IP Fuji WiFi (CIPA type-11, ports 55740/55741, extended init)
  *   3. Sony HTTP JSON-RPC — first the URL the camera advertised over SSDP,
  *      then Sony's canonical API port (10000)
- *   4. DLNA MediaServer ContentDirectory (when discovery found a controlURL)
+ *   4. DLNA MediaServer ContentDirectory — first the controlURL discovery parsed
+ *      out of the Description XML, then (when nothing was advertised, or that
+ *      endpoint refused) the ContentDirectory service read off Sony's
+ *      well-known MediaServer port 64321
  *
  * The order is fixed and identical for every device — no per-model
  * special-casing. The first variant that opens successfully wins; every
@@ -261,14 +265,39 @@ suspend fun connectIpWithFallback(
                 }
             }
 
-            "dlna" -> device.dlnaControlUrl?.let { dlnaUrl ->
-                runCatching {
-                    connectDlnaContentDirectory(
-                        device, profile, context, dlnaUrl, scope, onLinkBroken,
-                        pushControlUrl = device.pushControlUrl,
+            "dlna" -> {
+                // 1. The endpoint the camera advertised in its Description XML.
+                device.dlnaControlUrl?.let { dlnaUrl ->
+                    runCatching {
+                        connectDlnaContentDirectory(
+                            device, profile, context, dlnaUrl, scope, onLinkBroken,
+                            pushControlUrl = device.pushControlUrl,
+                        )
+                    }.onSuccess { return it to null }.onFailure {
+                        errors.add("DLNA ContentDirectory ($dlnaUrl): ${it.message}")
+                    }
+                }
+
+                // 2. Nothing advertised (manual IP entry, or an SSDP answer whose
+                //    Description document was unreachable), or the advertised
+                //    endpoint refused. Sony MediaServer serves its Description XML
+                //    on the ContentDirectory port itself — 64321 — so read the
+                //    controlURL from there rather than guessing the SOAP path.
+                val probed = runCatching { SsdpProbe.probeDlnaEndpoints(device.host) }.getOrNull()
+                if (probed != null) {
+                    runCatching {
+                        connectDlnaContentDirectory(
+                            device, profile, context, probed.controlUrl, scope, onLinkBroken,
+                            pushControlUrl = probed.pushControlUrl ?: device.pushControlUrl,
+                        )
+                    }.onSuccess { return it to null }.onFailure {
+                        errors.add("DLNA ContentDirectory (${probed.controlUrl}): ${it.message}")
+                    }
+                } else if (device.dlnaControlUrl == null) {
+                    errors.add(
+                        "DLNA ContentDirectory (port ${SsdpProbe.DLNA_PORT}): " +
+                            "no ContentDirectory service in the Description XML",
                     )
-                }.onSuccess { return it to null }.onFailure {
-                    errors.add("DLNA ContentDirectory ($dlnaUrl): ${it.message}")
                 }
             }
         }

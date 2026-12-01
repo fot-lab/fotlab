@@ -1,5 +1,6 @@
 package io.github.fotlab.fotlab.feature.camera.action
 
+import io.github.fotlab.fotlab.feature.camera.model.CameraLinkException
 import io.github.fotlab.fotlab.feature.camera.model.PTP_PARENT_ALL
 import io.github.fotlab.fotlab.feature.camera.model.PTP_PARENT_ROOT
 import io.github.fotlab.fotlab.feature.camera.model.PtpFormats
@@ -288,6 +289,18 @@ object ListObjectsAction {
         storageId: Long,
         filter: PtpMediaFilter,
     ): List<PtpObject> {
+        // Availability gate from the connection-time `getAvailableApiList`
+        // probe. An empty (unprobed) snapshot reads as unknown and lets the
+        // call through, so this only fires for bodies that explicitly said
+        // they cannot list content.
+        val transport = ctx.httpTransport
+        if (transport != null && !transport.supportsAvContent(SonyHttp.AvContent.GET_CONTENT_LIST)) {
+            throw CameraLinkException(
+                "Sony HTTP: getContentList is not in the camera's available API list " +
+                    "(reported: ${transport.capabilities.avContent.sorted().joinToString()})",
+            )
+        }
+
         ctx.objectUrlCache.clear()
 
         val storages = StoragesAction.execute(ctx)

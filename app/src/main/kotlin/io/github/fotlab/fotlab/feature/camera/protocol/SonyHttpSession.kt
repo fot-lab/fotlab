@@ -5,6 +5,7 @@ import io.github.fotlab.fotlab.feature.camera.model.CameraEvent
 import io.github.fotlab.fotlab.feature.camera.model.CameraLinkException
 import io.github.fotlab.fotlab.feature.camera.profile.CameraProfile
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
+import io.github.fotlab.fotlab.feature.camera.transport.SonyApiCapabilities
 import io.github.fotlab.fotlab.feature.camera.transport.SonyHttpException
 import io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport
 import kotlinx.coroutines.Dispatchers
@@ -80,22 +81,46 @@ class SonyHttpSession(
                 }
             }
 
-            // 2. Switch camera function to Contents Transfer BEFORE touching
+            // 2. Capability probe on the `camera` endpoint. The availability
+            //    list is scoped to the endpoint AND to the camera's current
+            //    mode, so it has to be read before we change modes — and it is
+            //    Sony's only supported way to ask "does this body accept X".
+            //    Best-effort: firmware that refuses the probe leaves the set
+            //    empty, and empty is read as *unknown* (= allow) everywhere.
+            probeCameraApis()
+
+            // 3. Switch camera function to Contents Transfer BEFORE touching
             //    avContent APIs. Sony Camera Remote API beta cameras default
             //    to "Remote Shooting" after Wi-Fi connect; calling into
             //    avContent from that state returns Illegal State (code 7).
             //    Some older models (e.g. ILCE-7R running Smart Remote Control)
             //    don't support switching and return an error — we tolerate
             //    that gracefully because it means the model has no avContent
-            //    to offer.
-            runCatching {
-                transport.callCamera(
-                    SonyHttp.Camera.SET_CAMERA_FUNCTION,
-                    listOf(mapOf("cameraFunction" to SonyHttp.FunctionMode.CONTENTS_TRANSFER)),
-                )
+            //    to offer. The probe above lets us skip the attempt entirely
+            //    when the body does not even advertise the method.
+            var switchedToContentsTransfer = false
+            if (supportsCamera(SonyHttp.Camera.SET_CAMERA_FUNCTION)) {
+                runCatching {
+                    transport.callCamera(
+                        SonyHttp.Camera.SET_CAMERA_FUNCTION,
+                        listOf(mapOf("cameraFunction" to SonyHttp.FunctionMode.CONTENTS_TRANSFER)),
+                    )
+                }.onSuccess { switchedToContentsTransfer = true }
             }
 
-            // 3. Now safe to probe avContent surface.
+            // 4. Probe the `avContent` endpoint. This must happen *after* the
+            //    mode switch, because avContent calls issued from Remote
+            //    Shooting mode are refused with Illegal State (code 7) — the
+            //    same refusal that would make the probe lie about a camera
+            //    that does support file transfer.
+            probeAvContentApis()
+
+            //    The switch changes what `camera` accepts as well (control
+            //    methods drop out, transfer methods appear), so refresh that
+            //    half of the snapshot when the mode actually moved.
+            if (switchedToContentsTransfer) probeCameraApis()
+
+            // 5. Now safe to probe avContent surface.
             val schemes = transport.callAvContent("getSchemeList")
                 .optJSONArray("result")
                 ?.optJSONArray(0) ?: JSONArray()
@@ -104,6 +129,8 @@ class SonyHttpSession(
             return SonyIdentity(
                 schemeList = (0 until schemes.length()).map { schemes.getJSONObject(it).optString("scheme") },
                 appNames = (0 until identities.length()).map { identities.optString(it) },
+                availableCameraApis = transport.capabilities.camera,
+                availableAvContentApis = transport.capabilities.avContent,
             )
         } catch (error: SonyHttpException) {
             throw CameraLinkException("Sony HTTP open failed: ${error.message}", error)
@@ -117,6 +144,66 @@ class SonyHttpSession(
     suspend fun close() {
         opened = false
         transport.close()
+    }
+
+    // ── capability probing (getAvailableApiList) ──────────────────────────
+
+    /** Latest probe snapshot, both endpoints. Empty set = probe failed / unknown. */
+    val capabilities: SonyApiCapabilities get() = transport.capabilities
+
+    /** True when the `camera` endpoint currently answers [method] (unknown → true). */
+    fun supportsCamera(method: String): Boolean = transport.supportsCamera(method)
+
+    /** True when the `avContent` endpoint currently answers [method] (unknown → true). */
+    fun supportsAvContent(method: String): Boolean = transport.supportsAvContent(method)
+
+    /**
+     * Re-read the `camera` endpoint's availability. Needed after anything that
+     * changes mode — `setShootMode`, `setCameraFunction`, a movie/still swap —
+     * because Sony re-answers `getAvailableApiList` per mode.
+     */
+    suspend fun reprobeCameraApis(): Set<String> = probeCameraApis()
+
+    /**
+     * `getAvailableApiList` on the `camera` endpoint. Swallows every failure
+     * (older firmware, Illegal State, HTTP error) because the probe is
+     * diagnostic: a camera that refuses to enumerate itself still works, and
+     * an empty answer is treated as *unknown* by every caller.
+     */
+    private suspend fun probeCameraApis(): Set<String> {
+        val probed = runCatching {
+            parseApiList(transport.callCamera(SonyHttp.Camera.GET_AVAILABLE_API_LIST))
+        }.getOrDefault(emptySet())
+        // Never let a failed probe erase a good earlier snapshot.
+        val effective = probed.ifEmpty { transport.capabilities.camera }
+        transport.updateCapabilities(camera = effective)
+        return effective
+    }
+
+    /** As [probeCameraApis], for the `avContent` endpoint. Same unknown semantics. */
+    private suspend fun probeAvContentApis(): Set<String> {
+        val probed = runCatching {
+            parseApiList(transport.callAvContent(SonyHttp.Camera.GET_AVAILABLE_API_LIST))
+        }.getOrDefault(emptySet())
+        val effective = probed.ifEmpty { transport.capabilities.avContent }
+        transport.updateCapabilities(avContent = effective)
+        return effective
+    }
+
+    /**
+     * Unwrap a `getAvailableApiList` reply. Shape is `{"result": [["m1","m2",…]]}`
+     * — one flat array of method names, no per-entry objects — so `result[0]` is
+     * the whole list.
+     */
+    private fun parseApiList(response: JSONObject): Set<String> {
+        val list = response.optJSONArray("result")?.optJSONArray(0) ?: return emptySet()
+        if (list.length() == 0) return emptySet()
+        val out = mutableSetOf<String>()
+        for (i in 0 until list.length()) {
+            val name = list.optString(i).trim()
+            if (name.isNotEmpty()) out += name
+        }
+        return out
     }
 
     suspend fun storages(): List<SonyStorageInfo> {
@@ -254,6 +341,14 @@ class SonyHttpSession(
 data class SonyIdentity(
     val schemeList: List<String>,
     val appNames: List<String>,
+    /**
+     * Methods the `camera` endpoint reported available at open time. Empty when
+     * the probe was refused or answered nothing — read it as *unknown*, never
+     * as *unsupported*.
+     */
+    val availableCameraApis: Set<String> = emptySet(),
+    /** As [availableCameraApis], for the `avContent` endpoint (post mode switch). */
+    val availableAvContentApis: Set<String> = emptySet(),
 )
 
 /** A logical storage source returned by [SonyHttpSession.storages]. */
