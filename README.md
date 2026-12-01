@@ -47,4 +47,6 @@ Third-party modules under `external/` (git submodules) are independent external 
 - [x] Applying gamma/LOG curves (implemented by RawAlchemyCpp)
 - [x] Applying LUT filters (implemented by from RawAlchemyCpp)
 - [x] Image export
+- [x] Generic PTP/IP Image Transfer Support JPEG/RAW over WiFi
+- [x] Camera with SONY NEX WiFi DLNA Share Support JPEG
 
