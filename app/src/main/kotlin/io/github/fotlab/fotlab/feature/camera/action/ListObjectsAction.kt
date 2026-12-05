@@ -8,6 +8,7 @@ import io.github.fotlab.fotlab.feature.camera.model.PtpMediaFilter
 import io.github.fotlab.fotlab.feature.camera.model.PtpObject
 import io.github.fotlab.fotlab.feature.camera.model.PtpObjectInfo
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
+import io.github.fotlab.fotlab.feature.camera.operation.SonyContentListDecoder
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpSony
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.SonyHttp
 import io.github.fotlab.fotlab.feature.camera.transport.DlnaEntry
@@ -154,7 +155,9 @@ object ListObjectsAction {
                     params = intArrayOf(cursor.toPtpInt(), (cursor ushr 32).toPtpInt(), PtpSony.CONTENT_LIST_PAGE_SIZE, classByte, 0),
                     expectDataIn = true, skipStandard = true,
                 )
-                val decoded = SonyContentListDecoderBridge.decodePage(page.data)
+                // The single decoder of record (operation/SonyContentListDecoder) —
+                // 148-byte header + record-chain layout, bounds-guarded per read.
+                val decoded = SonyContentListDecoder.decodePage(page.data)
                 if (decoded.recordCount <= 0 || decoded.entries.isEmpty()) break
                 for (entry in decoded.entries) {
                     if (!seenHandles.add(entry.handle)) continue
