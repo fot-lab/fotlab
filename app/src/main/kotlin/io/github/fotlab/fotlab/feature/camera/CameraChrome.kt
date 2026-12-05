@@ -1,8 +1,5 @@
 package io.github.fotlab.fotlab.feature.camera
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,7 +29,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SelectAll
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.DropdownMenu
@@ -48,22 +44,18 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.fotlab.fotlab.R
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import io.github.fotlab.fotlab.ui.SpinningSyncIcon
 
 /** Height shared by the camera fun bar and the drawer's in-place close row. */
 internal val CameraScreenFunBarHeight = 64.dp
@@ -103,8 +95,8 @@ internal fun CameraScreenFunBar(
     createFolderEnabled: Boolean,
     onToggleDrawer: () -> Unit,
     onToggleGrid: () -> Unit,
-    // Suspending, not a plain callback: the icon owns the refresh's lifetime, so its rotation
-    // can be scoped to it — the same contract the library's sweep icon keeps.
+    // Suspending, not a plain callback: the shared icon owns the refresh's lifetime, so its
+    // counter-clockwise rotation can be scoped to it — the same contract the Library bars use.
     onRefresh: suspend () -> Unit,
     onSelectAll: () -> Unit,
     onInvert: () -> Unit,
@@ -169,7 +161,11 @@ internal fun CameraScreenFunBar(
                     )
                 }
 
-                CameraRefreshIcon(onRefresh = onRefresh, enabled = refreshEnabled)
+                SpinningSyncIcon(
+                    onRefresh = onRefresh,
+                    contentDescription = stringResource(id = R.string.camera_cd_refresh),
+                    enabled = refreshEnabled,
+                )
             }
 
             Spacer(modifier = Modifier.weight(1f))
@@ -302,65 +298,6 @@ internal fun CameraScreenFunBar(
                 }
             }
         }
-    }
-}
-
-/**
- * The refresh glyph. It spins for the length of the refresh it starts and stops on whichever
- * comes first: the refresh returning, or a one-minute animation ceiling — the same contract
- * the library's sweep icon keeps.
- */
-@Composable
-private fun CameraRefreshIcon(onRefresh: suspend () -> Unit, enabled: Boolean) {
-    var spinning by remember { mutableStateOf(false) }
-    val rotation = remember { Animatable(0f) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(spinning) {
-        if (spinning) {
-            while (true) {
-                rotation.snapTo(0f)
-                rotation.animateTo(
-                    targetValue = 360f,
-                    animationSpec = tween(durationMillis = 1_000, easing = LinearEasing),
-                )
-            }
-        } else {
-            val nextWholeTurn = kotlin.math.ceil(rotation.value / 360f) * 360f
-            val remaining = nextWholeTurn - rotation.value
-            if (remaining > 0f) {
-                rotation.animateTo(
-                    targetValue = nextWholeTurn,
-                    animationSpec = tween(
-                        durationMillis = (remaining / 360f * 1_000f).toInt().coerceAtLeast(1),
-                        easing = LinearEasing,
-                    ),
-                )
-            }
-            rotation.snapTo(0f)
-        }
-    }
-
-    IconButton(
-        onClick = {
-            if (spinning || !enabled) return@IconButton
-            spinning = true
-            scope.launch {
-                try { onRefresh() } finally { spinning = false }
-            }
-            // The ceiling, deliberately not wrapping `onRefresh`.
-            scope.launch {
-                delay(REFRESH_SPIN_CEILING_MS)
-                spinning = false
-            }
-        },
-        enabled = enabled,
-    ) {
-        Icon(
-            imageVector = Icons.Filled.Sync,
-            contentDescription = stringResource(id = R.string.camera_cd_refresh),
-            modifier = Modifier.graphicsLayer { rotationZ = rotation.value % 360f },
-        )
     }
 }
 
@@ -560,6 +497,3 @@ private fun StepperSetting(
         }
     }
 }
-
-/** The animation ceiling of the refresh glyph: one minute, then the spin stops on its own. */
-private const val REFRESH_SPIN_CEILING_MS: Long = 60_000L
