@@ -55,7 +55,7 @@ object ExifOrientation {
      * Whether the caller has to apply the EXIF transform itself.
      *
      * A raw container reaches the Library as `application/octet-stream` (the camera download
-     * path records raw that way) or as an `image/*` subtype that is not in Coil's whitelist.
+     * path records raw that way) or as an `image/...` subtype that is not in Coil's whitelist.
      * Both are exactly the formats Studio routes to the rawler/PNG engine, where the tag is
      * dropped — so the answer is "yes" for everything carrying an image-like MIME that Coil
      * does not auto-orient.
