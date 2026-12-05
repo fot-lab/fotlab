@@ -47,6 +47,15 @@ data class CameraQueueItem(
     /** Whether the item left the queue — finished, or stopped in a named state. */
     val isFinished: Boolean get() = itemFinish != null
 
+    /**
+     * Whether the transfer actually succeeded.
+     *
+     * Only a decimal millisecond finish stamp counts; the state words `paused`, `canceled`
+     * and `failed` also occupy [itemFinish] but mean the transfer did not complete.
+     */
+    val isSuccessful: Boolean
+        get() = itemFinish?.let { stamp -> stamp.isNotEmpty() && stamp.all { it.isDigit() } } == true
+
     /** The state word, when the item was stopped rather than completed. */
     val stopState: String?
         get() = itemFinish?.takeIf { !it.all { char -> char.isDigit() } }
@@ -61,7 +70,8 @@ data class CameraQueueBatch(
     val batchAdd: String,
     val items: List<CameraQueueItem>,
 ) {
-    val finishedCount: Int get() = items.count { it.isFinished }
+    /** Items whose transfer actually succeeded; stopped or failed rows are not done. */
+    val successCount: Int get() = items.count { it.isSuccessful }
 }
 
 /**

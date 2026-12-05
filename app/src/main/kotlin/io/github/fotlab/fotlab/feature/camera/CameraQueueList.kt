@@ -135,7 +135,7 @@ private fun CameraQueueBatchCard(
                     Text(
                         text = stringResource(
                             id = R.string.camera_queue_batch_summary,
-                            batch.finishedCount,
+                            batch.successCount,
                             batch.items.size,
                         ),
                         style = MaterialTheme.typography.bodyLarge,
