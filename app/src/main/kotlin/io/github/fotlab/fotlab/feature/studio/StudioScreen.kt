@@ -111,6 +111,7 @@ fun StudioScreen() {
     val lastLcpUri by mediaPref.lastLcpUri.collectAsState(initial = null)
 
     val zoomState = rememberZoomState()
+    val currentNodeUri by StudioEngine.currentNodeUri.collectAsState()
     val renderResult by StudioEngine.renderResult.collectAsState()
     val displayedResult by StudioEngine.displayedResult.collectAsState()
     val isPipelineRunning by StudioEngine.pipelineRunning.collectAsState()
@@ -269,6 +270,28 @@ fun StudioScreen() {
     var committedCropRotateParams by remember { mutableStateOf(CropRotateParams.Identity) }
     var draftCropRotateParams by remember { mutableStateOf(CropRotateParams.Identity) }
     var showCropRotateBar by remember { mutableStateOf(false) }
+    // The orientation this node opened with. "Cancel all rotation" restores THIS, not a bare
+    // identity, so a raw photo never snaps back to landscape after the user clears their edits.
+    var exifSeedParams by remember { mutableStateOf(CropRotateParams.Identity) }
+
+    // Seed the rotate/flip state from the orientation the Library viewer applied to this node
+    // (ACTION-LIBRND-000003). Reading the StateFlow value inside the effect avoids racing the
+    // recomposition that collects it: setCurrentNode publishes both before the node switch lands.
+    // Raw nodes carry a non-identity transform (rawler->PNG drops the tag); Coil-oriented ones
+    // arrive at identity because Coil already normalized them. Resetting on every node switch
+    // keeps the previous file's rotation from leaking into the next.
+    LaunchedEffect(currentNodeUri) {
+        val exif = StudioEngine.initialExifTransform.value
+        val seed = CropRotateParams(
+            rotationDegrees = exif.rotationDegrees,
+            flipHorizontal = exif.flipHorizontal,
+            flipVertical = exif.flipVertical,
+        )
+        exifSeedParams = seed
+        committedCropRotateParams = seed
+        draftCropRotateParams = seed
+        showCropRotateBar = false
+    }
 
     // Recent LOG/LUT history, persisted FIFO (see GradeRecentStore / FOTLAB-LOTLUT-000001).
     val gradeRecent = remember { GradeRecentStore(context) }
@@ -509,8 +532,8 @@ fun StudioScreen() {
                             onRotateLeft = { draftCropRotateParams = draftCropRotateParams.rotateLeft() },
                             onRotateRight = { draftCropRotateParams = draftCropRotateParams.rotateRight() },
                             onCancel = {
-                                committedCropRotateParams = CropRotateParams.Identity
-                                draftCropRotateParams = CropRotateParams.Identity
+                                committedCropRotateParams = exifSeedParams
+                                draftCropRotateParams = exifSeedParams
                             },
                             onSwapHoriz = {
                                 // Use the *current* rotation (not a previously cached value). The

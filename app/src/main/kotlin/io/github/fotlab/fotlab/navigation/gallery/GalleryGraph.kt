@@ -4,6 +4,7 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import io.github.fotlab.fotlab.data.common.FsNodeObject
+import io.github.fotlab.fotlab.feature.gallery.GalleryCore
 import io.github.fotlab.fotlab.feature.gallery.GalleryScreen
 import io.github.fotlab.fotlab.feature.library.LibraryViewerScreen
 import io.github.fotlab.fotlab.feature.studio.StudioEngine
@@ -25,10 +26,13 @@ fun NavGraphBuilder.galleryGraph(navController: NavHostController) {
     }
 
     composable(route = GalleryViewerDestination.ROUTE) {
+        // The viewer's session source is injected: the gallery writes its taps into GalleryCore,
+        // so the reused viewer must read GalleryCore — its LibraryCore default would never see
+        // a gallery session and dismiss after the 1 s wait.
         LibraryViewerScreen(
             onDismiss = { navController.popBackStack() },
-            onOpenInStudio = { node ->
-                node.uriStorage?.let { StudioEngine.setCurrentNode(it) }
+            onOpenInStudio = { node, exifTransform ->
+                node.uriStorage?.let { StudioEngine.setCurrentNode(it, exifTransform) }
                 navController.navigate(StudioDestination.ROUTE) {
                     popUpTo(navController.graph.startDestinationId) {
                         saveState = true
@@ -37,6 +41,9 @@ fun NavGraphBuilder.galleryGraph(navController: NavHostController) {
                     restoreState = true
                 }
             },
+            viewerSession = GalleryCore.viewerSession,
+            viewerShowInfo = GalleryCore.viewerShowInfo,
+            onSetViewerShowInfo = { GalleryCore.setViewerShowInfo(it) },
         )
     }
 }

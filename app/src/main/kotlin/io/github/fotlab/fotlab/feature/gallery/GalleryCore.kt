@@ -13,6 +13,7 @@ import io.github.fotlab.fotlab.data.common.MimeFolderDeleted
 import io.github.fotlab.fotlab.data.common.RootConfig
 import io.github.fotlab.fotlab.feature.library.LibraryLayoutMode
 import io.github.fotlab.fotlab.feature.library.ListSelectionOfLibrary
+import io.github.fotlab.fotlab.feature.library.ViewerSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -153,7 +154,9 @@ object GalleryCore {
 
     suspend fun setViewerShowInfo(show: Boolean) = layoutPreference.setShowViewerInfo(show)
 
-    data class ViewerSession(val items: List<FsNodeObject>, val startIndex: Int)
+    // Shared hand-off payload (top-level ViewerSession beside LibraryViewerScreen) — the gallery
+    // previously had an identical nested copy while the reused viewer only read LibraryCore,
+    // so a gallery tap could never reach the viewer. The set/collect API is unchanged.
     private val viewerSessionState = MutableStateFlow<ViewerSession?>(null)
     val viewerSession: StateFlow<ViewerSession?> = viewerSessionState.asStateFlow()
     fun setViewerSession(items: List<FsNodeObject>, startIndex: Int) { viewerSessionState.value = ViewerSession(items, startIndex) }

@@ -396,7 +396,7 @@ class ZoomableGestureTest {
         hostContent {
             LibraryViewerScreen(
                 onDismiss = {},
-                onOpenInStudio = {},
+                onOpenInStudio = { _, _ -> },
             )
         }
         step("dialog", "LibraryViewerScreen composed over 3 nodes without throwing")
@@ -460,7 +460,10 @@ class ZoomableGestureTest {
                 if (viewerOpen) {
                     // The nav destination the real shell pushes; the tap already wrote the
                     // viewer session through the core.
-                    LibraryViewerScreen(onDismiss = { viewerOpen = false }, onOpenInStudio = {})
+                    LibraryViewerScreen(
+                        onDismiss = { viewerOpen = false },
+                        onOpenInStudio = { _, _ -> },
+                    )
                 } else {
                     LibraryScreen(onNavigateToStudio = {}, onOpenViewer = { viewerOpen = true })
                 }

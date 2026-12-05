@@ -16,13 +16,18 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import android.net.Uri
 import coil3.compose.AsyncImage
+import io.github.fotlab.fotlab.media.ExifOrientation
+import io.github.fotlab.fotlab.media.ExifTransform
 
 /** Fraction of the square the folder glyph fills; the remainder is the inset. */
 private const val FolderGlyphFraction = 0.64f
@@ -59,13 +64,33 @@ internal fun NodeThumbnail(node: FsNodeObject, modifier: Modifier = Modifier) {
             isMedia(node.typeMime) -> {
                 val uri = node.uriStorage?.let(Uri::parse)
                 if (uri != null) {
-                    // Coil caches the decoded result on disk; the placeholder covers the brief
-                    // load and any undecodable URI (it falls back to the MIME icon below).
+                    val context = LocalContext.current
+                    // Raw-like formats carry their orientation only in the EXIF tag, which Coil's
+                    // default strategy does not honour for those MIMEs. Rotate the decoded preview
+                    // as a draw-time transform; Coil-oriented formats stay at identity (no double
+                    // rotation). The result is cached by Coil on disk as before.
+                    val transform by produceState(
+                        initialValue = ExifTransform.Identity,
+                        key1 = uri,
+                        key2 = node.typeMime,
+                    ) {
+                        value = if (ExifOrientation.needsManualRotation(node.typeMime)) {
+                            ExifOrientation.read(context, uri)
+                        } else {
+                            ExifTransform.Identity
+                        }
+                    }
                     AsyncImage(
                         model = uri,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                rotationZ = transform.rotationDegrees
+                                scaleX = if (transform.flipHorizontal) -1f else 1f
+                                scaleY = if (transform.flipVertical) -1f else 1f
+                            },
                         placeholder = rememberVectorPainter(Icons.Filled.Image),
                         error = rememberVectorPainter(Icons.Filled.Image),
                     )

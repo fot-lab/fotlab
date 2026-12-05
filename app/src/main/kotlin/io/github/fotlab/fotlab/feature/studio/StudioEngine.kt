@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import io.github.fotlab.fotlab.R
 import io.github.fotlab.fotlab.media.DEFAULT_SNIFF_TIMEOUT_MS
+import io.github.fotlab.fotlab.media.ExifTransform
 import io.github.fotlab.fotlab.media.FormatSniffer
 import io.github.fotlab.fotlab.media.MediaPreference
 import io.github.fotlab.fotlab.media.RawDecoder
@@ -122,6 +123,15 @@ object StudioEngine {
     private val currentNodeUriState = MutableStateFlow<String?>(null)
     val currentNodeUri: StateFlow<String?> = currentNodeUriState.asStateFlow()
 
+    /**
+     * The EXIF transform carried over from the Library viewer when this node was opened there.
+     * Identity for Coil-oriented formats (and for opens that did not come from the viewer).
+     * The screen seeds its rotate/flip state from this, so the canvas opens at the same
+     * orientation the viewer showed (`ACTION-LIBRND-000003`).
+     */
+    private val initialExifTransformState = MutableStateFlow(ExifTransform.Identity)
+    val initialExifTransform: StateFlow<ExifTransform> = initialExifTransformState.asStateFlow()
+
     /** Live result of running the render pipeline over the current node. */
     private val renderResultState = MutableStateFlow<StudioRenderResult>(StudioRenderResult.Idle)
     val renderResult: StateFlow<StudioRenderResult> = renderResultState.asStateFlow()
@@ -183,8 +193,16 @@ object StudioEngine {
      */
     private val renderGate = Mutex()
 
-    /** Point the canvas at [uri] (the virtual node's `uri_storage`) and run the render pipeline. */
-    fun setCurrentNode(uri: String?) {
+    /**
+     * Point the canvas at [uri] (the virtual node's `uri_storage`) and run the render pipeline.
+     *
+     * [exifTransform] is the orientation the Library viewer applied to the same node before
+     * "open in Studio": raw-like formats need it because the rawler->PNG pipeline drops the
+     * EXIF tag, while Coil-oriented formats must stay at identity (Coil normalizes them itself).
+     * It defaults to identity so every other caller (gallery, import, smoke tests) keeps its
+     * previous behaviour.
+     */
+    fun setCurrentNode(uri: String?, exifTransform: ExifTransform = ExifTransform.Identity) {
         // Release any previously-held decoded RAW and invalidate in-flight work before switching
         // (FOTLAB-RAWLER-000004 §lifecycle: exactly one handle per loaded file, at most).
         loadedImage = null
@@ -201,6 +219,9 @@ object StudioEngine {
         outputTransferState.value = OutputTransfer.GAMMA
         gradeErrorState.value = null
         rawLoadedState.value = false
+        // Rotate & flip is seeded per node from the viewer's EXIF transform; the screen reads
+        // this on the node switch below so a prior file's rotation never leaks across opens.
+        initialExifTransformState.value = exifTransform
         // The LCP focal sources belong to the previous file: the decoded-RAW focal is re-read for the
         // new file, and the user override is dropped so it never leaks across files.
         rawFocalLengthMmState.value = null

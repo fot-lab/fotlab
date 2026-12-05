@@ -48,10 +48,12 @@ fun NavGraphBuilder.libraryGraph(navController: NavHostController) {
     composable(route = ViewerDestination.ROUTE) {
         LibraryViewerScreen(
             onDismiss = { navController.popBackStack() },
-            onOpenInStudio = { node ->
+            onOpenInStudio = { node, exifTransform ->
                 // Equivalent to: leave the viewer, switch to Studio (nav bar), and open the
-                // tapped image there (`FOTLAB-UIXDES`, viewer layout).
-                node.uriStorage?.let { StudioEngine.setCurrentNode(it) }
+                // tapped image there (`FOTLAB-UIXDES`, viewer layout). The viewer's EXIF
+                // transform is handed over so Studio's initial rotate/flip matches what was
+                // just on screen; it is identity for Coil-oriented formats.
+                node.uriStorage?.let { StudioEngine.setCurrentNode(it, exifTransform) }
                 navController.navigate(StudioDestination.ROUTE) {
                     popUpTo(navController.graph.startDestinationId) {
                         saveState = true

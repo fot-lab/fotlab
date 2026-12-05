@@ -278,7 +278,7 @@ class RawRoutingTest {
                     composable("viewer") {
                         LibraryViewerScreen(
                             onDismiss = { navController.popBackStack() },
-                            onOpenInStudio = { node ->
+                            onOpenInStudio = { node, _ ->
                                 node.uriStorage?.let { StudioEngine.setCurrentNode(it) }
                                 navController.navigate("studio")
                             },

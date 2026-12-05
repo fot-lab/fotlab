@@ -233,8 +233,10 @@ object LibraryCore {
      * tapped start index. A grid writes it the moment a tile is tapped, then navigates to the
      * viewer destination, which reads it back — the hand-off channel that replaces the dialog's
      * constructor parameters (`FOTLAB-UIXDES`, viewer-as-screen). Process-scoped like [selection].
+     * The payload type is the shared top-level [ViewerSession] (defined beside
+     * [io.github.fotlab.fotlab.feature.library.LibraryViewerScreen]); GalleryCore uses the same
+     * type so both features hand off through one contract.
      */
-    data class ViewerSession(val items: List<FsNodeObject>, val startIndex: Int)
     private val viewerSessionState = MutableStateFlow<ViewerSession?>(null)
     val viewerSession: StateFlow<ViewerSession?> = viewerSessionState.asStateFlow()
     fun setViewerSession(items: List<FsNodeObject>, startIndex: Int) { viewerSessionState.value = ViewerSession(items, startIndex) }

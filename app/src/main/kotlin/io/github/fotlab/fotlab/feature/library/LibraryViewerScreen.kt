@@ -56,10 +56,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.exifinterface.media.ExifInterface
 import coil3.request.ImageRequest
 import io.github.fotlab.fotlab.R
+import io.github.fotlab.fotlab.media.ExifOrientation
+import io.github.fotlab.fotlab.media.ExifTransform
 import io.github.fotlab.fotlab.data.common.FsNodeObject
 import io.github.fotlab.fotlab.ui.ZoomableAsyncImage
 import io.github.fotlab.fotlab.ui.rememberZoomState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,21 +87,39 @@ import kotlin.math.roundToInt
  * and videos together in the folder's current sort order (`FsNodeRelationDao` orders children by
  * `time_created`). The fun bar's X pops the destination, and "open in Studio" switches to Studio.
  *
- * The viewer receives the already-sorted media list + tapped index through [LibraryCore.viewerSession],
- * written by the grid the moment a tile is tapped, so it pages exactly the order the user sees.
+ * The viewer receives the already-sorted media list + tapped index through a [ViewerSession]
+ * flow, written by the grid the moment a tile is tapped, so it pages exactly the order the user
+ * sees. The flow is injected by the host graph (defaults to [LibraryCore.viewerSession]) so the
+ * same composable serves both the Library and the Gallery destinations — each feature writes
+ * its own session and the viewer reads the one it was opened from.
  */
+
+/**
+ * The in-flight viewer hand-off: the media list (in the folder's current sort order) plus the
+ * tapped start index. Shared single definition used by both [LibraryCore] and
+ * `io.github.fotlab.fotlab.feature.gallery.GalleryCore` — two identical nested copies let the
+ * Gallery write a session its viewer could never read (the viewer only consumed the Library
+ * flow), so the type now lives with the viewer that consumes it.
+ */
+data class ViewerSession(val items: List<FsNodeObject>, val startIndex: Int)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryViewerScreen(
     onDismiss: () -> Unit,
-    onOpenInStudio: (FsNodeObject) -> Unit,
+    onOpenInStudio: (FsNodeObject, ExifTransform) -> Unit,
+    // Session / preference sources, injectable so Gallery can reuse this viewer against its own
+    // core. Defaults keep every existing Library call site (graphs + smoke tests) unchanged.
+    viewerSession: StateFlow<ViewerSession?> = LibraryCore.viewerSession,
+    viewerShowInfo: Flow<Boolean> = LibraryCore.viewerShowInfo,
+    onSetViewerShowInfo: suspend (Boolean) -> Unit = { LibraryCore.setViewerShowInfo(it) },
 ) {
-    val session by LibraryCore.viewerSession.collectAsState(initial = null)
+    val session by viewerSession.collectAsState(initial = null)
     // The session is written the moment before this destination is pushed. `collectAsState` shows
     // its initial `null` for the first frame, so the wait covers that gap; it only dismisses when
     // no session ever arrives (e.g. a process restore straight into this destination).
     LaunchedEffect(Unit) {
-        withTimeoutOrNull(1_000) { LibraryCore.viewerSession.first { it != null } } ?: onDismiss()
+        withTimeoutOrNull(1_000) { viewerSession.first { it != null } } ?: onDismiss()
     }
     val started = session ?: return
     val items = started.items
@@ -115,11 +137,15 @@ fun LibraryViewerScreen(
     // The detail panel follows the persisted preference: hidden on first open, and the user's last
     // choice (shown / hidden) is remembered for the next open (`FOTLAB-UIXDES`, viewer layout).
     val scope = rememberCoroutineScope()
-    val showDetails by LibraryCore.viewerShowInfo.collectAsState(initial = false)
+    val showDetails by viewerShowInfo.collectAsState(initial = false)
     // One shared zoom state for the whole viewer: the page owns the transform, the pager stands
     // down while it is zoomed (or mid-pinch), and switching items returns to the fitted size.
     val zoomState = rememberZoomState()
     LaunchedEffect(pagerState.currentPage) { zoomState.reset() }
+    // The current page's EXIF transform rides into Studio so the canvas opens at exactly the
+    // orientation shown here. It is identity for Coil-oriented formats (JPEG/WebP/HEIC/HEIF),
+    // which Studio leaves to Coil — applying it twice would rotate those images twice.
+    val currentTransform = rememberExifTransform(items[pagerState.currentPage])
 
     Scaffold(
         // The viewer owns the navigation-bar inset (the shell zeroed its own contentWindowInsets),
@@ -131,8 +157,10 @@ fun LibraryViewerScreen(
                 count = items.size,
                 showDetails = showDetails,
                 onClose = onDismiss,
-                onOpenInStudio = { onOpenInStudio(items[pagerState.currentPage]) },
-                onToggleInfo = { scope.launch { LibraryCore.setViewerShowInfo(!showDetails) } },
+                onOpenInStudio = {
+                    onOpenInStudio(items[pagerState.currentPage], currentTransform)
+                },
+                onToggleInfo = { scope.launch { onSetViewerShowInfo(!showDetails) } },
             )
         },
     ) { innerPadding ->
@@ -162,7 +190,12 @@ fun LibraryViewerScreen(
                             )
                         node.typeMime.startsWith("video/") ->
                             ViewerVideo(uri = uri, modifier = Modifier.fillMaxSize())
-                        node.typeMime.startsWith("image/") ->
+                        node.typeMime.startsWith("image/") -> {
+                            // Raw-like formats carry their orientation only in the EXIF tag: Coil
+                            // decodes the embedded preview without honouring it, so apply the
+                            // transform as a draw-time rotation. Coil-oriented formats report
+                            // identity and keep Coil's own normalized result (no double rotation).
+                            val transform = rememberExifTransform(node)
                             ZoomableAsyncImage(
                                 model = ImageRequest.Builder(LocalContext.current).data(uri).build(),
                                 contentDescription = node.nameDisplay,
@@ -170,7 +203,11 @@ fun LibraryViewerScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 // A one-finger swipe at the fitted size still changes items.
                                 keepParentDraggable = true,
+                                rotationDegrees = transform.rotationDegrees,
+                                flipHorizontal = transform.flipHorizontal,
+                                flipVertical = transform.flipVertical,
                             )
+                        }
                         else ->
                             Icon(
                                 imageVector = Icons.Filled.Image,
@@ -254,6 +291,31 @@ private fun ViewerFunBar(
             }
         }
     }
+}
+
+/**
+ * The EXIF transform to apply on top of the decoded image for [node].
+ *
+ * Identity for everything Coil already orients itself (JPEG/WebP/HEIC/HEIF) — applying a
+ * transform there would double-rotate. For raw-like nodes the tag is read once off the main
+ * thread; a missing or malformed tag degrades to identity rather than hiding the image.
+ */
+@Composable
+private fun rememberExifTransform(node: FsNodeObject): ExifTransform {
+    val context = LocalContext.current
+    val transform by produceState(
+        initialValue = ExifTransform.Identity,
+        key1 = node.uriStorage,
+        key2 = node.typeMime,
+    ) {
+        val uri = node.uriStorage?.let(Uri::parse)
+        value = if (uri != null && ExifOrientation.needsManualRotation(node.typeMime)) {
+            ExifOrientation.read(context, uri)
+        } else {
+            ExifTransform.Identity
+        }
+    }
+    return transform
 }
 
 /**
