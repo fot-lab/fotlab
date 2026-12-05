@@ -35,6 +35,10 @@ import io.github.fotlab.fotlab.R
 import io.github.fotlab.fotlab.feature.camera.model.CameraQueueBatch
 import io.github.fotlab.fotlab.feature.camera.model.CameraQueueItem
 import io.github.fotlab.fotlab.feature.camera.model.CameraQueueStates
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * The transfer queue (`FOTLAB-DATABS-000004`).
@@ -137,7 +141,7 @@ private fun CameraQueueBatchCard(
                         style = MaterialTheme.typography.bodyLarge,
                     )
                     Text(
-                        text = batch.batchAdd,
+                        text = batchTimeLabel(batch.batchAdd),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -229,4 +233,19 @@ private fun CameraQueueItem.stateLabel(running: Boolean): Int = when {
     stopState == CameraQueueStates.FAILED -> R.string.camera_queue_item_failed
     itemFinish == null -> R.string.camera_queue_item_pending
     else -> R.string.camera_queue_item_done
+}
+
+/**
+ * The batch key rendered as a local wall-clock time.
+ *
+ * [batchAdd] is the decimal epoch-millisecond timestamp shared by the batch. The zone is
+ * read from the device at render time ([ZoneId.systemDefault]) — never a hardcoded offset —
+ * so the same queued batch reads correctly after the phone moves to another time zone.
+ * The column is text by design (`FOTLAB-DATABS-000004`), so a non-numeric key is left alone.
+ */
+internal fun batchTimeLabel(batchAdd: String): String {
+    val millis = batchAdd.toLongOrNull() ?: return batchAdd
+    return Instant.ofEpochMilli(millis)
+        .atZone(ZoneId.systemDefault())
+        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault()))
 }
