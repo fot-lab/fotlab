@@ -20,13 +20,10 @@ class CameraQueueRepository(private val database: CameraDatabase) {
 
     private fun dao() = database.cameraFileQueueDao()
 
-    /**
-     * Every batch, newest first — the cards the queue list renders.
-     *
-     * The grouping happens here rather than in the DAO: one query returns every row, and the
-     * rows of one batch are the ones sharing a `timestamp_batchadd`.
-     */
-    fun observeBatches(): Flow<List<CameraQueueBatch>> =
+    // One instance for the repository's lifetime: collectAsState keys on the flow, so a fresh
+    // .map flow per call resets the list to empty on recomposition and loses the queue's scroll
+    // position and expanded cards when a long press enters the multi-selection.
+    private val batchesFlow: Flow<List<CameraQueueBatch>> =
         dao().observeAll().map { rows ->
             rows.groupBy { row -> row.timestampBatchadd }
                 .map { (batch, batchRows) ->
@@ -34,6 +31,15 @@ class CameraQueueRepository(private val database: CameraDatabase) {
                 }
                 .sortedByDescending { batch -> batch.batchAdd.toLongOrNull() ?: 0L }
         }
+
+    /**
+     * Every batch, newest first — the cards the queue list renders.
+     *
+     * The grouping happens here rather than in the DAO: one query returns every row, and the
+     * rows of one batch are the ones sharing a `timestamp_batchadd`. The flow is created once
+     * ([batchesFlow]) so recomposition never tears down the list.
+     */
+    fun observeBatches(): Flow<List<CameraQueueBatch>> = batchesFlow
 
     /** All rows, newest batch first. */
     fun observeAll(): Flow<List<CameraQueueItem>> =
