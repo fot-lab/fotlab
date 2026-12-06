@@ -249,6 +249,7 @@
     <string name="camera_usb_disconnected">USB 未连接</string>
     <string name="camera_wifi_connected">Wi-Fi · %1$s</string>
     <string name="camera_wifi_connected_no_ssid">Wi-Fi 已连接</string>
+    <string name="camera_wifi_connected_tap_for_name">Wi-Fi 已连接 · 点击查看名称</string>
     <string name="camera_wifi_disconnected">Wi-Fi 未连接</string>
     <!-- screen: labels -->
     <string name="camera_status_idle">未连接</string>

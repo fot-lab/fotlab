@@ -1,14 +1,20 @@
 package io.github.fotlab.fotlab.feature.camera
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
@@ -178,6 +184,20 @@ fun CameraScreen() {
 
     // Wi-Fi connectivity for the idle-state connectivity row.
     var wifiStatus by remember { mutableStateOf(readWifiStatus(context)) }
+
+    // The SSID is location-sensitive on Android 10+. Tap the Wi-Fi status to ask for it;
+    // once granted (or when it is not needed) the tap still opens Wi-Fi settings.
+    val wifiNamePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            wifiStatus = readWifiStatus(context)
+        } else {
+            context.startActivity(
+                Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
 
     // The queue, read from the table — the same rows the transfer service works through.
     val queueBatches by CameraCore.queueBatches().collectAsState(initial = emptyList())
@@ -623,8 +643,17 @@ fun CameraScreen() {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.clickable {
-                                context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            modifier = Modifier.weight(1f).clickable {
+                                if (wifiStatus.connected && wifiStatus.ssid == null &&
+                                    context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
+                                        PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    wifiNamePermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                                } else {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
                             },
                         ) {
                             Icon(
@@ -638,6 +667,8 @@ fun CameraScreen() {
                                 text = when {
                                     wifiConnected && connectedSsid != null ->
                                         stringResource(id = R.string.camera_wifi_connected, connectedSsid)
+                                    wifiConnected && wifiStatus.needsLocationPermission ->
+                                        stringResource(id = R.string.camera_wifi_connected_tap_for_name)
                                     wifiConnected ->
                                         stringResource(id = R.string.camera_wifi_connected_no_ssid)
                                     else ->
@@ -645,6 +676,9 @@ fun CameraScreen() {
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = wifiColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
@@ -1307,24 +1341,48 @@ private fun filterLabel(filter: PtpMediaFilter): Int = when (filter) {
 }
 
 /** Snapshot of the device's Wi-Fi state, for the idle connectivity row. */
-private data class WifiStatus(val enabled: Boolean, val connected: Boolean, val ssid: String?)
+private data class WifiStatus(
+    val connected: Boolean = false,
+    val ssid: String? = null,
+    val needsLocationPermission: Boolean = false,
+)
 
 /**
  * Reads the current Wi-Fi state.
  *
- * [connected] is true when the device has an active Wi-Fi association — we check
- * [WifiInfo.getNetworkId] (non -1 means associated) rather than SSID alone, because
- * some Android versions / ROMs report `<unknown ssid>` even while the radio is
- * connected. [ssid] is best-effort; null does *not* imply disconnected.
+ * Connection comes from [ConnectivityManager] transport, not [WifiInfo]: on API 29+ the
+ * system redacts `WifiInfo.networkId` and `WifiInfo.ssid` for callers without location
+ * permission, so an actually connected Wi-Fi used to be reported as "not connected".
+ * Looking at all networks also covers a camera hotspot with no internet, which is not
+ * necessarily the default network.
+ *
+ * [ssid] is best-effort — null never means disconnected. [needsLocationPermission] marks
+ * the case where a tap on the status row can reveal the name.
  */
 private fun readWifiStatus(context: Context): WifiStatus {
-    val wifiManager = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-        ?: return WifiStatus(enabled = false, connected = false, ssid = null)
-    if (!wifiManager.isWifiEnabled) return WifiStatus(enabled = false, connected = false, ssid = null)
-    val info = @Suppress("DEPRECATION") wifiManager.connectionInfo
-    val connected = info != null && info.networkId != -1
+    val appContext = context.applicationContext
+    val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return WifiStatus()
+    val wifiNetwork = connectivity.allNetworks.firstOrNull { network ->
+        connectivity.getNetworkCapabilities(network)
+            ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    } ?: return WifiStatus()
+
+    val info: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        connectivity.getNetworkCapabilities(wifiNetwork)?.transportInfo as? WifiInfo
+    } else {
+        @Suppress("DEPRECATION")
+        (appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
+    }
+    // WifiInfo quotes ASCII SSIDs; compare with the unknown sentinel only after unquoting.
     val ssid = info?.ssid
-        ?.takeIf { it.isNotBlank() && it != WifiManager.UNKNOWN_SSID }
         ?.removeSurrounding("\"")
-    return WifiStatus(enabled = true, connected = connected, ssid = ssid)
+        ?.takeIf { it.isNotBlank() && it != WifiManager.UNKNOWN_SSID }
+    return WifiStatus(
+        connected = true,
+        ssid = ssid,
+        needsLocationPermission = ssid == null &&
+            appContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
+            PackageManager.PERMISSION_GRANTED,
+    )
 }
