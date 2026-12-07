@@ -312,20 +312,23 @@ jobs:
           for apk in release/pmca-release-apks/*.apk; do
             base="$(basename "$apk")"
             # app-ilce7m1-armeabi-v7a-release.apk
-            flavor="$(echo "$base" | sed -n 's/^app-\([^-]*\)-\(.*\)-release\.apk$/\1/p')"
-            abi="$(echo "$base" | sed -n 's/^app-\([^-]*\)-\(.*\)-release\.apk$/\2/p')"
-            flavor_upper="$(echo "$flavor" | tr '[:lower:]' '[:upper:]')"
-            echo "apk: $base  →  flavor=$flavor abi=$abi upper=$flavor_upper"
+            stem="${base%-release.apk}"    # app-ilce7m1-armeabi-v7a
+            body="${stem#app-}"            # ilce7m1-armeabi-v7a
+            flavor="${body%%-*}"           # ilce7m1
+            abi="${body#*-}"               # armeabi-v7a
+            flavor_upper="${flavor^^}"     # ILCE7M1 (bash uppercase)
+            echo "apk: $base → flavor=$flavor abi=$abi upper=$flavor_upper"
             cp "$apk" "release/assets/PMCA-iPTP-${flavor_upper}-${abi}-${TS}.apk"
           done
 
           for spk in release/pmca-spk/*.1.spk; do
-            base="$(basename "$spk" .1.spk)"   # strip .1.spk
-            # base now matches the APK basename (e.g. app-ilce7m1-armeabi-v7a-release)
-            flavor="$(echo "$base" | sed -n 's/^app-\([^-]*\)-\(.*\)-release$/\1/p')"
-            abi="$(echo "$base" | sed -n 's/^app-\([^-]*\)-\(.*\)-release$/\2/p')"
-            flavor_upper="$(echo "$flavor" | tr '[:lower:]' '[:upper:]')"
-            echo "spk: $base.1.spk  →  flavor=$flavor abi=$abi upper=$flavor_upper"
+            base="$(basename "$spk" .1.spk)"   # app-ilce7m1-armeabi-v7a-release
+            stem="${base%-release}"             # app-ilce7m1-armeabi-v7a
+            body="${stem#app-}"                 # ilce7m1-armeabi-v7a
+            flavor="${body%%-*}"                # ilce7m1
+            abi="${body#*-}"                    # armeabi-v7a
+            flavor_upper="${flavor^^}"
+            echo "spk: ${base}.1.spk → flavor=$flavor abi=$abi upper=$flavor_upper"
             cp "$spk" "release/assets/PMCA-iPTP-${flavor_upper}-${abi}-${TS}.1.spk"
           done
 
