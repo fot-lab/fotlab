@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  pmca/src/main/res/layout/activity_home.xml
+  Android 2.3.7 (API 10) compatible — no ConstraintLayout, no RecyclerView,
+  no Material Components. All widgets are android.widget.* which have
+  existed since API 1.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="8dip"
+    android:background="#101010">
+
+    <!-- =========================================
+         Row 1: Status bar — 4 status dots + IP/SSID
+         ========================================= -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingBottom="4dip">
+
+        <!-- PTP/IP -->
+        <TextView
+            android:id="@+id/status_ptp_dot"
+            android:text="● PTP"
+            android:textColor="#888888"
+            android:textSize="14dip"
+            android:paddingRight="8dip"/>
+
+        <!-- mDNS -->
+        <TextView
+            android:id="@+id/status_mdns_dot"
+            android:text="● mDNS"
+            android:textColor="#888888"
+            android:textSize="14dip"
+            android:paddingRight="8dip"/>
+
+        <!-- WiFi -->
+        <TextView
+            android:id="@+id/status_wifi_dot"
+            android:text="● WiFi"
+            android:textColor="#888888"
+            android:textSize="14dip"
+            android:paddingRight="8dip"/>
+
+        <!-- DCIM -->
+        <TextView
+            android:id="@+id/status_dcim_dot"
+            android:text="● DCIM"
+            android:textColor="#888888"
+            android:textSize="14dip"/>
+    </LinearLayout>
+
+    <!-- Row 2: IP + SSID -->
+    <TextView
+        android:id="@+id/status_ip_ssid"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="WiFi: OFF  |  IP: --"
+        android:textColor="#CCCCCC"
+        android:textSize="12dip"
+        android:paddingBottom="4dip"/>
+
+    <!-- =========================================
+         Row 3: Action buttons
+         ========================================= -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingBottom="4dip">
+
+        <Button
+            android:id="@+id/btn_toggle_ptp"
+            android:layout_width="0dip"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="PTP ON"/>
+
+        <Button
+            android:id="@+id/btn_start_ap"
+            android:layout_width="0dip"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="AP MODE"/>
+
+        <Button
+            android:id="@+id/btn_stop_all"
+            android:layout_width="0dip"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="STOP ALL"/>
+    </LinearLayout>
+
+    <!-- =========================================
+         Log area — ScrollView + append-mode TextView
+         ========================================= -->
+    <ScrollView
+        android:id="@+id/log_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dip"
+        android:layout_weight="1"
+        android:background="#000000">
+
+        <TextView
+            android:id="@+id/log_view"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text=""
+            android:textColor="#00FF00"
+            android:textSize="11dip"
+            android:fontFamily="monospace"
+            android:padding="4dip"/>
+    </ScrollView>
+
+</LinearLayout>
