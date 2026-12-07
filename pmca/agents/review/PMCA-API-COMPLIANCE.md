@@ -258,6 +258,25 @@ IpAddressProvider.java   → 删除
 
 **WiFi Direct / PTP/IP / mDNS / 按键交互均未验证** — 当前 App 只有 UI 渲染层 + Activity 生命周期层跑通，所有子系统（WiFi、PTP、mDNS）尚未在真机上实际调用。后续调通 WiFi Direct 路径后再补充验证记录。
 
+### 真机验证清单（准确状态）
+
+#### ✅ 已闭环（真机 ILCE-7 确认）
+
+- [x] 死机重启 → **彻底解决**（删 Service + 删 Android WiFi API 是根因）
+- [x] App 启动 → 正常，不 crash
+- [x] UI 渲染 → 两个 TextView 正常（status line + log 滚屏）
+- [x] Activity 生命周期 → onResume/onPause/onDestroy 可重入
+- [x] RAM ring buffer 日志 → 正常
+
+#### ❌ 未验证（代码就绪但真机未跑过）
+
+- [ ] WiFi Direct（DirectManager）→ UI 没有触发入口，WiFi off 状态
+- [ ] PTP/IP server → 依赖 WiFi AP 起来才能测
+- [ ] mDNS 广播 → 同上
+- [ ] 按键交互 → SELECT/NAV/BACK 映射就绪，但 SELECT 开 AP 路径没真机跑过
+- [ ] ExitCompletedReceiver → 没主动触发验证 killProcess
+- [ ] DisplayManager.setColorDepth → 无 crash，但没视觉验证位深是否真切到 ABGR8888
+
 ### 关键证据链
 
 ```
