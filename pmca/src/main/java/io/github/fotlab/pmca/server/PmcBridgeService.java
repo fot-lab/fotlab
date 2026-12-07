@@ -97,6 +97,7 @@ public class PmcBridgeService extends Service {
         mdnsAnnouncer.setLog(log);
         wifiController = new WifiModeController(this);
         wifiController.setLog(log);
+        wifiController.startMonitoring();   // register DirectManager + WifiManager receivers
 
         log.info("SYS", "Service created");
     }
@@ -147,6 +148,7 @@ public class PmcBridgeService extends Service {
         if (ptpThread != null) ptpThread.interrupt();
         mdnsAnnouncer.stop();
         wifiController.stopAll();
+        wifiController.stopMonitoring();   // unregister all Wifi/Direct receivers
 
         // Close SD card log last — this is where the shutdown line is written
         log.closeSdCardLog();
