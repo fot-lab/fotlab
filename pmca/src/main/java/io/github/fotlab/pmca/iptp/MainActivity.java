@@ -83,20 +83,16 @@ public class MainActivity extends Activity {
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
             @Override public void uncaughtException(Thread thread, Throwable throwable) {
                 try {
-                    ServerLog log = ServerLog.getInstance();
                     StringBuilder sb = new StringBuilder();
-                    sb.append("FATAL: ").append(thread.getName()).append(" — ").append(throwable).append('\n');
-                    StackTraceElement[] stack = throwable.getStackTrace();
-                    for (int i = 0; i < stack.length; i++) sb.append("  at ").append(stack[i]).append('\n');
-                    Throwable cause = throwable.getCause();
-                    if (cause != null) {
-                        sb.append("CAUSE: ").append(cause).append('\n');
-                        StackTraceElement[] cs = cause.getStackTrace();
-                        for (int i = 0; i < cs.length; i++) sb.append("  at ").append(cs[i]).append('\n');
-                    }
-                    log.error("FATAL", sb.toString());
+                    sb.append(throwable.toString()).append('\n');
+                    java.io.StringWriter sw = new java.io.StringWriter();
+                    throwable.printStackTrace(new java.io.PrintWriter(sw));
+                    sb.append(sw.toString());
+                    ServerLog.getInstance().error("FATAL", sb.toString());
                 } catch (Throwable ignored) {}
-                System.exit(1);
+                // PMCADemo uses System.exit(0) — clean exit; the camera
+                // sees a normal Activity lifecycle end, not a crashed one.
+                System.exit(0);
             }
         });
 
