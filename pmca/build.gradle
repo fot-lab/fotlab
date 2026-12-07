@@ -130,6 +130,13 @@ android {
         }
     }
 
+    // --- Lint ---
+    // Google Play targetSdk requirements do not apply — pmca is sideloaded onto
+    // Sony cameras, never published to Play Store.
+    lint {
+        disable 'ExpiredTargetSdkVersion'
+    }
+
     // --- Source sets ---
     sourceSets {
         main {
