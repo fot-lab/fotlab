@@ -82,7 +82,7 @@ object RawlerFotlabBridge {
      *
      * [kelvin] is the temperature axis's own switch: `null` (off) keeps as-shot and skips the
      * projection entirely; `> 0` overrides the white balance for that colour temperature.
-     * [tint] is the Kelvin-orthogonal green↔magenta axis in stops of green-channel gain (positive
+     * [tint] is the Kelvin-orthogonal green↔magenta axis in signed stops of R/B gain (positive
      * magenta, negative green), with its own switch: `null` (off) resets the axis and short-circuits
      * the adjustment. It applies on top of whichever base [kelvin] selects — including the as-shot
      * multipliers when no temperature is set.

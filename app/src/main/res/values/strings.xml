@@ -170,7 +170,7 @@
     <string name="studio_wb_title">As-shot: %1$s K</string>
     <string name="studio_wb_hint">Color temperature (K), e.g. 5500</string>
     <string name="studio_wb_kelvin_label">Temperature</string>
-    <string name="studio_wb_tint_hint">Tint −2…+2 stops, + magenta / − green</string>
+    <string name="studio_wb_tint_hint">Tint −4…+4 stops, + magenta / − green</string>
     <string name="studio_wb_tint_label">Tint</string>
     <string name="studio_denoise_title">Denoise strength</string>
     <string name="studio_denoise_hint">Sensitivity ×, 0.0 – 8.0 (0 = off)</string>

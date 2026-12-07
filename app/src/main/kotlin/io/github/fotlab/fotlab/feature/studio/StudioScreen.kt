@@ -181,7 +181,7 @@ fun StudioScreen() {
     // its field and reports null (as-shot, native projection short-circuited), and the same holds
     // for the tint switch. They never share one switch, and either may be on without the other.
     var whiteBalanceKelvinEnabled by remember { mutableStateOf(false) }
-    // The Kelvin-orthogonal tint (green↔magenta, stops of green gain) typed in the same dialog.
+    // The Kelvin-orthogonal tint (green↔magenta, signed stops of R/B gain) typed in the same dialog.
     // With the temperature off it adjusts the as-shot multipliers instead of a Kelvin-derived curve.
     var whiteBalanceTintInput by remember { mutableStateOf("") }
     var whiteBalanceTintEnabled by remember { mutableStateOf(false) }
@@ -626,7 +626,11 @@ fun StudioScreen() {
                             whiteBalanceInput = kelvin?.toString() ?: ""
                             val tint = StudioEngine.currentWhiteBalanceTint()
                             whiteBalanceTintEnabled = tint != null
-                            whiteBalanceTintInput = tint?.toString() ?: ""
+                            // With the switch OFF the box still shows the value decoded from
+                            // AsShotNeutral, so the user can see the camera's own green balance;
+                            // it is a reference only and is not sent to the native side.
+                            whiteBalanceTintInput =
+                                (tint ?: StudioEngine.asShotWhiteBalanceTintStops()).toString()
                             showWhiteBalanceDialog = true
                         },
                     )
@@ -949,6 +953,7 @@ fun StudioScreen() {
             tintEnabled = whiteBalanceTintEnabled,
             onTintEnabledChange = { whiteBalanceTintEnabled = it },
             asShotKelvin = StudioEngine.asShotWhiteBalanceKelvin(),
+            asShotTint = StudioEngine.asShotWhiteBalanceTintStops(),
             onConfirm = {
                 // Each switch is its own reset: OFF reports null so the native side short-circuits
                 // that axis entirely (as-shot pixels stay on the untouched path); ON with a blank

@@ -182,12 +182,20 @@ impl RawlerImageLoaded {
         self.inner.wb_coeffs.to_vec()
     }
 
-    /// Estimated as-shot color temperature (Kelvin) of the decoded white balance, projected from
-    /// the multipliers through the camera matrix (`wb::as_shot_color_temp_kelvin`). 0.0 means the
-    /// value is unavailable (no multipliers / degenerate matrix). Surfaced by the Studio white-balance
-    /// control as "As-shot: xxxx K" (`rules/REVIEW/detail/FOTLAB-RAWLER-000004.md` §as-shot).
+    /// Estimated as-shot color temperature (Kelvin): the B/R-equivalent point on the very Kelvin
+    /// curve the render uses (`wb::as_shot_white_balance_axes`). Pairing it with
+    /// [`Self::as_shot_tint_stops`] rebuilds the decoded multiplier vector. 0.0 means unavailable.
+    /// Surfaced by the Studio white-balance control as "As-shot: xxxx K".
     pub fn as_shot_color_temp_kelvin(&self) -> f32 {
         crate::wb::as_shot_color_temp_kelvin(&self.inner)
+    }
+
+    /// The as-shot tint (signed stops of R/B gain, positive magenta) that, together with
+    /// [`Self::as_shot_color_temp_kelvin`], reconstructs the decoded multiplier vector.
+    /// The dialog shows this as a reference value while its tint switch is OFF; turning the
+    /// switch ON applies the value as an explicit override. 0.0 when unavailable.
+    pub fn as_shot_tint_stops(&self) -> f32 {
+        crate::wb::as_shot_white_balance_axes(&self.inner).1
     }
 
     /// Whether this decode can be developed at **quarter resolution** — i.e. whether
@@ -239,7 +247,7 @@ impl RawlerImageLoaded {
     /// balance with the multipliers for that colour temperature, as the retired `*_at_kelvin`
     /// variants did; `None` leaves it as-shot and short-circuits the whole projection. A
     /// non-positive value is treated as `None`.
-    /// [tint] is the Kelvin-orthogonal green↔magenta axis, in stops of green-channel gain
+    /// [tint] is the Kelvin-orthogonal green↔magenta axis, in signed stops of R/B gain
     /// ([`crate::wb::apply_tint`]): positive is magenta, negative is green. It has its own switch
     /// too: `None` (off) resets the axis and short-circuits the adjustment entirely, and
     /// `Some(0.0)` is likewise not an adjustment. When `kelvin` is `None` an enabled tint adjusts

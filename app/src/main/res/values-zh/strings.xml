@@ -124,7 +124,7 @@
     <string name="studio_wb_title">机内白平衡：%1$s K</string>
     <string name="studio_wb_hint">色温（K），例如 5500</string>
     <string name="studio_wb_kelvin_label">色温</string>
-    <string name="studio_wb_tint_hint">色调（−2…+2 档），正值偏洋红／负值偏绿</string>
+    <string name="studio_wb_tint_hint">色调（−4…+4 档），正值偏洋红／负值偏绿</string>
     <string name="studio_wb_tint_label">色调</string>
     <string name="studio_denoise_title">降噪强度</string>
     <string name="studio_denoise_hint">灵敏度倍率，0.0 – 8.0（0 关闭）</string>

@@ -54,22 +54,18 @@
 //! invariant. See `rules/REVIEW/detail/FOTLAB-RAWLER-000023.md` for the survey
 //! this parameterisation follows.
 
-use rawler::imgop::matrix::pseudo_inverse;
 use rawler::imgop::xyz::Illuminant;
 use rawler::rawimage::RawImage;
-
-use crate::calibrate::resolve_xyz_to_cam;
 
 /// Supported CCT band, Kelvin. Covers every practical light source (candle ~1900 K
 /// to open shade / north sky ~20000 K+). Inputs are clamped to it.
 const MIN_KELVIN: f32 = 2000.0;
 const MAX_KELVIN: f32 = 25000.0;
 
-/// Supported tint band, in **stops of green-channel gain** (see [`apply_tint`]).
-/// ±2 stops is a 4:1 green balance — wide enough for any coloured-light or
-/// fluorescent cast, while the multiplier clamp below still bounds the result.
-pub const MIN_TINT: f32 = -2.0;
-pub const MAX_TINT: f32 = 2.0;
+/// Supported tint band, in **stops of R/B gain relative to green** (see [`apply_tint`]).
+/// ±4 stops spans the whole photographic multiplier band 1/16..16: `2^4 = 16`.
+pub const MIN_TINT: f32 = -4.0;
+pub const MAX_TINT: f32 = 4.0;
 
 /// Photographic sanity band for a white-balance multiplier ratio: beyond 16:1
 /// against green is not a real light source (mirrors the clamp inside
@@ -262,40 +258,70 @@ fn neutral_to_multipliers(neutral: [f32; 4], channels: usize) -> Vec<f32> {
     }
 }
 
-/// Estimated as-shot CCT (Kelvin) from the decoded multipliers. The as-shot camera
-/// neutral is the reciprocal multiplier and is projected back through the SAME
-/// D65-referenced matrix the calibrate render uses (so the estimate matches the
-/// matrix our custom multipliers are paired with), then McCamy. Returns 0.0 when
-/// the multipliers are unavailable (NaN / zero) or the projection is degenerate.
-pub fn as_shot_color_temp_kelvin(image: &RawImage) -> f32 {
-    let wb = image.wb_coeffs;
-    if wb.iter().any(|v| !v.is_finite() || *v == 0.0) {
-        return 0.0;
+/// Bisect a temperature whose B/R ratio matches `target`, using the SAME Kelvin
+/// curve the render uses. B/R falls as Kelvin rises (warm light needs more blue
+/// gain, cool light more red), so a ratio above the target means the trial is too
+/// warm and the lower bound moves up. Extracted so the monotonicity is testable
+/// without constructing a decoder image.
+fn kelvin_for_br_ratio(target: f32, ratio_at: impl Fn(f32) -> f32) -> Option<f32> {
+    if !target.is_finite() || target <= 0.0 {
+        return None;
     }
-    // The as-shot multipliers bring the camera response of the scene white to
-    // neutral, so the white point's un-white-balanced camera response is reciprocal.
-    let cam_neutral = [1.0 / wb[0], 1.0 / wb[1], 1.0 / wb[2]];
-    let Ok(xyz2cam) = resolve_xyz_to_cam(image, Illuminant::D65) else {
-        return 0.0;
-    };
-    // Invert the RGB block (pseudo_inverse of an invertible 3×3 is its inverse).
-    let m3 = [
-        [xyz2cam[0][0], xyz2cam[0][1], xyz2cam[0][2]],
-        [xyz2cam[1][0], xyz2cam[1][1], xyz2cam[1][2]],
-        [xyz2cam[2][0], xyz2cam[2][1], xyz2cam[2][2]],
-    ];
-    let cam2xyz = pseudo_inverse(m3);
-    let mut xyz = [0.0f32; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            xyz[i] += cam2xyz[i][j] * cam_neutral[j];
+    let (mut lo, mut hi) = (MIN_KELVIN, MAX_KELVIN);
+    for _ in 0..40 {
+        let mid = (lo + hi) * 0.5;
+        let ratio = ratio_at(mid);
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return None;
+        }
+        if ratio > target {
+            lo = mid;
+        } else {
+            hi = mid;
         }
     }
-    let sum = xyz[0] + xyz[1] + xyz[2];
-    if !(sum > 0.0) {
-        return 0.0;
+    Some((lo + hi) * 0.5)
+}
+
+/// Decompose the decoded as-shot multipliers into the two UI axes: the Kelvin
+/// whose B/R matches them, and the tint stops whose R/G finishes the reconstruction.
+///
+/// Using B/R (RawTherapee `mul2temp`'s invariant) rather than the old inverse-matrix
+/// + McCamy estimate is deliberate: applying the returned pair through
+/// [`wb_from_color_temp`] and [`tint_matrix`] rebuilds the as-shot multiplier
+/// vector instead of drifting to a nearby CCT. Returns `(0.0, 0.0)` when the
+/// multipliers or the Kelvin curve are unusable.
+pub fn as_shot_white_balance_axes(image: &RawImage) -> (f32, f32) {
+    let wb = image.wb_coeffs;
+    if wb.iter().any(|v| !v.is_finite() || *v == 0.0) {
+        return (0.0, 0.0);
     }
-    xy_to_cct(xyz[0] / sum, xyz[1] / sum)
+    let target_br = wb[2] / wb[0];
+    let Some(kelvin) = kelvin_for_br_ratio(target_br, |k| {
+        let base = wb_from_color_temp(image, k);
+        base[2] / base[0]
+    }) else {
+        return (0.0, 0.0);
+    };
+    let base = wb_from_color_temp(image, kelvin);
+    // Use R/G (not raw R) so a decoder that did not perfectly green-normalise its
+    // as-shot vector still yields the right exponent. The result is the R/B gain
+    // that tint_matrix applies on top of the Kelvin base.
+    let ratio = (wb[0] / wb[1]) / (base[0] / base[1]);
+    let tint = if ratio > 0.0 {
+        ratio.log2()
+    } else {
+        0.0
+    };
+    let tint = if tint.is_finite() { tint.clamp(MIN_TINT, MAX_TINT) } else { 0.0 };
+    (kelvin, tint)
+}
+
+/// Estimated as-shot CCT (Kelvin), now the B/R-equivalent temperature from
+/// [`as_shot_white_balance_axes`] so the dialog's title and its reverse-derived
+/// tint value describe one consistent pair. 0.0 means unavailable.
+pub fn as_shot_color_temp_kelvin(image: &RawImage) -> f32 {
+    as_shot_white_balance_axes(image).0
 }
 
 /// Camera-space white-balance multipliers (RGBE order, `G = 1`) for a target CCT
@@ -329,51 +355,81 @@ pub fn wb_from_color_temp(image: &RawImage, kelvin: f32) -> Vec<f32> {
     neutral_to_multipliers(neutral, channels)
 }
 
-/// The **second white-balance axis**, orthogonal to [`wb_from_color_temp`].
+/// 4×4 diagonal **tint action matrix** in RGBE multiplier order.
 ///
-/// # Definition
+/// R and B share one factor, G and the 4th (emerald) component stay at 1, so the
+/// matrix moves only the green↔magenta degree of freedom and never touches B/R
+/// (the temperature axis). [`tint_matrix`] returns the identity when the switch
+/// is off or the entered value is neutral — the matrix itself is the short-circuit.
+pub type TintMatrix = [[f32; 4]; 4];
+
+const IDENTITY_TINT_MATRIX: TintMatrix = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// Resolve the dialog's tint switch into its action matrix.
+///
+/// `None` (switch off), `Some(0.0)` (neutral) and non-finite input all produce the
+/// identity, so a render that asks for no tint never even enters the multiply.
+/// A finite non-zero value is clamped to ±4 stops and becomes `diag(2^s, 1, 2^s, 1)`.
+/// Positive `s` raises R and B relative to G → magenta/redder; negative `s` is
+/// its exact inverse (`diag(2^-s, …)`), so no separate "reverse" branch exists.
+pub fn tint_matrix(tint: Option<f32>) -> TintMatrix {
+    let Some(stops) = enabled_tint(tint) else {
+        return IDENTITY_TINT_MATRIX;
+    };
+    let factor = 2.0f32.powf(stops).clamp(MULTIPLIER_MIN, MULTIPLIER_MAX);
+    [
+        [factor, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, factor, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
+/// Multiply a multiplier vector by a tint action matrix, holding every result
+/// inside the photographic 1/16..16 band.
+pub fn apply_tint_matrix(wb: &[f32], matrix: &TintMatrix) -> Vec<f32> {
+    let mut out = [1.0f32; 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = (0..4)
+            .fold(0.0f32, |sum, j| sum + matrix[i][j] * wb.get(j).copied().unwrap_or(1.0))
+            .clamp(MULTIPLIER_MIN, MULTIPLIER_MAX);
+    }
+    out.to_vec()
+}
+
+/// The **second white-balance axis**, orthogonal to [`wb_from_color_temp`].
 ///
 /// Kelvin fixes the blue/red (yellow↔blue) axis: it drives the B/R ratio of the
 /// multiplier vector. Tint is the remaining degree of freedom — green↔magenta —
-/// and is defined here as a signed **green-channel gain in stops**:
+/// expressed in signed stops applied as `diag(2^s, 1, 2^s, 1)`:
 ///
-/// * `tint = 0` → neutral (identity, bit-exact);
-/// * `tint > 0` → magenta: green gain reduced, i.e. a white object under the
-///   chosen temperature renders with less green;
-/// * `tint < 0` → green: green gain raised.
-///
-/// `green_gain = 2^(-tint)`. On a vector that is normalised to `G = 1` this is
-/// exactly a common scale `2^(+tint)` on the R and B multipliers (G stays 1), so
-/// the implementation never divides by a near-zero green.
-///
-/// # Why this is orthogonal to temperature
+/// * `s = 0` → neutral (identity, bit-exact);
+/// * `s > 0` → magenta/redder: R and B gains rise while G stays 1;
+/// * `s < 0` → greener: the exact inverse, `2^-s`.
 ///
 /// Scaling R and B by the **same** factor leaves `B/R` untouched. Since the
 /// temperature axis is a curve in `B/R` (RawTherapee's `mul2temp` bisects on it),
 /// tint cannot change the temperature the vector represents — the two controls
-/// are independent by construction. This is the same multiplier-space semantics
-/// RawTherapee's `gmul /= green` produces after its `maxRGB` normalisation, as
-/// surveyed in `rules/REVIEW/detail/FOTLAB-RAWLER-000023.md` (F1, Recommendation).
-///
-/// The 4th (emerald) component is never a white point, so it is left untouched.
-/// Non-finite input is treated as neutral, and the result stays inside the same
-/// 1/16..16 multiplier band every other WB path is held to.
+/// are independent by construction. This is the multiplier-space form of
+/// RawTherapee's `gmul /= green` after its `maxRGB` normalisation, with our sign
+/// convention the reciprocal of RT's ratio (`2^s = 1 / green_RT`); see
+/// `rules/REVIEW/detail/FOTLAB-RAWLER-000023.md` (F1, Recommendation).
 pub fn apply_tint(wb: &[f32], tint: f32) -> Vec<f32> {
-    let mut out: Vec<f32> = wb.to_vec();
-    // Every caller speaks the 4-component RGBE convention; pad instead of
-    // indexing past a short slice.
-    if out.len() < 4 {
-        out.resize(4, 1.0);
-    }
-    let tint = if tint.is_finite() { tint.clamp(MIN_TINT, MAX_TINT) } else { 0.0 };
-    if tint == 0.0 {
+    // Neutral/non-finite keeps the old bit-exact path: no matrix multiply, no clamp.
+    let stops = if tint.is_finite() { tint.clamp(MIN_TINT, MAX_TINT) } else { 0.0 };
+    if stops == 0.0 {
+        let mut out = wb.to_vec();
+        if out.len() < 4 {
+            out.resize(4, 1.0);
+        }
         return out;
     }
-    let factor = 2.0f32.powf(tint);
-    for i in [0usize, 2] {
-        out[i] = (out[i] * factor).clamp(MULTIPLIER_MIN, MULTIPLIER_MAX);
-    }
-    out
+    apply_tint_matrix(wb, &tint_matrix(Some(stops)))
 }
 
 /// Resolve the dialog's tint switch into an adjustment, or `None` for "disabled".
@@ -438,7 +494,8 @@ pub fn wb_override(image: &RawImage, kelvin: Option<f32>, tint: Option<f32>) -> 
         None => image.wb_coeffs.to_vec(),
     };
     Some(match tint {
-        Some(t) => apply_tint(&base, t),
+        // The action matrix is the whole adjustment: no tint means no matrix multiply.
+        Some(t) => apply_tint_matrix(&base, &tint_matrix(Some(t))),
         None => base,
     })
 }
@@ -613,6 +670,41 @@ mod tests {
         assert_eq!(enabled_tint(Some(-0.5)), Some(-0.5));
         assert_eq!(enabled_tint(Some(99.0)), Some(MAX_TINT));
         assert_eq!(enabled_tint(Some(-99.0)), Some(MIN_TINT));
+    }
+
+    #[test]
+    fn tint_matrix_is_the_short_circuit_and_its_positive_negative_are_inverses() {
+        let wb = [2.0f32, 1.0, 0.5, 1.0];
+        assert_eq!(tint_matrix(None), IDENTITY_TINT_MATRIX);
+        assert_eq!(tint_matrix(Some(0.0)), IDENTITY_TINT_MATRIX);
+        assert_eq!(tint_matrix(Some(f32::NAN)), IDENTITY_TINT_MATRIX);
+
+        let plus = apply_tint_matrix(&wb, &tint_matrix(Some(1.5)));
+        let minus = apply_tint_matrix(&wb, &tint_matrix(Some(-1.5)));
+        // The reverse of a tint is just the negated stop count; no extra branch.
+        let back = apply_tint_matrix(&plus, &tint_matrix(Some(-1.5)));
+        for (a, b) in wb.iter().zip(back.iter()) {
+            assert!((a - b).abs() < 1e-5, "{wb:?} -> {plus:?} -> {back:?}");
+        }
+        assert!(plus[0] > wb[0] && minus[0] < wb[0]);
+        assert!((plus[2] / plus[0] - wb[2] / wb[0]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn full_tint_band_reaches_the_photographic_multiplier_limits() {
+        let wb = [1.0f32, 1.0, 1.0, 1.0];
+        assert_eq!(apply_tint(&wb, MAX_TINT), vec![16.0, 1.0, 16.0, 1.0]);
+        assert_eq!(apply_tint(&wb, MIN_TINT), vec![0.0625, 1.0, 0.0625, 1.0]);
+    }
+
+    #[test]
+    fn br_bisection_tracks_a_decreasing_ratio_curve() {
+        // Mirrors the real Kelvin curve qualitatively: warm (low K) has a larger B/R.
+        let ratio = |k: f32| 10.0 - k / 1000.0;
+        let target = 10.0 - 6500.0 / 1000.0;
+        let found = kelvin_for_br_ratio(target, ratio).unwrap();
+        assert!((found - 6500.0).abs() < 1.0, "{found}");
+        assert_eq!(kelvin_for_br_ratio(-1.0, ratio), None);
     }
 
     #[test]

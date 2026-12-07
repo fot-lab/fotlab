@@ -624,10 +624,11 @@ internal fun parseSignedDecimal(text: String): Float? =
  *   from the decoded multipliers; the field lets the user enter any target Kelvin, projected to
  *   camera multipliers by the caller. Switch OFF clears the field, reports `null` to the caller and
  *   short-circuits the native temperature projection, so the render stays on the as-shot path.
- * * **Tint** — the green↔magenta axis, orthogonal to temperature: signed stops of green-channel
- *   gain (positive magenta, negative green). Its own switch OFF likewise clears the field, reports
- *   `null` and short-circuits the native adjustment, so the axis is exactly neutral. ON applies it
- *   on whichever base the temperature selects, with or without a Kelvin override.
+ * * **Tint** — the green↔magenta axis, orthogonal to temperature: signed stops of R/B gain
+ *   (±4, positive magenta/redder, negative greener). Its own switch OFF reports `null`, short-
+ *   circuits the native action matrix, and restores the as-shot reference value in the field —
+ *   displayed but not applied. ON applies the entered value on whichever base the temperature
+ *   selects, with or without a Kelvin override.
  *
  * The two switches are independent: either, both, or neither can be on. OK is disabled while a
  * field whose switch is on is unparseable (Kelvin must also be `> 0`, since it is a temperature),
@@ -644,6 +645,7 @@ internal fun WhiteBalanceDialog(
     tintEnabled: Boolean,
     onTintEnabledChange: (Boolean) -> Unit,
     asShotKelvin: Float,
+    asShotTint: Float,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -705,8 +707,16 @@ internal fun WhiteBalanceDialog(
                         checked = tintEnabled,
                         onCheckedChange = { on ->
                             onTintEnabledChange(on)
-                            // Same reset semantics on the green axis, independent of the one above.
-                            if (!on) onTintChange("")
+                            // Turning the switch off restores the camera's decoded tint as a
+                            // reference value instead of emptying the field; the engine still
+                            // receives null, so the value is displayed but never applied.
+                            onTintChange(
+                                when {
+                                    !on -> asShotTint.toString()
+                                    tint.isNotBlank() -> tint
+                                    else -> asShotTint.toString()
+                                },
+                            )
                         },
                     )
                 }

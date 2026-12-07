@@ -402,13 +402,13 @@ object StudioEngine {
         const val MAX_SOURCE_CACHE_FILES = 8
 
         /**
-         * Supported tint band, in stops of green-channel gain — the Kotlin mirror of the native
+         * Supported tint band, in signed stops of R/B gain — the Kotlin mirror of the native
          * `wb::MIN_TINT` / `MAX_TINT`. Clamped here so the value the UI reads back and the value
          * the cache key compares are exactly what the native side applies (the native side clamps
          * again as a last line of defence). Keep the two in sync.
          */
-        const val WB_TINT_MIN = -2.0f
-        const val WB_TINT_MAX = 2.0f
+        const val WB_TINT_MIN = -4.0f
+        const val WB_TINT_MAX = 4.0f
     }
 
     /**
@@ -552,7 +552,7 @@ object StudioEngine {
 
     /**
      * The white-balance **tint** retained for the next develop re-render: the Kelvin-orthogonal
-     * green↔magenta axis, in stops of green-channel gain. `null` is the dialog's tint **switch
+     * green↔magenta axis, in signed stops of R/B gain. `null` is the dialog's tint **switch
      * off** — the axis is reset and the extra adjustment is short-circuited, so nothing is
      * applied. A non-null value engages it (`0f` included; native treats an engaged neutral as
      * "no adjustment" too).
@@ -1230,6 +1230,14 @@ object StudioEngine {
     fun asShotWhiteBalanceKelvin(): Float = loadedImage?.asShotColorTempKelvin() ?: 0f
 
     /**
+     * The as-shot tint (signed stops of R/B gain, positive magenta) paired with
+     * [asShotWhiteBalanceKelvin]: together they reconstruct the decoded multiplier vector.
+     * The white-balance dialog shows this reference value while its tint switch is OFF; the
+     * value is not applied until the user engages the switch. 0f when unavailable.
+     */
+    fun asShotWhiteBalanceTintStops(): Float = loadedImage?.asShotTintStops() ?: 0f
+
+    /**
      * The current Kelvin override while the temperature switch is on; `null` = off (as-shot, native
      * projection short-circuited). Prefills the dialog's Kelvin switch and field. The as-shot value
      * for the title is [asShotWhiteBalanceKelvin], which is a separate concern.
@@ -1237,15 +1245,15 @@ object StudioEngine {
     fun currentWhiteBalanceKelvin(): Float? = currentWhiteBalanceKelvin
 
     /**
-     * The current tint (green↔magenta, stops of green gain) while the dialog's tint switch is on;
+     * The current tint (green↔magenta, signed stops of R/B gain) while the dialog's tint switch is on;
      * `null` = off (axis reset, no extra adjustment). Prefills the dialog's switch and field.
      */
     fun currentWhiteBalanceTint(): Float? = currentWhiteBalanceTint
 
     /**
      * Re-develop the current RAW with the white-balance pair entered in the Studio white-balance
-     * dialog: colour temperature [kelvin] (Kelvin) and the Kelvin-orthogonal [tint] (stops of
-     * green-channel gain; positive magenta, negative green).
+     * dialog: colour temperature [kelvin] (Kelvin) and the Kelvin-orthogonal [tint] (signed stops
+     * of R/B gain; positive magenta/redder, negative greener).
      *
      * Each argument is that axis's **own switch**: `null` means off — the axis is reset and the
      * native side short-circuits its projection, so no multiplier work happens for it at all. Any
