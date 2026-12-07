@@ -88,7 +88,44 @@ public final class Reducer {
 
             case PTP_STOPPED:
                 if (s.ptp() == BridgeState.PtpPhase.STOPPED) return Transition.unchanged(s);
-                return Transition.to(s.withPtp(BridgeState.PtpPhase.STOPPED));
+                // Listener gone ⇒ any session died with it.
+                return Transition.to(s.withPtp(BridgeState.PtpPhase.STOPPED)
+                        .withSession(BridgeState.PtpSessionPhase.CLOSED, 0)
+                        .withActiveTid(-1));
+
+            case PTP_SESSION_OPENED:
+                // OpenSession is legal only on a running bridge with a
+                // listening server and no session yet. The caller (handler)
+                // answers SESSION_ALREADY_OPEN when this returns unchanged
+                // because a session already exists.
+                if (s.service() != BridgeState.ServicePhase.RUNNING) return Transition.unchanged(s);
+                if (s.ptp() != BridgeState.PtpPhase.LISTENING) return Transition.unchanged(s);
+                if (s.ptpSession() != BridgeState.PtpSessionPhase.CLOSED) return Transition.unchanged(s);
+                if (e.value() <= 0) return Transition.unchanged(s);
+                return Transition.to(s.withSession(BridgeState.PtpSessionPhase.OPEN, e.value()),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case PTP_SESSION_CLOSED:
+                if (s.ptpSession() != BridgeState.PtpSessionPhase.OPEN) return Transition.unchanged(s);
+                // Closing a session implicitly ends any in-flight transaction.
+                return Transition.to(s.withSession(BridgeState.PtpSessionPhase.CLOSED, 0)
+                        .withActiveTid(-1),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case PTP_TXN_BEGIN:
+                // Only one streaming transaction at a time; BEGIN with a tid
+                // already active (or without a session) is a no-op — the
+                // caller answers DEVICE_BUSY in that case.
+                if (s.ptpSession() != BridgeState.PtpSessionPhase.OPEN) return Transition.unchanged(s);
+                if (s.activeTid() != -1 || e.value() <= 0) return Transition.unchanged(s);
+                return Transition.to(s.withActiveTid(e.value()));
+
+            case PTP_TXN_END:
+                // Stale END (mismatched tid) is ignored — only the owner may
+                // release the transaction slot.
+                if (s.ptpSession() != BridgeState.PtpSessionPhase.OPEN) return Transition.unchanged(s);
+                if (s.activeTid() != e.value()) return Transition.unchanged(s);
+                return Transition.to(s.withActiveTid(-1));
 
             case MDNS_STARTING:
                 if (s.mdns() != BridgeState.MdnsPhase.STOPPED) return Transition.unchanged(s);
@@ -111,6 +148,8 @@ public final class Reducer {
                 return Transition.to(
                         s.withService(BridgeState.ServicePhase.STOPPING)
                                 .withPtp(BridgeState.PtpPhase.STOPPING)
+                                .withSession(BridgeState.PtpSessionPhase.CLOSED, 0)
+                                .withActiveTid(-1)
                                 .withMdns(BridgeState.MdnsPhase.STOPPING),
                         Effect.of(Effect.Kind.ACTIVITY_EXIT),
                         Effect.of(Effect.Kind.UI_RENDER));
@@ -122,8 +161,9 @@ public final class Reducer {
                 if (s.service() != BridgeState.ServicePhase.STOPPING) return Transition.unchanged(s);
                 return Transition.to(
                         s.with(BridgeState.ServicePhase.DESTROYED, BridgeState.WifiPhase.OFF,
-                                BridgeState.PtpPhase.STOPPED, BridgeState.MdnsPhase.STOPPED,
-                                BridgeState.ApoPhase.NORMAL, null, null),
+                                BridgeState.PtpPhase.STOPPED, BridgeState.PtpSessionPhase.CLOSED,
+                                BridgeState.MdnsPhase.STOPPED, BridgeState.ApoPhase.NORMAL,
+                                null, null, 0, -1),
                         Effect.of(Effect.Kind.UI_RENDER));
 
             default:

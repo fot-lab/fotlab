@@ -11,6 +11,9 @@ import io.github.fotlab.pmca.iptp.command.transfer.DataPhaseSender;
 import io.github.fotlab.pmca.iptp.command.transfer.ObjectInfoBuilder;
 import io.github.fotlab.pmca.iptp.command.transfer.PacketWriter;
 import io.github.fotlab.pmca.server.ServerLog;
+import io.github.fotlab.pmca.state.BridgeEvent;
+import io.github.fotlab.pmca.state.BridgeState;
+import io.github.fotlab.pmca.state.StateStore;
 
 /**
  * Dispatches one COMMAND_REQUEST packet to the right opcode handler and
@@ -29,11 +32,8 @@ public class PtpCommandHandler {
     private final PtpObjectCatalog catalog;
     private final PacketWriter writer;
     private final ServerLog log;
-
-    /** True when a session has been opened (we track this). */
-    private boolean sessionOpen = false;
-    /** Our session id — allocated at OpenSession time. */
-    private int currentSessionId = 0;
+    /** Single source of truth — session/transaction phases live HERE, not in fields. */
+    private final StateStore store;
 
     /**
      * We re-scan DCIM on every OpenSession — cheap on Sony PMCA devices
@@ -47,10 +47,16 @@ public class PtpCommandHandler {
     }
 
     public PtpCommandHandler(DcimProvider provider, PtpObjectCatalog catalog, PacketWriter writer, ServerLog log) {
+        this(provider, catalog, writer, log, StateStore.getInstance());
+    }
+
+    public PtpCommandHandler(DcimProvider provider, PtpObjectCatalog catalog, PacketWriter writer,
+                             ServerLog log, StateStore store) {
         this.provider = provider;
         this.catalog = catalog;
         this.writer = writer;
         this.log = log;
+        this.store = store;
     }
 
     private void lInfo(String msg)  { if (log != null) log.info("PTP", msg); }
@@ -76,6 +82,8 @@ public class PtpCommandHandler {
     private volatile DataPhaseSender activeDataSender = null;
     /** 当前流式传输对应的 TransactionID — 收到 CANCEL 时用来判定是否命中。*/
     private volatile int activeTid = -1;
+    /** 本连接成功打开的 sessionId（若持有）— 连接意外断开时用于释放全局会话槽。 */
+    private volatile int ownedSessionId = 0;
 
     /**
      * Handles one decoded command. Returns the transaction status; caller
@@ -104,7 +112,9 @@ public class PtpCommandHandler {
             case PtpStd.CLOSE_SESSION:    handleCloseSession(transactionId, params); break;
             case PtpStd.GET_DEVICE_INFO:  handleGetDeviceInfo(transactionId); break;
             default:
-                if (!sessionOpen) {
+                // Session gating by state snapshot — the handler keeps NO
+                // session flag of its own (audit A2 companion / R3).
+                if (store.snapshot().ptpSession() != BridgeState.PtpSessionPhase.OPEN) {
                     writeResponse(PtpStd.SESSION_NOT_OPEN, transactionId);
                     return;
                 }
@@ -125,6 +135,48 @@ public class PtpCommandHandler {
         if (sender != null) {
             lInfo("CANCEL received — cancelling active transaction tid=" + activeTid);
             sender.cancel();
+        } else {
+            // No transaction in flight: late CANCEL — drop it instead of
+            // corrupting the protocol stream (it was consumed by the reader).
+            lInfo("CANCEL received — no active transaction, ignored");
+        }
+    }
+
+    // ========================================================================
+    // Transaction slot — reducer-visible, replaces the old bare volatile pair
+    // ========================================================================
+
+    /**
+     * Claims the single streaming-transaction slot via the state machine.
+     * Returns false when another transaction is active — caller answers
+     * DEVICE_BUSY (PIMA 15740).
+     */
+    private boolean beginTransaction(int tid) {
+        BridgeState after = store.dispatch(BridgeEvent.txnBegin(tid));
+        return after.activeTid() == tid;
+    }
+
+    /** Releases the transaction slot; also clears the volatile CANCEL hooks. */
+    private void endTransaction(int tid) {
+        store.dispatch(BridgeEvent.txnEnd(tid));
+        activeDataSender = null;
+        activeTid = -1;
+    }
+
+    /**
+     * Called by {@link io.github.fotlab.pmca.iptp.PtpIpServer} when THIS
+     * connection ends. A camera that drops TCP without CloseSession must not
+     * leave the global session slot OPEN — otherwise reconnects would starve
+     * on SESSION_ALREADY_OPEN forever. Only the owner releases it.
+     */
+    public void releaseSessionIfOwner() {
+        int owned = ownedSessionId;
+        if (owned == 0) return;
+        ownedSessionId = 0;
+        BridgeState snap = store.snapshot();
+        if (snap.ptpSession() == BridgeState.PtpSessionPhase.OPEN && snap.sessionId() == owned) {
+            lInfo("connection ended — releasing session " + Integer.toHexString(owned));
+            store.dispatch(BridgeEvent.of(BridgeEvent.Kind.PTP_SESSION_CLOSED));
         }
     }
 
@@ -162,29 +214,47 @@ public class PtpCommandHandler {
     // ========================================================================
 
     private void handleOpenSession(int tid, long[] params) {
+        if (store.snapshot().ptpSession() == BridgeState.PtpSessionPhase.OPEN) {
+            lWarn("OpenSession while session " + Integer.toHexString(store.snapshot().sessionId())
+                    + " already open");
+            writeResponse(PtpStd.SESSION_ALREADY_OPEN, tid);
+            return;
+        }
         int hint = (params.length > 0) ? (int) params[0] : 0;
-        currentSessionId = hint != 0 ? hint : (int) System.currentTimeMillis();
-        sessionOpen = true;
+        // Positive UINT32 session id — hint wins, else a time-based fallback.
+        int sessionId = hint != 0 ? hint : (int) (System.currentTimeMillis() & 0x7FFFFFFFL);
+        BridgeState after = store.dispatch(BridgeEvent.sessionOpened(sessionId));
+        if (after.ptpSession() != BridgeState.PtpSessionPhase.OPEN) {
+            lError("OpenSession rejected by state machine (phase="
+                    + after.ptp() + ", svc=" + after.service() + ")");
+            writeResponse(PtpStd.GENERAL_ERROR, tid);
+            return;
+        }
+        ownedSessionId = sessionId;
         if (scanOnOpen && provider.isAvailable()) {
             long t0 = System.currentTimeMillis();
             try {
                 catalog.build();
                 lInfo("OpenSession catalog built in " + (System.currentTimeMillis() - t0) +
-                        "ms, " + catalog.size() + " entries, sessionId=" + currentSessionId);
+                        "ms, " + catalog.size() + " entries, sessionId=" + sessionId);
             } catch (Throwable t) {
                 lError("OpenSession catalog build failed: " + t.getMessage());
             }
         } else {
-            lInfo("OpenSession sessionId=" + currentSessionId +
+            lInfo("OpenSession sessionId=" + sessionId +
                     " (DCIM available=" + provider.isAvailable() + ")");
         }
-        writeResponse(PtpStd.OK, tid, currentSessionId);
+        writeResponse(PtpStd.OK, tid, sessionId);
     }
 
     private void handleCloseSession(int tid, long[] params) {
-        lInfo("CloseSession");
-        sessionOpen = false;
-        currentSessionId = 0;
+        if (store.snapshot().ptpSession() != BridgeState.PtpSessionPhase.OPEN) {
+            writeResponse(PtpStd.SESSION_NOT_OPEN, tid);
+            return;
+        }
+        lInfo("CloseSession sessionId=" + store.snapshot().sessionId());
+        ownedSessionId = 0;
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.PTP_SESSION_CLOSED));
         writeResponse(PtpStd.OK, tid);
     }
 
@@ -380,12 +450,20 @@ public class PtpCommandHandler {
             return;
         }
 
+        // Single-transaction gate — a second concurrent stream gets DEVICE_BUSY.
+        if (!beginTransaction(tid)) {
+            lWarn("GetObject refused — transaction already active tid=" + store.snapshot().activeTid());
+            writeResponse(PtpStd.DEVICE_BUSY, tid);
+            return;
+        }
+
         InputStream fileStream;
         long totalSize;
         try {
             fileStream = provider.openFileStream(e.path);
             totalSize = ((DcimEntry.FileEntry) e).size;
         } catch (IOException ioe) {
+            endTransaction(tid);
             lError("GetObject open failed: " + e.path + " — " + ioe.getMessage());
             writeResponse(PtpStd.STORE_NOT_AVAILABLE, tid);
             return;
@@ -400,7 +478,6 @@ public class PtpCommandHandler {
         activeTid = tid;
         try {
             boolean ok = sender.stream(tid, fileStream, totalSize);
-            activeDataSender = null; activeTid = -1;
             fileStream.close();
             if (!ok) {
                 lWarn("GetObject '" + e.name + "' cancelled mid-stream");
@@ -413,10 +490,11 @@ public class PtpCommandHandler {
                     (dt > 0 ? totalSize * 1000L / dt / 1024 + " KB/s" : "—") + ")");
             writeResponse(PtpStd.OK, tid);
         } catch (IOException ioe) {
-            activeDataSender = null; activeTid = -1;
             lError("GetObject '" + e.name + "' stream failed: " + ioe.getMessage());
             writeResponse(PtpStd.GENERAL_ERROR, tid);
             try { fileStream.close(); } catch (IOException ignored) {}
+        } finally {
+            endTransaction(tid);
         }
     }
 
@@ -450,6 +528,13 @@ public class PtpCommandHandler {
         }
         long realLen = Math.min(maxBytes, fileSize - offset);
 
+        // Single-transaction gate — a second concurrent stream gets DEVICE_BUSY.
+        if (!beginTransaction(tid)) {
+            lWarn("GetPartialObject refused — transaction already active tid=" + store.snapshot().activeTid());
+            writeResponse(PtpStd.DEVICE_BUSY, tid);
+            return;
+        }
+
         // We use RandomAccessFile here for seek — slightly more verbose than
         // FileInputStream.skip(), but more reliable for large offsets on
         // Android 2.3.7.
@@ -458,6 +543,7 @@ public class PtpCommandHandler {
             raf = new java.io.RandomAccessFile(e.path, "r");
             raf.seek(offset);
         } catch (IOException ioe) {
+            endTransaction(tid);
             writeResponse(PtpStd.STORE_NOT_AVAILABLE, tid);
             return;
         }
@@ -467,7 +553,6 @@ public class PtpCommandHandler {
         activeTid = tid;
         try {
             boolean ok = sender.stream(tid, new FileInputStreamFD(raf.getFD(), raf), realLen);
-            activeDataSender = null; activeTid = -1;
             // FileInputStreamFD is a private helper below. Cleanest way to
             // adapt RandomAccessFile's shared FD into an InputStream.
             if (!ok) {
@@ -476,9 +561,9 @@ public class PtpCommandHandler {
             }
             writeResponse(PtpStd.OK, tid);
         } catch (IOException ioe) {
-            activeDataSender = null; activeTid = -1;
             writeResponse(PtpStd.GENERAL_ERROR, tid);
         } finally {
+            endTransaction(tid);
             try { raf.close(); } catch (IOException ignored) {}
         }
     }

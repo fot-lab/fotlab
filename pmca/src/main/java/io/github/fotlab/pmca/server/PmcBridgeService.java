@@ -80,6 +80,7 @@ public class PmcBridgeService extends Service
         dcimProvider = new FileSystemDcimProvider();
         catalog = new PtpObjectCatalog(dcimProvider);
         ptpServer = new PtpIpServer(dcimProvider, catalog, log);
+        ptpServer.setStore(store); // session/txn events flow into the StateStore
         mdnsAnnouncer = new MdnsAnnouncer();
         mdnsAnnouncer.setLog(log);
         wifiController = new WifiModeController(this);

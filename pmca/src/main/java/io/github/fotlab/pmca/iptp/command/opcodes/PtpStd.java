@@ -111,6 +111,10 @@ public final class PtpStd {
     public static final int INVALID_OBJECT_FORMAT_CODE = 0x200D;
     /** Storage not present (e.g. DCIM mount failed). */
     public static final int STORE_NOT_AVAILABLE       = 0x2013;
+    /** Device is busy with another operation (single-transaction gate). */
+    public static final int DEVICE_BUSY               = 0x2019;
+    /** A session is already open on this responder (PIMA 15740). */
+    public static final int SESSION_ALREADY_OPEN      = 0x201E;
     public static final int TRANSACTION_CANCELLED     = 0x201F;
     /** Operation not possible in current device state. */
     public static final int SPECIFICATION_BY_DEPENDENT_CLASS         = 0x6000;

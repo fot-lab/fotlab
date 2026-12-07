@@ -21,6 +21,7 @@ import io.github.fotlab.pmca.iptp.command.transfer.PacketReader.ProtocolExceptio
 import io.github.fotlab.pmca.iptp.command.transfer.PacketWriter;
 import io.github.fotlab.pmca.lifecycle.Resource;
 import io.github.fotlab.pmca.server.ServerLog;
+import io.github.fotlab.pmca.state.StateStore;
 
 /**
  * PTP/IP type-12 (single-socket) server — now an explicit {@link Resource}.
@@ -63,6 +64,9 @@ public class PtpIpServer implements Resource {
     private final int port;
     private final ServerLog log;
 
+    /** Injected by the owner (Service) — handlers dispatch session/txn events into it. */
+    private volatile StateStore store;
+
     private volatile ServerCallback callback;
     private volatile boolean acquired = false;
     private final AtomicBoolean stopNotified = new AtomicBoolean(false);
@@ -91,6 +95,16 @@ public class PtpIpServer implements Resource {
     }
 
     public void setCallback(ServerCallback cb) { this.callback = cb; }
+
+    /** Called once by the owner before {@link #acquire()}; handlers need the store. */
+    public void setStore(StateStore store) { this.store = store; }
+
+    private StateStore store() {
+        StateStore s = store;
+        // Process-wide instance is the established singleton (Service,
+        // receivers); the fallback only guards a missing owner injection.
+        return s != null ? s : StateStore.getInstance();
+    }
 
     // ========================================================================
     // Resource contract
@@ -229,7 +243,7 @@ public class PtpIpServer implements Resource {
                     return;
                 }
                 if (log != null) log.info("PTP", "init handshake OK (type-12)");
-                handler = new PtpCommandHandler(provider, catalog, writer, log);
+                handler = new PtpCommandHandler(provider, catalog, writer, log, store());
 
                 readerThread = new Thread(new Runnable() {
                     @Override public void run() { readerLoop(reader); }
@@ -248,6 +262,8 @@ public class PtpIpServer implements Resource {
             } catch (Throwable t) {
                 if (log != null) log.error("PTP", "handler crashed: " + t.getMessage());
             } finally {
+                PtpCommandHandler h = handler;
+                if (h != null) h.releaseSessionIfOwner();
                 closeSocket();
                 untrack(Thread.currentThread());
                 if (readerThread != null) untrack(readerThread);

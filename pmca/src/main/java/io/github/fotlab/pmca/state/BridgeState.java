@@ -15,64 +15,94 @@ public final class BridgeState {
     public enum WifiPhase { OFF, ENABLE_PENDING, GROUP_PENDING, AP_READY,
                             STA_CONNECTING, STA_READY, FAILED }
     public enum PtpPhase { STOPPED, STARTING, LISTENING, STOPPING }
+    /** PIMA 15740 session axis — CLOSED until OpenSession, OPEN until CloseSession/cleanup. */
+    public enum PtpSessionPhase { CLOSED, OPEN }
     public enum MdnsPhase { STOPPED, STARTING, ANNOUNCING, STOPPING }
     public enum ApoPhase { NORMAL, SUPPRESSED }
 
     private final ServicePhase service;
     private final WifiPhase wifi;
     private final PtpPhase ptp;
+    private final PtpSessionPhase ptpSession;
     private final MdnsPhase mdns;
     private final ApoPhase apo;
     private final String ssid;
     private final String ip;
+    /** Session id of the open PTP session — 0 when CLOSED. */
+    private final int sessionId;
+    /** Transaction id of the in-flight streaming transaction — -1 when idle. */
+    private final int activeTid;
     /** Monotonic revision — observers use it to drop stale snapshots. */
     private final long revision;
 
     private BridgeState(ServicePhase service, WifiPhase wifi, PtpPhase ptp,
-                        MdnsPhase mdns, ApoPhase apo, String ssid, String ip,
+                        PtpSessionPhase ptpSession, MdnsPhase mdns, ApoPhase apo,
+                        String ssid, String ip, int sessionId, int activeTid,
                         long revision) {
         this.service = service;
         this.wifi = wifi;
         this.ptp = ptp;
+        this.ptpSession = ptpSession;
         this.mdns = mdns;
         this.apo = apo;
         this.ssid = ssid;
         this.ip = ip;
+        this.sessionId = sessionId;
+        this.activeTid = activeTid;
         this.revision = revision;
     }
 
     /** The one and only initial state. */
     public static BridgeState initial() {
         return new BridgeState(ServicePhase.NEW, WifiPhase.OFF, PtpPhase.STOPPED,
-                MdnsPhase.STOPPED, ApoPhase.NORMAL, null, null, 0L);
+                PtpSessionPhase.CLOSED, MdnsPhase.STOPPED, ApoPhase.NORMAL,
+                null, null, 0, -1, 0L);
     }
 
     public ServicePhase service() { return service; }
     public WifiPhase wifi()       { return wifi; }
     public PtpPhase ptp()         { return ptp; }
+    public PtpSessionPhase ptpSession() { return ptpSession; }
     public MdnsPhase mdns()       { return mdns; }
     public ApoPhase apo()         { return apo; }
     public String ssid()          { return ssid; }
     public String ip()            { return ip; }
+    public int sessionId()        { return sessionId; }
+    public int activeTid()        { return activeTid; }
     public long revision()        { return revision; }
 
     /** Returns a new snapshot with the supplied values and revision + 1. */
     public BridgeState with(ServicePhase service, WifiPhase wifi, PtpPhase ptp,
-                            MdnsPhase mdns, ApoPhase apo, String ssid, String ip) {
-        return new BridgeState(service, wifi, ptp, mdns, apo, ssid, ip, revision + 1);
+                            PtpSessionPhase ptpSession, MdnsPhase mdns, ApoPhase apo,
+                            String ssid, String ip, int sessionId, int activeTid) {
+        return new BridgeState(service, wifi, ptp, ptpSession, mdns, apo,
+                ssid, ip, sessionId, activeTid, revision + 1);
     }
 
-    public BridgeState withService(ServicePhase v) { return with(v, wifi, ptp, mdns, apo, ssid, ip); }
-    public BridgeState withWifi(WifiPhase v)       { return with(service, v, ptp, mdns, apo, ssid, ip); }
-    public BridgeState withPtp(PtpPhase v)         { return with(service, wifi, v, mdns, apo, ssid, ip); }
-    public BridgeState withMdns(MdnsPhase v)       { return with(service, wifi, ptp, v, apo, ssid, ip); }
-    public BridgeState withApo(ApoPhase v)         { return with(service, wifi, ptp, mdns, v, ssid, ip); }
-    public BridgeState withNetwork(String s, String i) { return with(service, wifi, ptp, mdns, apo, s, i); }
+    public BridgeState withService(ServicePhase v) { return with(v, wifi, ptp, ptpSession, mdns, apo, ssid, ip, sessionId, activeTid); }
+    public BridgeState withWifi(WifiPhase v)       { return with(service, v, ptp, ptpSession, mdns, apo, ssid, ip, sessionId, activeTid); }
+    public BridgeState withPtp(PtpPhase v)         { return with(service, wifi, v, ptpSession, mdns, apo, ssid, ip, sessionId, activeTid); }
+    public BridgeState withMdns(MdnsPhase v)       { return with(service, wifi, ptp, ptpSession, v, apo, ssid, ip, sessionId, activeTid); }
+    public BridgeState withApo(ApoPhase v)         { return with(service, wifi, ptp, ptpSession, mdns, v, ssid, ip, sessionId, activeTid); }
+    public BridgeState withNetwork(String s, String i) { return with(service, wifi, ptp, ptpSession, mdns, apo, s, i, sessionId, activeTid); }
+
+    /** Session axis transition — opening sets the id, closing zeroes it. */
+    public BridgeState withSession(PtpSessionPhase phase, int id) {
+        return with(service, wifi, ptp, phase, mdns, apo, ssid, ip,
+                phase == PtpSessionPhase.OPEN ? id : 0, activeTid);
+    }
+
+    /** Transaction axis — -1 means idle. */
+    public BridgeState withActiveTid(int tid) {
+        return with(service, wifi, ptp, ptpSession, mdns, apo, ssid, ip, sessionId, tid);
+    }
 
     /** True when no subsystem may be running any more. */
     public boolean isTerminal() {
         return service == ServicePhase.DESTROYED
                 && ptp == PtpPhase.STOPPED
+                && ptpSession == PtpSessionPhase.CLOSED
+                && activeTid == -1
                 && mdns == MdnsPhase.STOPPED
                 && wifi == WifiPhase.OFF
                 && apo == ApoPhase.NORMAL;
@@ -80,7 +110,10 @@ public final class BridgeState {
 
     @Override public String toString() {
         return "BridgeState[r=" + revision + " svc=" + service + " wifi=" + wifi
-                + " ptp=" + ptp + " mdns=" + mdns + " apo=" + apo
+                + " ptp=" + ptp + " session=" + ptpSession
+                + (sessionId > 0 ? "(" + Integer.toHexString(sessionId) + ")" : "")
+                + (activeTid >= 0 ? " tid=" + activeTid : "")
+                + " mdns=" + mdns + " apo=" + apo
                 + " ssid=" + ssid + " ip=" + ip + "]";
     }
 }
