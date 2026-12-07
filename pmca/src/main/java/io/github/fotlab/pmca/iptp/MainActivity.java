@@ -21,6 +21,7 @@ import io.github.fotlab.pmca.server.PmcBridgeService;
 import io.github.fotlab.pmca.server.ServerLog;
 import io.github.fotlab.pmca.state.BridgeState;
 import io.github.fotlab.pmca.state.StateStore;
+import io.github.fotlab.pmca.sony.SonyDisplayManager;
 import io.github.fotlab.pmca.util.StateText;
 
 /**
@@ -38,6 +39,7 @@ import io.github.fotlab.pmca.util.StateText;
  */
 public class MainActivity extends Activity {
 
+    private SonyDisplayManager displayManager;
     private CameraKeyDispatcher dispatcher;
 
     private PmcBridgeService service;
@@ -70,6 +72,34 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         destroyed = false;
+
+        //
+        // Global fatal-crash handler. PMCADemo does this — on a Sony camera
+        // the default "Force close" dialog stays above our Activity forever,
+        // which is effectively a hard-lock of the PMCA runtime. We catch, log
+        // to SD card (if we have one), and exit cleanly so the camera can
+        // cycle back to the home screen.
+        //
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override public void uncaughtException(Thread thread, Throwable throwable) {
+                try {
+                    ServerLog log = ServerLog.getInstance();
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("FATAL: ").append(thread.getName()).append(" — ").append(throwable).append('\n');
+                    StackTraceElement[] stack = throwable.getStackTrace();
+                    for (int i = 0; i < stack.length; i++) sb.append("  at ").append(stack[i]).append('\n');
+                    Throwable cause = throwable.getCause();
+                    if (cause != null) {
+                        sb.append("CAUSE: ").append(cause).append('\n');
+                        StackTraceElement[] cs = cause.getStackTrace();
+                        for (int i = 0; i < cs.length; i++) sb.append("  at ").append(cs[i]).append('\n');
+                    }
+                    log.error("FATAL", sb.toString());
+                } catch (Throwable ignored) {}
+                System.exit(1);
+            }
+        });
+
         setContentView(R.layout.activity_home);
 
         Intent intent = new Intent(this, PmcBridgeService.class);
@@ -121,8 +151,33 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+
+        //
+        // Sony display hardware handshake — MUST happen before any other work.
+        // PMCADemo BaseActivity: create DisplayManager → setColorDepth(HIGH)
+        // → notifyAppInfo. Gpelibrary.changeFrameBufferPixel(ABGR8888) tells
+        // the camera's display controller we own the panel at 32-bit depth.
+        // Skipping this leaves the camera in a PMCA-unrecognized state — in
+        // the worst case the system_server crashes and forces a reboot.
+        //
+        displayManager = new SonyDisplayManager();
+        displayManager.init();
+        displayManager.setColorDepth(true);
+
         notifyPmcaAppInfo();
         refreshStatus();
+    }
+
+    @Override
+    protected void onPause() {
+        // Restore camera default framebuffer (RGBA4444) and release the
+        // DisplayManager. PMCADemo does the same in BaseActivity.onPause().
+        if (displayManager != null) {
+            displayManager.setColorDepth(false);
+            displayManager.release();
+            displayManager = null;
+        }
+        super.onPause();
     }
 
     /** PMCA lifecycle parity with PMCADemo BaseActivity.notifyAppInfo(). */
@@ -140,6 +195,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         destroyed = true;
+        // Defensive — onPause already released it, but if the system killed
+        // us without calling onPause we still want a clean release here.
+        if (displayManager != null) { displayManager.release(); displayManager = null; }
         releaseSubscriptions();
         releaseBridge();
         if (exitReceiver != null) {
