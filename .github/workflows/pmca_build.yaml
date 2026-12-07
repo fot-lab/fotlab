@@ -116,6 +116,8 @@ jobs:
           FOTLAB_KEYSTORE_SECRET: ${{ secrets.FOTLAB_KEYSTORE_SECRET }}
         run: |
           set -euo pipefail
+          # HTTPS clone/push with GITHUB_TOKEN — no ssh client needed in container.
+          KEYSTORE_REPO="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository_owner }}/keystore.git"
           KEYSTORE_PASS="pmcarelease"
           KEY_ALIAS="pmcarelease"
           KEY_PASS="pmcarelease"
@@ -123,13 +125,7 @@ jobs:
           echo "::add-mask::$KEYSTORE_PASS"
           echo "::add-mask::$KEY_PASS"
 
-          KEYSTORE_REPO="git@github.com:${{ github.repository_owner }}/keystore.git"
           KS_PATH="$GITHUB_WORKSPACE/pmca-release.keystore"
-
-          mkdir -p ~/.ssh
-          echo "$FOTLAB_KEYSTORE_SECRET" > ~/.ssh/id_rsa
-          chmod 600 ~/.ssh/id_rsa
-          ssh-keyscan github.com >> ~/.ssh/known_hosts
 
           if git clone --depth 1 --branch keystore "$KEYSTORE_REPO" /tmp/ks 2>/dev/null \
              && [ -f /tmp/ks/pmca-release.keystore ]; then
@@ -279,7 +275,7 @@ jobs:
   # RC release — every successful build produces a prerelease.
   #
   # pmca never ships a "formal" release in this workflow. Every successful
-  # (apk + spk) run publishes a prerelease tagged pmca-rc-<timestamp>. The
+  # (apk + spk) run publishes a prerelease tagged pmca-iptp-<timestamp>-rc. The
   # timestamp is captured HERE, after both prior jobs have actually succeeded —
   # the build job writes nothing, only this stage names the release.
   # ===========================================================================
@@ -337,7 +333,7 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           files: release/assets/*
-          tag_name: pmca-rc-${{ env.PMCA_TS }}
-          name: pmca-iptp ${{ env.PMCA_TS }}
+          tag_name: pmca-iptp-${{ env.PMCA_TS }}-rc
+          name: pmca-iptp ${{ env.PMCA_TS }} RC
           prerelease: true
           generate_release_notes: true
