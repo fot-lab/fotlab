@@ -216,3 +216,55 @@ jobs:
           path: dist/spk/*.1.spk
           retention-days: 7
           if-no-files-found: error
+
+  # ===========================================================================
+  # RC release — every successful build produces a prerelease.
+  #
+  # pmca never ships a "formal" release in this workflow. Every successful
+  # (apk + spk) run publishes a prerelease tagged pmca-rc-<timestamp>. The
+  # timestamp is captured HERE, after both prior jobs have actually succeeded —
+  # the build job writes nothing, only this stage names the release.
+  # ===========================================================================
+  release:
+    name: PMCA RC Release
+    needs: spk
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download APK + SPK artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release
+          pattern: pmca-*
+
+      # Files land under release/<artifact-name>/ — flatten and rename.
+      - name: Timestamp + stage assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          TS="$(date -u +%Y.%m.%d.%H.%M)"
+          echo "PMCA_TS=$TS" >> "$GITHUB_ENV"
+
+          mkdir -p release/assets
+          shopt -s nullglob
+
+          for apk in release/pmca-debug-apks/*.apk; do
+            cp "$apk" "release/assets/PMCA_iPTP+_${TS}_ilce7m1.apk"
+          done
+          for spk in release/pmca-spk/*.1.spk; do
+            cp "$spk" "release/assets/PMCA_iPTP+_${TS}_ilce7m1.1.spk"
+          done
+
+          echo "--- release/assets ---"
+          ls -l release/assets
+
+      - name: Create GitHub Release (prerelease)
+        uses: softprops/action-gh-release@v3
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          files: release/assets/*
+          tag_name: pmca-rc-${{ env.PMCA_TS }}
+          name: PMCA iPTP+ ${{ env.PMCA_TS }}
+          prerelease: true
+          generate_release_notes: true
