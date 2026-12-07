@@ -238,6 +238,27 @@ differs only in the fields it actually changes.
   picker and writes each object as a document inside it; the URI of the last file written is
   persisted so the next picker opens in that file's folder. The system keeps only one global
   last folder, so the camera module keeps its own.
+- **Two probes keep an idle link alive.** The keepalive runs on the network link only, and it
+  uses two probes that cover each other's blind spots:
+  - the **PTP-level probe** (`GetDeviceInfo`) proves the *command* connection still works, but
+    it needs the session mutex, so it is skipped whenever the camera said something recently;
+  - the **PTP/IP session probe** (CIPA DC-X005 packet types 13/14) runs on the *event*
+    connection, never takes the mutex and never touches the command socket. It is the only
+    probe that still runs during a long idle stretch — a file picker, a settings screen — and
+    the only one that keeps traffic on the event channel, which is what stops a camera from
+    timing the session out while nothing is being transferred.
+  Neither probe judges the link on a single failure. A device that answers with a PTP error
+  code has demonstrably spoken, so that is not a failure at all; an I/O failure has to repeat
+  three times before the link is declared dead. A camera that does not implement the session
+  probe simply stays silent: one unanswered request switches the probe off for that host and
+  the session falls back to the PTP-level probe.
+- **One failure, one teardown.** Every "the link died" signal — the transport's event reader
+  hitting a closed socket, the keepalive giving up, a file operation hitting a dead link —
+  is funnelled through `CameraCore.reportLinkFailure`. The signal carries the token of the
+  connection it belongs to, so a stale report about a connection that has already been
+  replaced is dropped, and the first signal tears the connection down once and schedules the
+  recovery. An IP link is recovered by the backoff reconnect; a USB link cannot be recovered
+  and ends the wait.
 - **Hot-plug.** `CameraCore` registers a receiver for the USB attach and detach actions.
   Attaching a camera refreshes the device list; detaching the camera that is currently
   connected ends the session.

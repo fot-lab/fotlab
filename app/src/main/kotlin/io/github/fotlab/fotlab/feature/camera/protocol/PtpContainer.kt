@@ -253,6 +253,30 @@ object PtpContainer {
         return out.array()
     }
 
+    /**
+     * PTP/IP Probe Request (packet type 13).
+     *
+     * CIPA DC-X005 defines the probe pair as a bare packet header — the length
+     * field equals the header size and no payload follows. It is a *session*
+     * level probe: it travels on the event connection, never takes the PTP
+     * transaction mutex and never touches the command socket, so it can be
+     * sent while a long transfer owns the link.
+     */
+    fun ipPing(): ByteArray {
+        val out = ByteBuffer.allocate(IP_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        out.putInt(IP_HEADER_BYTES)
+        out.putInt(PtpIpType.PING)
+        return out.array()
+    }
+
+    /** PTP/IP Probe Response (packet type 14) — the answer to [ipPing]. */
+    fun ipPong(): ByteArray {
+        val out = ByteBuffer.allocate(IP_HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        out.putInt(IP_HEADER_BYTES)
+        out.putInt(PtpIpType.PONG)
+        return out.array()
+    }
+
     fun parseIp(raw: ByteArray): IpPacket {
         require(raw.size >= IP_HEADER_BYTES) { "PTP/IP packet too short: ${raw.size}" }
         val buffer = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)

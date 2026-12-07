@@ -64,8 +64,10 @@ The failure path, end to end:
 2. `CameraFileRepository.kt:104-118` catches it: closes the stream, calls
    `sink.discard()` (**deletes the half-written file** — `MediaStore` row deleted on
    API 29+, `File.delete()` below), publishes `TransferState.FAILED`, and **rethrows**.
-3. `CameraCore.runFileOperation` catches `CameraLinkException` → `failLink()`: clears
-   `active`, cancels the event job, closes the session, sets state to `Failed`.
+3. `CameraCore.runFileOperation` catches `CameraLinkException` → `reportLinkFailure()`:
+   the connection token identifies the link that died, `handleLinkBroken()` clears `active`,
+   cancels the event job, closes the session, sets state to `Failed` — and, for an IP link,
+   schedules the reconnect.
 4. The rethrown exception reaches `CameraTransferService.kt:80` `catch (_: Throwable)`,
    which swallows it; the `finally` block cancels the watcher and calls `finish()`.
 

@@ -21,7 +21,6 @@ import io.github.fotlab.fotlab.feature.camera.routine.connectHttpSony
 import io.github.fotlab.fotlab.feature.camera.routine.connectIpWithFallback
 import io.github.fotlab.fotlab.feature.camera.routine.connectPtp
 import io.github.fotlab.fotlab.feature.camera.routine.ensureUsbPermission
-import io.github.fotlab.fotlab.feature.camera.routine.failLink
 import io.github.fotlab.fotlab.feature.camera.routine.handleLinkBroken
 import io.github.fotlab.fotlab.feature.camera.routine.retry
 import io.github.fotlab.fotlab.feature.camera.routine.startKeepalive
@@ -29,10 +28,12 @@ import io.github.fotlab.fotlab.feature.camera.routine.startReconnect
 import io.github.fotlab.fotlab.feature.camera.routine.watchUsbHotPlug
 import io.github.fotlab.fotlab.feature.library.LibraryCore
 import io.github.fotlab.fotlab.feature.library.LibraryRoot
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -87,6 +88,27 @@ object CameraCore {
     @Volatile private var active: ActiveConnection? = null
     @Volatile private var reconnectJob: Job? = null
     @Volatile private var keepaliveJob: Job? = null
+
+    /**
+     * The token of the connection [active] belongs to.
+     *
+     * Every "the link died" signal carries the token of the connection it
+     * belongs to, so a stale signal — the old connection's event reader
+     * reporting after the link was already recovered — can be told apart from
+     * a signal about the connection that is live right now.
+     */
+    @Volatile private var activeToken: Any? = null
+
+    /**
+     * Ensures one physical failure is torn down once.
+     *
+     * A dying link raises several signals at once (the event reader hits the
+     * closed socket, the keepalive probe times out). The first one performs the
+     * teardown and schedules the recovery; a second one must not clear the
+     * connection again, because the recovery would then find nothing to
+     * recover and give up.
+     */
+    private val linkFailureHandled = AtomicBoolean(false)
 
     private val _devices = MutableStateFlow<List<CameraDevice>>(emptyList())
     val devices: StateFlow<List<CameraDevice>> = _devices.asStateFlow()
@@ -239,9 +261,13 @@ object CameraCore {
     suspend fun connect(device: CameraDevice, preferAlternateGuid: Boolean = false) {
         val context = appContext ?: throw IllegalStateException("CameraCore.prepare() was not called")
         val engine = discovery ?: throw IllegalStateException("CameraCore.prepare() was not called")
-        disconnect()
+        disconnect(userInitiated = false)
         lastSeenDevice = device
         _state.value = CameraConnectionState.Connecting(device)
+        // Identifies this connection attempt. Every failure signal raised by
+        // the transports and the keepalive carries it, so a signal about a
+        // connection that is no longer the live one can be ignored.
+        val attemptToken = Any()
         try {
             if (device is CameraDevice.Usb) {
                 ensureUsbPermission(context, device, engine)
@@ -255,17 +281,11 @@ object CameraCore {
             )
 
             // The onLinkBroken callback is wired into every transport we open;
-            // it routes through handleLinkBroken which is careful about
-            // races (may fire before `active` is assigned mid-connect).
+            // it routes through reportLinkFailure, which is careful about
+            // races (it may fire before `active` is assigned mid-connect, and
+            // it may fire for a connection that has already been replaced).
             val onLinkBroken: (String) -> Unit = { label ->
-                handleLinkBroken(scope, label, object : io.github.fotlab.fotlab.feature.camera.routine.HandleLinkBrokenCallbacks {
-                    override fun currentActive() = active
-                    override fun onState(state: CameraConnectionState) { _state.value = state }
-                    override fun onActiveCleared() { active = null }
-                    override fun onStartReconnect(d: CameraDevice) { startReconnectOn(d) }
-                    override fun onRetryExhausted(d: CameraDevice) { _retryState.value = CameraRetryState.Exhausted(d) }
-                    override fun onDaemonStop() { appContext?.let { CameraConnectionDaemon.stop(it) } }
-                })
+                reportLinkFailure(attemptToken, CameraLinkException("Link torn down: $label"))
             }
             val onEvent: (CameraEvent) -> Unit = { event -> scope.launch { _events.emit(event) } }
 
@@ -288,8 +308,16 @@ object CameraCore {
                     errors = mutableListOf(),
                 )
             }
+            activeToken = attemptToken
             active = connection
-            reconnectJob?.cancel()
+            linkFailureHandled.set(false)
+            // A reconnect attempt calls connect(), and connect() calls
+            // disconnect(). Cancelling the reconnect job from inside that job
+            // would abort the recovery that has just succeeded, so only a
+            // *different* job is cancelled here.
+            val running = currentCoroutineContext()[Job]
+            val pending = reconnectJob
+            if (pending != null && pending !== running) pending.cancel()
             reconnectJob = null
             startKeepaliveOn(device)
             appContext?.let { CameraConnectionDaemon.start(it, device.displayName) }
@@ -327,7 +355,15 @@ object CameraCore {
      *   own is a different matter — the recovery either brings it back or ends the wait.
      */
     suspend fun disconnect(userInitiated: Boolean = true) {
-        reconnectJob?.cancel()
+        // A reconnect attempt calls connect(), which calls disconnect(). Cancelling
+        // the reconnect job from inside that job would abort the very recovery
+        // that is trying to bring the link back, so only a *different* job is
+        // cancelled here.
+        val running = currentCoroutineContext()[Job]
+        val pendingReconnect = reconnectJob
+        if (pendingReconnect != null && pendingReconnect !== running) {
+            pendingReconnect.cancel()
+        }
         reconnectJob = null
         keepaliveJob?.cancel()
         keepaliveJob = null
@@ -336,6 +372,8 @@ object CameraCore {
             return
         }
         active = null
+        activeToken = null
+        linkFailureHandled.set(false)
         current.eventJob.cancel()
         withContext(Dispatchers.IO) { runCatching { current.closeAll() } }
         appContext?.let { CameraConnectionDaemon.stop(it) }
@@ -352,14 +390,6 @@ object CameraCore {
 
     // ── Lifecycle routines delegated from routine package ───────────────────
 
-    /** Called from onLinkBroken — tear down and possibly reconnect. */
-    private fun handleLinkBroken(scope: CoroutineScope, label: String) {
-        // NOTE: the real call to handleLinkBroken from transport callbacks is
-        // wired in connect() above where we construct the onLinkBroken lambda.
-        // This private method exists only as a routing entry point and is not
-        // directly invoked anymore. The actual logic lives in the routine package.
-    }
-
     /** Run the idle-only keepalive probe loop on a live IP link. */
     private fun startKeepaliveOn(device: CameraDevice) {
         keepaliveJob?.cancel()
@@ -367,25 +397,53 @@ object CameraCore {
         if (!connection.routine.path.isPtp) return
         if (device.link != io.github.fotlab.fotlab.feature.camera.model.CameraLink.IP) return
         val session = connection.ptpSession ?: return
+        // The keepalive belongs to the connection that is live right now; the
+        // token makes sure its verdict is only applied to that connection.
+        val token = activeToken
         keepaliveJob = startKeepalive(
             scope = scope,
             device = device,
             session = session,
             getIntervalMs = { _settings.value.keepaliveIntervalSeconds * 1000L },
-            onFail = { error ->
-                scope.launch {
-                    val conn = active ?: return@launch
-                    runCatching {
-                        failLink(conn, error, object : io.github.fotlab.fotlab.feature.camera.routine.FailLinkCallbacks {
-                            override fun onState(state: CameraConnectionState) { _state.value = state }
-                            override fun onJobsCanceled() {
-                                keepaliveJob?.cancel(); keepaliveJob = null
-                            }
-                            override fun onActiveCleared() { active = null }
-                        })
-                    }
+            onFail = { error -> reportLinkFailure(token, error) },
+        )
+    }
+
+    /**
+     * The one place that turns "the link died" into a teardown plus a recovery.
+     *
+     * Both the transport's link-broken hook and the keepalive probe report
+     * here, so a single physical failure cannot produce two teardowns: the
+     * second one would clear the connection the recovery had just rebuilt and
+     * the recovery would find nothing to recover.
+     *
+     * [token] identifies the connection the signal belongs to. A signal about a
+     * connection that is no longer the active one is stale — the link may have
+     * been recovered already — and is dropped.
+     */
+    private fun reportLinkFailure(token: Any?, error: Throwable) {
+        if (token == null || token !== activeToken) return
+        if (active == null) return
+        if (!linkFailureHandled.compareAndSet(false, true)) return
+        handleLinkBroken(
+            scope = scope,
+            error = error,
+            callbacks = object : io.github.fotlab.fotlab.feature.camera.routine.HandleLinkBrokenCallbacks {
+                override fun currentActive() = active
+                override fun onState(state: CameraConnectionState) { _state.value = state }
+                override fun onActiveCleared() {
                     active = null
+                    activeToken = null
                 }
+                override fun onJobsCanceled() {
+                    keepaliveJob?.cancel()
+                    keepaliveJob = null
+                }
+                override fun onStartReconnect(device: CameraDevice) { startReconnectOn(device) }
+                override fun onRetryExhausted(device: CameraDevice) {
+                    _retryState.value = CameraRetryState.Exhausted(device)
+                }
+                override fun onDaemonStop() { appContext?.let { CameraConnectionDaemon.stop(it) } }
             },
         )
     }
@@ -495,21 +553,14 @@ object CameraCore {
      */
     suspend fun <T> runFileOperation(block: suspend (CameraFileRepository) -> T): T {
         val connection = active ?: throw IllegalStateException("No camera session is connected")
+        val token = activeToken
         return try {
             block(connection.repository)
         } catch (error: CameraLinkException) {
-            runCatching {
-                scope.launch {
-                    failLink(connection, error, object : io.github.fotlab.fotlab.feature.camera.routine.FailLinkCallbacks {
-                        override fun onState(state: CameraConnectionState) { _state.value = state }
-                        override fun onJobsCanceled() {
-                            keepaliveJob?.cancel(); keepaliveJob = null
-                        }
-                        override fun onActiveCleared() { active = null }
-                    })
-                }
-            }
-            active = null
+            // The link is gone. Route it through the same entry point the
+            // transport hook and the keepalive use, so the session is torn
+            // down once and the recovery is scheduled for an IP link.
+            reportLinkFailure(token, error)
             throw error
         }
     }

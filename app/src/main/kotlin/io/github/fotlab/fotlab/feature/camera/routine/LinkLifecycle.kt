@@ -3,7 +3,9 @@ package io.github.fotlab.fotlab.feature.camera.routine
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDevice
 import io.github.fotlab.fotlab.feature.camera.model.CameraLink
 import io.github.fotlab.fotlab.feature.camera.model.CameraLinkException
+import io.github.fotlab.fotlab.feature.camera.model.PtpResponseException
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpSession
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +19,24 @@ const val MAX_RECONNECT_ATTEMPTS: Int = 5
 
 /** Initial backoff between reconnect attempts, doubles each round. */
 const val RECONNECT_BASE_DELAY_MS: Long = 1_000L
+
+/**
+ * How many consecutive PTP-level probe failures are tolerated before the link
+ * is declared dead.
+ *
+ * One failed probe is not proof of a dead link: a camera that is busy with
+ * something else, a Wi-Fi hop that dropped one packet, or a socket whose read
+ * timed out during a radio handover all produce a single failure while the
+ * link is in fact fine. Three in a row is a pattern, and a pattern is what a
+ * broken link looks like.
+ */
+const val MAX_KEEPALIVE_PROBE_FAILURES: Int = 3
+
+/** Pause between two probe attempts inside one keepalive round. */
+const val KEEPALIVE_PROBE_RETRY_DELAY_MS: Long = 2_000L
+
+/** How long a PTP/IP probe request waits for its probe response. */
+const val KEEPALIVE_PING_TIMEOUT_MS: Long = 5_000L
 
 /**
  * Tear down a dead connection: cancel its event reader, close the transport,
@@ -65,6 +85,9 @@ interface HandleLinkBrokenCallbacks {
     /** The host's active connection is set to null before failLink runs. */
     fun onActiveCleared()
 
+    /** Cancel any extra jobs the host owns (keepalive, reconnect). */
+    fun onJobsCanceled()
+
     /** Kick off a reconnect attempt when the link was IP-based. */
     fun onStartReconnect(device: CameraDevice)
 
@@ -76,63 +99,72 @@ interface HandleLinkBrokenCallbacks {
 }
 
 /**
- * Entry point invoked from the transport's [PtpTransport.onLinkBroken] hook.
- * Unlike `runFileOperation` which catches failures inside an explicit call,
- * the hook fires for failures that happen outside one — for example when the
- * event reader hits a closed socket and nobody was actively transacting.
+ * The single teardown-and-recover entry point for every "the link died" signal.
  *
- * This is **not** on the main suspend path of `connect`, so it can run
- * before [active] is assigned; in that case we still tear down the session
- * that `connect` was building and mark the device as failed.
+ * Two different signals report the same physical failure: the transport's event
+ * reader hits the closed socket, and the keepalive probe times out. They used to
+ * take different routes — one tore the connection down and scheduled a reconnect,
+ * the other only cleared the connection — and whichever arrived second would
+ * wipe the connection the recovery was about to use. Both now land here, so the
+ * teardown happens once and the recovery is always scheduled.
+ *
+ * The caller owns the "only once" decision (see the guard in CameraCore): this
+ * routine performs the teardown for the connection that is alive at the moment
+ * it runs and does nothing when there is none.
  */
 fun handleLinkBroken(
     scope: CoroutineScope,
-    transportLabel: String,
+    error: Throwable,
     callbacks: HandleLinkBrokenCallbacks,
 ) {
-    val connection = callbacks.currentActive()
-    if (connection != null) {
-        val device = connection.device
-        scope.launch {
-            failLink(
-                connection,
-                CameraLinkException("Link torn down: $transportLabel"),
-                object : FailLinkCallbacks {
-                    override fun onState(state: CameraConnectionState) = callbacks.onState(state)
-                    override fun onJobsCanceled() {} // handled by host before delegating
-                    override fun onActiveCleared() {}
-                },
-            )
-            callbacks.onActiveCleared()
-            // USB detach is handled by the broadcast receiver and should not
-            // be auto-retried; IP flakiness (Wi-Fi jitter, camera sleep) is.
-            if (device.link == CameraLink.IP) {
-                callbacks.onStartReconnect(device)
-            } else {
-                callbacks.onRetryExhausted(device)
-                callbacks.onDaemonStop()
-            }
+    val connection = callbacks.currentActive() ?: return
+    val device = connection.device
+    scope.launch {
+        failLink(
+            connection,
+            error,
+            object : FailLinkCallbacks {
+                override fun onState(state: CameraConnectionState) = callbacks.onState(state)
+                override fun onJobsCanceled() = callbacks.onJobsCanceled()
+                override fun onActiveCleared() = callbacks.onActiveCleared()
+            },
+        )
+        callbacks.onActiveCleared()
+        // USB detach is handled by the broadcast receiver and should not
+        // be auto-retried; IP flakiness (Wi-Fi jitter, camera sleep) is.
+        if (device.link == CameraLink.IP) {
+            callbacks.onStartReconnect(device)
+        } else {
+            callbacks.onRetryExhausted(device)
+            callbacks.onDaemonStop()
         }
-    } else if (callbacks.currentActive() == null) {
-        // No live connection — but we might still be mid-connect.
-        // The host will check whether it was Connecting when it receives
-        // this state callback.
     }
 }
 
 /**
- * Idle-only keepalive — the probe is skipped whenever the camera has said
- * anything recently (a transfer response, a listing, or a spontaneous event).
+ * Idle-only keepalive — two probes that cover each other's blind spots.
+ *
+ * **The PTP-level probe** (GetDeviceInfo) sits above the transaction layer: it
+ * proves the *command* socket still works, but it needs the session mutex, so
+ * it is skipped whenever the camera said something recently (a transfer
+ * response, a listing, or a spontaneous event).
  *
  * Why decouple "probe" from "interval"? A 30 s RAW download and a 20 s interval
  * collide badly when the probe blindly takes the mutex: the probe queues up
  * behind the transfer, arrives late, and adds unnecessary contention for no
  * signal value — the transfer's own response already proved the peer alive.
  *
- * So the rule is: wake every [intervalSeconds], consult [session.idleMs], and
- * send a GetDeviceInfo **only if** the session has been truly quiet the whole
- * time. If any transaction or camera event landed within the interval the link
- * is demonstrably healthy and we sleep another interval.
+ * **The PTP/IP session probe** (CIPA DC-X005 type 13/14) sits below it: it
+ * travels on the event connection, never takes the mutex and never touches the
+ * command socket. It is the only probe that still runs during a long idle
+ * stretch — a file picker, a settings screen — and the only one that keeps
+ * traffic on the event channel, which is what stops a camera from timing the
+ * session out while nothing is being transferred.
+ *
+ * Neither probe judges the link on a single failure. A device that answers
+ * with a PTP error code has demonstrably spoken, so that is not a failure at
+ * all; an I/O failure has to repeat [MAX_KEEPALIVE_PROBE_FAILURES] times before
+ * the link is declared dead.
  */
 fun startKeepalive(
     scope: CoroutineScope,
@@ -142,21 +174,78 @@ fun startKeepalive(
     onFail: (Throwable) -> Unit,
 ): Job {
     return scope.launch {
+        // Not every camera implements the PTP/IP probe. One unanswered request
+        // switches it off for this link; the PTP-level probe below stays the
+        // authority on whether the link is alive.
+        var pingEnabled = true
         while (this.isActive) {
             val intervalMs = getIntervalMs()
             delay(intervalMs)
             if (!this.isActive) return@launch
+
+            // Something happened on the wire recently — a transfer response, a
+            // listing, a spontaneous event. The peer is demonstrably alive and
+            // a probe would only add contention.
             if (session.idleMs() < intervalMs) {
                 continue
             }
-            try {
-                session.deviceInfo()
-            } catch (error: Throwable) {
-                onFail(CameraLinkException("Keepalive probe failed: ${error.message}", error))
-                return@launch
+
+            if (pingEnabled) {
+                val answered = try {
+                    session.ping(KEEPALIVE_PING_TIMEOUT_MS)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!answered) {
+                    pingEnabled = false
+                }
             }
+
+            val failure = probeSession(session)
+            if (failure == null) continue
+            onFail(
+                CameraLinkException(
+                    "Keepalive probe failed $MAX_KEEPALIVE_PROBE_FAILURES times in a row: " +
+                        (failure.message ?: failure.javaClass.simpleName),
+                    failure,
+                ),
+            )
+            return@launch
         }
     }
+}
+
+/**
+ * Run the PTP-level probe until it succeeds or the failure budget is spent.
+ *
+ * A [PtpResponseException] means the device answered with an error code: the
+ * wire is alive and only the request was refused, so the probe stops there and
+ * reports success. Only an I/O level failure counts, and it has to repeat
+ * before the caller is told the link died.
+ */
+private suspend fun probeSession(session: PtpSession): Throwable? {
+    var attempt = 0
+    while (attempt < MAX_KEEPALIVE_PROBE_FAILURES) {
+        attempt++
+        try {
+            session.deviceInfo()
+            return null
+        } catch (cancel: CancellationException) {
+            // The keepalive job was cancelled — that is a shutdown, not a
+            // broken link, and it must not be reported as one.
+            throw cancel
+        } catch (refusal: PtpResponseException) {
+            // The device talked back; refusing the request says nothing about
+            // the health of the link.
+            return null
+        } catch (error: Throwable) {
+            if (attempt >= MAX_KEEPALIVE_PROBE_FAILURES) return error
+            delay(KEEPALIVE_PROBE_RETRY_DELAY_MS)
+        }
+    }
+    return null
 }
 
 /**

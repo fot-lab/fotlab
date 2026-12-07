@@ -98,6 +98,19 @@ class PtpSession(
         callLocked(PtpOpcode.GET_DEVICE_INFO, intArrayOf(), null, true, false)
     }
 
+    /**
+     * PTP/IP session-level probe (CIPA DC-X005 type 13/14).
+     *
+     * It deliberately does **not** take the session mutex: the probe runs on
+     * the event connection and must stay usable while a long transfer owns
+     * the command channel.
+     *
+     * `false` means "no information" — the device has no event channel, does
+     * not implement the probe, or did not answer in time. It never means the
+     * link is broken; only the PTP-level probe may draw that conclusion.
+     */
+    suspend fun ping(timeoutMs: Long = 5_000): Boolean = transport.ping(timeoutMs)
+
     suspend fun close() {
         mutex.withLock {
             if (closed) return@withLock

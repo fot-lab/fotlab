@@ -67,6 +67,24 @@ Goals:
   device list sooner.
 - The **keepalive interval** is a user setting as well. It bounds how often a connected network
   camera is probed to keep the link from going idle.
+- The keepalive uses **two probes that cover each other's blind spots**. The PTP-level probe
+  (`GetDeviceInfo`) proves the command connection still works but needs the session mutex, so it
+  is skipped whenever the camera said something recently. The PTP/IP session probe (CIPA DC-X005
+  packet types 13/14) runs on the event connection, never takes the mutex and never touches the
+  command socket — it is the only probe that still runs during a long idle stretch, and the
+  only one that keeps traffic on the event channel, which is what stops a camera from timing the
+  session out while nothing is being transferred.
+- **Neither probe judges the link on a single failure.** A device that answers with a PTP error
+  code has demonstrably spoken, so that is not a failure at all; an I/O failure has to repeat
+  three times before the link is declared dead. A camera that does not implement the session
+  probe stays silent: one unanswered request switches the probe off for that host, and the
+  session falls back to the PTP-level probe alone.
+- **One failure, one teardown.** Every "the link died" signal — the transport's event reader
+  hitting a closed socket, the keepalive giving up, a file operation hitting a dead link — is
+  funnelled through one entry point. The signal carries the token of the connection it belongs
+  to, so a stale report about a connection that has already been replaced is dropped, and the
+  first signal tears the connection down once and schedules the recovery. An IP link is
+  recovered by the backoff reconnect; a USB link cannot be recovered and ends the wait.
 - Both settings have a **defined default that applies when the user has never changed them**
   (mDNS 10 s, keepalive 20 s), and both persist across launches. A fresh install therefore behaves
   exactly like an install whose stored value equals the default.
@@ -231,6 +249,13 @@ Goals:
   fresh install they show their defaults (10 s and 20 s), and a changed value survives a relaunch.
 - AC20 — Changing the keepalive interval while a network camera is connected changes the probe
   schedule of that live link without requiring a reconnect.
+- AC21 — An idle network link survives a long stretch without a PTP transaction (a system
+  directory picker, a settings screen): the session probe keeps the camera's session alive
+  during it, and a camera that does not implement the probe degrades to the PTP-level probe
+  instead of losing the link.
+- AC22 — A single probe failure does not end the session. Only repeated I/O failures do, and
+  the first failure that ends the session schedules the recovery for an IP link — the same
+  recovery a link break schedules, so a dropped link recovers on its own.
 
 ## Impacted Modules
 
@@ -297,3 +322,17 @@ Goals:
 - 2026-11-27 — Added the top-of-document terminology note: PTP here means Picture Transfer
   Protocol (ISO 15740), not Precision Time Protocol (IEEE 1588). Documentation only; no
   requirement changed.
+- 2026-11-27 — Hardened the network link's idle behaviour. The keepalive now runs two probes:
+  the existing PTP-level `GetDeviceInfo` probe and the PTP/IP session probe (CIPA DC-X005
+  packet types 13/14) on the event connection, which is the only one that still runs while the
+  link is idle and the only one that keeps the camera's session alive during a long stretch
+  without a transaction (a system directory picker). A probe failure no longer ends the
+  session on the spot: a PTP error answer counts as proof of life, and an I/O failure has to
+  repeat three times. Every "the link died" signal — the transport's event reader, the
+  keepalive, a file operation — now goes through one entry point that tears the connection
+  down once and schedules the recovery, instead of two paths that could each clear the
+  connection the recovery was about to use. Added AC21 and AC22.
+- 2026-11-27 — Fixed the recovery itself: a reconnect attempt calls `connect()`, which calls
+  `disconnect()`, which used to cancel the reconnect job — the job that was running the
+  attempt. The cancellation is now skipped for the job that is running, so a scheduled
+  reconnect can actually complete instead of aborting itself on the first attempt.

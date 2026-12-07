@@ -17,6 +17,11 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** PTP/IP bearer: init handshake on connect, typed packets for every transaction. */
 class IpPtpTransport(
@@ -43,9 +49,59 @@ class IpPtpTransport(
 
     private val mutex = Mutex()
     private val events = MutableSharedFlow<CameraEvent>(extraBufferCapacity = 64)
-    private var links: IpLinks? = null
+
+    @Volatile private var links: IpLinks? = null
     private var eventJob: Job? = null
-    private var linkBroken: Boolean = false
+
+    @Volatile private var linkBroken: Boolean = false
+
+    /**
+     * Serialises the writes to the event connection.
+     *
+     * Two producers share that socket: the probe request we send and the probe
+     * response we owe the camera. Interleaving two packets on one TCP stream
+     * would corrupt the framing, so both go through this lock.
+     */
+    private val eventWriteMutex = Mutex()
+
+    /** The probe response we are currently waiting for, if any. */
+    private val pendingPong = AtomicReference<CompletableDeferred<Unit>?>(null)
+
+    /**
+     * Whether the camera answered our probe request at least once.
+     *
+     * Not every camera implements the PTP/IP probe. One unanswered request is
+     * enough to conclude that this device does not speak it, and from then on
+     * the probe is left alone — a device that stays silent must never be
+     * mistaken for a device that is broken.
+     */
+    private val probeSupported = AtomicBoolean(true)
+
+    /**
+     * Set while our own probe request is on the wire.
+     *
+     * Older firmwares answer a packet type they do not know by closing the
+     * connection. When that happens right after our probe went out, the
+     * honest reading is "this camera does not speak the probe" — not "the
+     * camera is gone". The link-broken report is suppressed once in that case
+     * and the probe is switched off for the session, so an incompatible
+     * camera degrades to the plain PTP-level keepalive instead of looping
+     * through reconnect after reconnect.
+     */
+    @Volatile private var probeInFlight: Boolean = false
+
+    companion object {
+        /**
+         * Hosts whose camera never answered a probe request.
+         *
+         * The verdict outlives the session: a camera that closed the event
+         * connection on our probe would otherwise make every new session try
+         * again — and every attempt would end the same way, turning a harmless
+         * incompatibility into a reconnect loop.
+         */
+        private val probeUnsupportedHosts: MutableSet<String> =
+            Collections.synchronizedSet(mutableSetOf<String>())
+    }
 
     override fun events(): Flow<CameraEvent> = events.asSharedFlow()
 
@@ -64,9 +120,58 @@ class IpPtpTransport(
             eventJob?.cancel()
             eventJob = null
             linkBroken = false
+            probeSupported.set(true)
+            pendingPong.get()?.cancel()
+            pendingPong.set(null)
             links?.command?.let { runCatching { it.close() } }
             links?.event?.let { runCatching { it.close() } }
             links = null
+        }
+    }
+
+    /**
+     * PTP/IP session-level probe (CIPA DC-X005 type 13/14).
+     *
+     * The request goes out on the event connection, which is the only channel
+     * that is guaranteed to be free while the command connection is busy with
+     * a transfer. The response is read by the event reader, which hands it to
+     * the waiter registered here.
+     *
+     * Returns `false` when there is no event channel, when the camera does not
+     * implement the probe, or when the answer did not arrive in time. A
+     * `false` result is never a verdict on the link — the caller decides what
+     * to do with it.
+     */
+    override suspend fun ping(timeoutMs: Long): Boolean {
+        val event = links?.event ?: return false
+        if (!probeSupported.get()) return false
+        if (probeUnsupportedHosts.contains(host)) return false
+        val waiter = CompletableDeferred<Unit>()
+        pendingPong.set(waiter)
+        probeInFlight = true
+        return try {
+            val answered = withTimeoutOrNull(timeoutMs) {
+                eventWriteMutex.withLock {
+                    val output = event.getOutputStream()
+                    output.write(PtpContainer.ipPing())
+                    output.flush()
+                }
+                waiter.await()
+            } != null
+            if (!answered) {
+                // The device stayed silent. Either it does not implement the
+                // probe or it is not reachable any more — the PTP-level probe
+                // tells the two apart, so the probe only switches itself off.
+                probeSupported.set(false)
+                probeUnsupportedHosts.add(host)
+            }
+            answered
+        } catch (error: IOException) {
+            markLinkBroken()
+            false
+        } finally {
+            probeInFlight = false
+            pendingPong.compareAndSet(waiter, null)
         }
     }
 
@@ -113,6 +218,16 @@ class IpPtpTransport(
                 }
 
                 return@withLock readCommandAckPayload(link.command.getInputStream(), transactionId)
+            } catch (timeout: SocketTimeoutException) {
+                // The peer did not answer in time. That is a slow camera, not
+                // a gone camera: a half-open Wi-Fi link looks exactly like
+                // this. The link is therefore *not* declared broken here —
+                // the keepalive decides, and it needs repeated failures
+                // before it gives the link up.
+                throw CameraLinkException(
+                    "PTP/IP command timed out: ${timeout.message ?: ""}",
+                    timeout,
+                )
             } catch (error: IOException) {
                 markLinkBroken()
                 throw CameraLinkException("PTP/IP link failed: ${error.message ?: error.javaClass.simpleName}", error)
@@ -234,9 +349,18 @@ class IpPtpTransport(
             while (isActive && !linkBroken) {
                 try {
                     val packet: IpPacket = IpHandshake.readPacket(socket.getInputStream())
-                    if (packet.type == PtpIpType.EVENT) {
-                        val event = PtpContainer.parseIpCodePacket(packet)
-                        events.tryEmit(CameraEvent(event.code, event.transactionId, event.params))
+                    when (packet.type) {
+                        PtpIpType.EVENT -> {
+                            val event = PtpContainer.parseIpCodePacket(packet)
+                            events.tryEmit(CameraEvent(event.code, event.transactionId, event.params))
+                        }
+                        // The camera probes us: CIPA DC-X005 wants a probe
+                        // response for every probe request. Staying silent
+                        // would let the camera time the session out.
+                        PtpIpType.PING -> replyPong(socket)
+                        // The answer to our own probe request.
+                        PtpIpType.PONG -> pendingPong.get()?.complete(Unit)
+                        else -> Unit
                     }
                 } catch (_: SocketTimeoutException) {
                     // The event socket's 1 s read timeout is the poll interval, not a
@@ -252,8 +376,34 @@ class IpPtpTransport(
         }
     }
 
+    /** Answer a probe request from the camera with a probe response. */
+    private suspend fun replyPong(socket: Socket) {
+        try {
+            eventWriteMutex.withLock {
+                val output = socket.getOutputStream()
+                output.write(PtpContainer.ipPong())
+                output.flush()
+            }
+        } catch (cancel: CancellationException) {
+            // The reader is being shut down — that is not a link failure.
+            throw cancel
+        } catch (error: IOException) {
+            markLinkBroken()
+        }
+    }
+
     private fun markLinkBroken() {
         if (linkBroken) return
+        if (probeInFlight) {
+            // The connection died while our own probe request was on the wire.
+            // Attribute it to the probe — this camera does not speak it — and
+            // keep the link: the PTP-level probe decides whether the link is
+            // really gone.
+            probeSupported.set(false)
+            probeUnsupportedHosts.add(host)
+            probeInFlight = false
+            return
+        }
         linkBroken = true
         eventJob?.cancel()
         val callback = onLinkBroken

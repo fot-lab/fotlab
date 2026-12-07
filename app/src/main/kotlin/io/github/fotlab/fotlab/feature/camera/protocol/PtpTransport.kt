@@ -56,4 +56,23 @@ interface PtpTransport {
 
     /** Asynchronous events; an empty flow is valid for links without an event channel. */
     fun events(): Flow<CameraEvent> = emptyFlow()
+
+    /**
+     * PTP/IP session-level liveness probe (CIPA DC-X005 "Probe Request" /
+     * "Probe Response", packet types 13 and 14).
+     *
+     * The probe sits *below* the PTP transaction layer: it travels on the event
+     * connection, never takes the session mutex and never touches the command
+     * socket. That is exactly why it is worth having next to the PTP-level
+     * GetDeviceInfo probe — it stays meaningful while a long transfer owns the
+     * command channel, and it proves the *session* is still alive during the
+     * long idle stretches (a file picker, a settings screen) where no PTP
+     * transaction runs at all.
+     *
+     * Bearers without the concept (USB, Sony HTTP, DLNA) keep the default and
+     * report "no probe available". A `false` result never means "the link is
+     * broken" — it means "no information"; only the PTP-level probe may judge
+     * the link dead.
+     */
+    suspend fun ping(timeoutMs: Long = 5_000): Boolean = false
 }
