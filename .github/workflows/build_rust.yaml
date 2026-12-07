@@ -16,11 +16,6 @@ name: Rust Native Build
 on:
   workflow_call:
     inputs:
-      submodules:
-        description: Check out git submodules under external/ recursively (the path dependency lives in external/dnglab).
-        required: false
-        type: boolean
-        default: true
       ndk-version:
         description: Android NDK MAJOR version to build against (exact patch is never pinned; the action installs the latest <major>.x when no preinstall matches).
         required: false
@@ -53,11 +48,32 @@ jobs:
       # here to roll the native build tool forward (mints one new cache entry).
       CARGO_NDK_VERSION: '4.1.2'
     steps:
-      - name: Check out
+      # Parent repo checkout — fetch-depth: 0 is needed because the `Resolve dnglab
+      # submodule SHA` step below reads the gitlink commit that pins external/dnglab.
+      # `submodules: false` is explicit: we only clone the three submodules this
+      # workflow actually compiles (below), all at depth 1.
+      - name: Check out parent repo
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          submodules: ${{ inputs.submodules && 'recursive' || 'false' }}
+          submodules: false
+
+      # Only three of the 16 submodules are compiled by this job:
+      #   external/dnglab        — rawler path dependency (used by rawler_fotlab + rawtrp_demosaic)
+      #   external/RawAlchemyCpp — rawalchemy grading cxx bridge
+      #   external/RawTherapee   — rawtherapee_fotlab cxx bridge (DCP/LCP profiles)
+      # All others (colour, exiftool, rawloader, rawdb, RapidRAW, bottosson, NikonCameraControl,
+      # libpict, libsonyapi, sony_camera_api, docker-android, V-Log-Alchemy, purple-fringe)
+      # are never touched and are skipped. Depth-1 clones only the HEAD commit —
+      # enough for a cargo build; the gitlink SHA above still resolves because the
+      # parent repo was fetched at full depth.
+      - name: Clone required submodules (shallow)
+        run: |
+          set -euo pipefail
+          git submodule update --init --depth 1 external/dnglab
+          git submodule update --init --depth 1 external/RawAlchemyCpp
+          git submodule update --init --depth 1 external/RawTherapee
+        shell: bash
 
       - name: Locate Android SDK
         uses: ./.github/actions/locate_sdk
@@ -356,11 +372,18 @@ jobs:
     name: Unit tests (host)
     runs-on: ubuntu-26.04
     steps:
-      - name: Check out
+      # Host checkout + only dnglab shallow clone. unit-tests runs with
+      # --no-default-features, so rawalchemy / rawtherapee (cxx) are never
+      # compiled — only rawler (from dnglab) is needed as a path dep.
+      - name: Check out parent repo
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          submodules: ${{ inputs.submodules && 'recursive' || 'false' }}
+          submodules: false
+
+      - name: Clone dnglab submodule (shallow, path dep for rawler)
+        run: git submodule update --init --depth 1 external/dnglab
+        shell: bash
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

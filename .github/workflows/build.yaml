@@ -82,8 +82,6 @@ jobs:
     needs: [preflight]
     if: ${{ always() && needs.preflight.result == 'success' }}
     uses: ./.github/workflows/build_rust.yaml
-    with:
-      submodules: true
 
   # Build stage. Reused for both the push/PR fast path and the release path;
   # release-build + the release APK artifact name are selected by the release flag.

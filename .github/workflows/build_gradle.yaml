@@ -19,11 +19,6 @@ on:
         required: false
         type: string
         default: ''
-      submodules:
-        description: Check out git submodules under external/ recursively.
-        required: false
-        type: boolean
-        default: false
       release-build:
         description: >
           Build (and sign) the release variant. The APK is uploaded under the name
@@ -102,7 +97,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          submodules: ${{ inputs.submodules && 'recursive' || 'false' }}
+          # build_gradle needs only the Gradle project files — submodules are
+          # compiled and bundled by build_rust.yaml (reusable) which runs earlier
+          # in the pipeline. None of them are pulled here.
+          submodules: false
 
       - name: Read VERSION_NAME
         id: version
