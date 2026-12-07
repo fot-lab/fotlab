@@ -31,8 +31,14 @@ import kotlinx.coroutines.withContext
 data class IpLinks(
     val host: String,
     val command: Socket,
-    val event: Socket?,
-    val sessionId: Int,
+    val event: Socket,
+    /**
+     * Connection Number assigned by the responder (CIPA DC-X005 section 2.3.2).
+     * It is a UINT32 and is carried back to the responder in the Init Event
+     * Request so both TCP connections are associated with the same PTP-IP
+     * session.
+     */
+    val connectionNumber: Long,
     val responderGuid: String,
     val responderName: String,
 ) {
@@ -75,13 +81,6 @@ object IpHandshake {
     private const val DATA_PORT = 55742
 
     /**
-     * Standard PTP/IP ports — one responder handles command and event on the
-     * same listening socket (CIPA DC-X005 §2.2.1).
-     */
-    private const val STANDARD_COMMAND_PORT = 15740
-    private const val STANDARD_EVENT_PORT = 15740
-
-    /**
      * Type-11 (Fuji WiFi VID 1227) ports — the event channel listens on the
      * adjacent odd port while command moves to 55740.
      */
@@ -92,15 +91,22 @@ object IpHandshake {
     private val ALTERNATE_GUID = hex("05AC5E3583389640B13A70E5A68A336D")
     private val SECONDARY_GUID = hex("ADA5485D87B27F0BD3D5DED000000000")
 
+    /**
+     * The anonymous Initiator GUID (CIPA DC-X005 section 2.3.1): a GUID whose
+     * bytes are all set to 0xFF is the special "anonymous" value. It is up to
+     * the responder to accept connections from such an initiator.
+     */
+    private val ANONYMOUS_GUID = ByteArray(16) { 0xFF.toByte() }
+
     /** Camera-side network aliases that answer with a fixed GUID. */
     fun guid(variant: GuidVariant, host: String): ByteArray = when (host) {
-        "192.168.122.1" -> ByteArray(16)
+        "192.168.122.1" -> ANONYMOUS_GUID.copyOf()
         "192.168.0.1" -> SECONDARY_GUID.copyOf()
         else -> when (variant) {
             GuidVariant.PRIMARY -> PRIMARY_GUID.copyOf()
             GuidVariant.ALTERNATE -> ALTERNATE_GUID.copyOf()
             GuidVariant.SECONDARY -> SECONDARY_GUID.copyOf()
-            GuidVariant.ZERO -> ByteArray(16)
+            GuidVariant.ZERO -> ANONYMOUS_GUID.copyOf()
         }
     }
 
@@ -143,23 +149,42 @@ object IpHandshake {
                 if (ack.type != PtpIpType.INIT_COMMAND_ACK) {
                     throw IOException("Unexpected PTP/IP init response: ${ack.type}")
                 }
-                val payload = ack.payload
-                if (payload.size < 20) throw IOException("Short PTP/IP init ack")
-                val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
-                val sessionId = buffer.int
-                val guidBytes = ByteArray(16).also { buffer.get(it) }
-                val name = PtpContainer.decodeUtf16Le(payload.copyOfRange(20, payload.size))
+                val ackInfo = try {
+                    PtpContainer.parseInitCommandAck(ack.payload)
+                } catch (error: IllegalArgumentException) {
+                    throw IOException(error.message ?: "Malformed PTP/IP init command ack")
+                }
+                // The initiator only supports major version 1; a responder
+                // announcing a different major version is not supported and
+                // the connection has to be closed.
+                val responderMajor = ackInfo.responderMajorVersion
+                if (responderMajor != null &&
+                    responderMajor != PtpContainer.PTP_IP_SUPPORTED_MAJOR_VERSION
+                ) {
+                    throw IOException(
+                        "Unsupported PTP/IP responder protocol version " +
+                            "0x${(ackInfo.responderProtocolVersion ?: 0).toString(16).padStart(8, '0')}",
+                    )
+                }
+                val connectionNumber = ackInfo.connectionNumber
 
-                // Event channel — second TCP connection. We tolerate cameras that
-                // do not speak the event channel (Sony in HTTP-only mode, some
-                // low-end Canon). In those cases `event` is null and callers
-                // continue with command-channel transactions only.
-                val event: Socket? = runCatching {
+                // Event channel — second TCP connection.
+                //
+                // CIPA DC-X005 section 2.2.3.1 requires both connections for a
+                // PTP-IP session: when the event connection cannot be
+                // established, the Command/Data connection has to be closed as
+                // well, and the initiator may retry later.
+                //
+                // The camera may legitimately answer the Init Event Request
+                // with Init Fail (the responder is out of resources). In that
+                // case the whole PTP-IP connection is refused, so the command
+                // socket is closed too instead of leaving a half-open session.
+                val event: Socket = try {
                     val ev = connect(host, eventPort, EVENT_HANDSHAKE_TIMEOUT_MS)
                     try {
                         ev.soTimeout = EVENT_HANDSHAKE_TIMEOUT_MS
                         ev.getOutputStream().apply {
-                            write(PtpContainer.ipInitEvent(sessionId))
+                            write(PtpContainer.ipInitEvent(connectionNumber))
                             flush()
                         }
                         val evAck = readPacket(ev.getInputStream())
@@ -171,22 +196,36 @@ object IpHandshake {
                                 ev.soTimeout = EVENT_READ_TIMEOUT_MS
                                 ev
                             }
-                            PtpIpType.INIT_FAIL, PtpIpType.INIT_COMMAND_ACK -> {
-                                ev.close()
-                                null
+                            PtpIpType.INIT_FAIL -> {
+                                val detail = runCatching {
+                                    PtpContainer.InitFailInfo.parseInitFail(evAck).toString()
+                                }.getOrDefault("INIT_FAIL")
+                                throw IOException("PTP/IP event connection refused: $detail")
                             }
-                            else -> {
-                                ev.close()
-                                null
-                            }
+                            else -> throw IOException(
+                                "Unexpected PTP/IP init event response: ${evAck.type}",
+                            )
                         }
-                    } catch (_: IOException) {
+                    } catch (error: Throwable) {
                         runCatching { ev.close() }
-                        null
+                        throw error
                     }
-                }.getOrNull()
+                } catch (error: Throwable) {
+                    // The Command/Data connection must not survive a failed
+                    // event connection; the caller may retry the whole
+                    // PTP-IP session later.
+                    runCatching { command.close() }
+                    throw error
+                }
 
-                IpLinks(host, command, event, sessionId, PtpContainer.hex(guidBytes), name)
+                IpLinks(
+                    host = host,
+                    command = command,
+                    event = event,
+                    connectionNumber = connectionNumber,
+                    responderGuid = ackInfo.responderGuid,
+                    responderName = ackInfo.responderName,
+                )
             } catch (error: Throwable) {
                 runCatching { command.close() }
                 throw error

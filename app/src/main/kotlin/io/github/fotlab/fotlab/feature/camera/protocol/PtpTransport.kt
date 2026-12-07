@@ -74,5 +74,5 @@ interface PtpTransport {
      * broken" — it means "no information"; only the PTP-level probe may judge
      * the link dead.
      */
-    suspend fun ping(timeoutMs: Long = 5_000): Boolean = false
+    suspend fun ping(timeoutMs: Long = 10_000): Boolean = false
 }

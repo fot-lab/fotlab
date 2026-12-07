@@ -110,7 +110,7 @@ class IpPtpTransport(
             if (links != null) return@withLock
             val opened = IpHandshake.open(host, port, profile)
             links = opened
-            opened.event?.let { startEventReader(it) }
+            startEventReader(opened.event)
         }
         Unit
     }
@@ -137,10 +137,9 @@ class IpPtpTransport(
      * a transfer. The response is read by the event reader, which hands it to
      * the waiter registered here.
      *
-     * Returns `false` when there is no event channel, when the camera does not
-     * implement the probe, or when the answer did not arrive in time. A
-     * `false` result is never a verdict on the link — the caller decides what
-     * to do with it.
+     * Returns `false` when the camera does not implement the probe or when the
+     * answer did not arrive in time. A `false` result is never a verdict on
+     * the link — the caller decides what to do with it.
      */
     override suspend fun ping(timeoutMs: Long): Boolean {
         val event = links?.event ?: return false

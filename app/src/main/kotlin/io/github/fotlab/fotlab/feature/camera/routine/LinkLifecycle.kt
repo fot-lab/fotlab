@@ -35,8 +35,15 @@ const val MAX_KEEPALIVE_PROBE_FAILURES: Int = 3
 /** Pause between two probe attempts inside one keepalive round. */
 const val KEEPALIVE_PROBE_RETRY_DELAY_MS: Long = 2_000L
 
-/** How long a PTP/IP probe request waits for its probe response. */
-const val KEEPALIVE_PING_TIMEOUT_MS: Long = 5_000L
+/**
+ * How long a PTP/IP probe request waits for its probe response.
+ *
+ * CIPA DC-X005 section 2.3.13 recommends a timeout of 10 seconds between
+ * sending the Probe Request Packet and receiving the Probe Response Packet. A
+ * shorter window turns a slow but healthy camera into a device that "does not
+ * speak the probe", and the probe is then switched off for that host.
+ */
+const val KEEPALIVE_PING_TIMEOUT_MS: Long = 10_000L
 
 /**
  * Tear down a dead connection: cancel its event reader, close the transport,

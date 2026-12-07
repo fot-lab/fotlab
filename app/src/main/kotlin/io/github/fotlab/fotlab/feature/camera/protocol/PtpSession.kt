@@ -109,7 +109,7 @@ class PtpSession(
      * not implement the probe, or did not answer in time. It never means the
      * link is broken; only the PTP-level probe may draw that conclusion.
      */
-    suspend fun ping(timeoutMs: Long = 5_000): Boolean = transport.ping(timeoutMs)
+    suspend fun ping(timeoutMs: Long = 10_000): Boolean = transport.ping(timeoutMs)
 
     suspend fun close() {
         mutex.withLock {

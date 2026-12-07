@@ -114,6 +114,27 @@ object PtpContainer {
     private const val PTP_IP_PROTOCOL_VERSION: Int = 1
 
     /**
+     * BINARY PROTOCOL VERSION of CIPA DC-X005 (section 3): the major number
+     * occupies the 16 most significant bits and the minor number the 16 least
+     * significant bits. Revision 1.0 is therefore 0x00010000.
+     */
+    const val PTP_IP_BINARY_PROTOCOL_VERSION: Int = 0x00010000
+
+    /**
+     * Major version this initiator implements. A responder that announces a
+     * different major version is not supported and the connection is closed
+     * (CIPA DC-X005 section 2.3.2).
+     */
+    const val PTP_IP_SUPPORTED_MAJOR_VERSION: Int = 1
+
+    /**
+     * The friendly name is a UNICODE string null-terminated with a NULL
+     * UNICODE character and at most 40 Unicode characters **including** that
+     * terminator, so the usable text is at most 39 characters.
+     */
+    private const val PTP_IP_MAX_FRIENDLY_NAME_CHARS: Int = 39
+
+    /**
      * Type-11 (PTP/IP over Fuji WiFi, camera-side VID 1227) magic sent right
      * after the 4-byte type-1 id field. Unique signature so the responder
      * dispatches to the Fuji protocol variant instead of the CIPA standard.
@@ -127,18 +148,85 @@ object PtpContainer {
      */
     fun ipInitCommand(guid: ByteArray, name: String): ByteArray {
         require(guid.size == 16) { "PTP/IP GUID must be 16 bytes" }
-        val nameBytes = encodeUtf16Le(name)
-        val payloadSize = 16 + nameBytes.size + 6
+        require(name.length <= PTP_IP_MAX_FRIENDLY_NAME_CHARS) {
+            "PTP/IP friendly name must be at most $PTP_IP_MAX_FRIENDLY_NAME_CHARS characters"
+        }
+        // The friendly name is null-terminated with a NULL UNICODE character.
+        val nameBytes = encodeUtf16Le(name) + byteArrayOf(0, 0)
+        val payloadSize = 16 + nameBytes.size + 4
         val out = ByteBuffer.allocate(IP_HEADER_BYTES + payloadSize)
             .order(ByteOrder.LITTLE_ENDIAN)
         out.putInt(out.capacity())
         out.putInt(PtpIpType.INIT_COMMAND_REQUEST)
         out.put(guid)
         out.put(nameBytes)
-        out.putShort(0)
-        out.putShort(0)
-        out.putShort(PTP_IP_PROTOCOL_VERSION.toShort())
+        out.putInt(PTP_IP_BINARY_PROTOCOL_VERSION)
         return out.array()
+    }
+
+    /**
+     * Parsed Init Command Ack payload (CIPA DC-X005 section 2.3.2, Figure 8).
+     *
+     * Connection Number 4B | Responder GUID 16B | Responder Friendly Name
+     * (null-terminated) | Responder Protocol Version 4B.
+     */
+    data class InitCommandAck(
+        val connectionNumber: Long,
+        val responderGuid: String,
+        val responderName: String,
+        /**
+         * Responder protocol version, or `null` when the responder did not
+         * append the field. The field is mandatory in the specification, but a
+         * truncated ack is better tolerated than treated as a version
+         * mismatch.
+         */
+        val responderProtocolVersion: Int?,
+    ) {
+        /** Major number of the responder's protocol version (16 most significant bits). */
+        val responderMajorVersion: Int?
+            get() = responderProtocolVersion?.let { (it ushr 16) and 0xFFFF }
+
+        /** Minor number of the responder's protocol version (16 least significant bits). */
+        val responderMinorVersion: Int?
+            get() = responderProtocolVersion?.let { it and 0xFFFF }
+    }
+
+    /**
+     * Parse an Init Command Ack payload.
+     *
+     * The friendly name is a null-terminated UNICODE string, so the version
+     * field is located after the terminator rather than at a fixed offset —
+     * its length depends on the name the responder chose.
+     */
+    fun parseInitCommandAck(payload: ByteArray): InitCommandAck {
+        require(payload.size >= 20) { "Short PTP/IP init command ack" }
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        // Connection Number is UINT32; keep it unsigned so a high-bit value
+        // does not come back negative.
+        val connectionNumber = buffer.int.toLong() and 0xFFFFFFFFL
+        val guidBytes = ByteArray(16).also { buffer.get(it) }
+
+        // The friendly name runs to the first NULL UNICODE character.
+        var nameEnd = 20
+        while (nameEnd + 1 < payload.size) {
+            val unit = (payload[nameEnd].toInt() and 0xFF) or
+                ((payload[nameEnd + 1].toInt() and 0xFF) shl 8)
+            if (unit == 0) break
+            nameEnd += 2
+        }
+        val name = decodeUtf16Le(payload.copyOfRange(20, nameEnd))
+        val versionOffset = nameEnd + 2
+        val version = if (versionOffset + 4 <= payload.size) {
+            ByteBuffer.wrap(payload, versionOffset, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        } else {
+            null
+        }
+        return InitCommandAck(
+            connectionNumber = connectionNumber,
+            responderGuid = hex(guidBytes),
+            responderName = name,
+            responderProtocolVersion = version,
+        )
     }
 
     /**
@@ -207,11 +295,16 @@ object PtpContainer {
         }
     }
 
-    fun ipInitEvent(sessionId: Int): ByteArray {
+    /**
+     * Init Event Request packet (CIPA DC-X005 section 2.3.3, Figure 9): a bare
+     * header plus the Connection Number received in the Init Command Ack.
+     * The Connection Number is a UINT32, so it is written unsigned.
+     */
+    fun ipInitEvent(connectionNumber: Long): ByteArray {
         val out = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
         out.putInt(12)
         out.putInt(PtpIpType.INIT_EVENT_REQUEST)
-        out.putInt(sessionId)
+        out.putInt((connectionNumber and 0xFFFFFFFFL).toInt())
         return out.array()
     }
 
@@ -319,8 +412,15 @@ object PtpContainer {
         return String(chars, 0, if (end >= 0) end else chars.size)
     }
 
+    /**
+     * Encode a string as UTF-16LE without a byte-order mark.
+     *
+     * The returned array holds exactly the encoded characters — no trailing
+     * padding — so callers that frame a name field can append their own
+     * terminator and rely on the resulting length.
+     */
     fun encodeUtf16Le(value: String): ByteArray =
-        StandardCharsets.UTF_16LE.encode(value).array()
+        value.toByteArray(StandardCharsets.UTF_16LE)
 
     fun hex(value: ByteArray): String = value.joinToString("") { "%02X".format(it) }
 }

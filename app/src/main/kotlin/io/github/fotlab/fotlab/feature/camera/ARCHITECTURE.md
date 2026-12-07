@@ -197,10 +197,13 @@ PTP/IP uses the 8-byte packet header `u32 length | u32 type`, with typed payload
 init command request/ack (1/2), init event request/ack (3/4), command request (6),
 command response (7), event (8), start data (9), data (10), cancel (11), end data
 (12). Command and data phases share the command TCP connection; the event
-connection is opened by the responder. The init request carries a 16-byte GUID
-and a UTF-16LE initiator name; the ack carries a session id, a 16-byte GUID and
-the responder name. Known GUID values are kept in `IpHandshake` because some
-devices only answer to a fixed value.
+connection is opened by the initiator as the second TCP connection. The init
+request carries a 16-byte GUID, a null-terminated UTF-16LE initiator name and
+the 32-bit protocol version; the ack carries the connection number, a 16-byte
+GUID, the responder name and the responder protocol version. The connection
+number is echoed in the init event request so both TCP connections are
+associated with the same session. Known GUID values are kept in `IpHandshake`
+because some devices only answer to a fixed value.
 
 
 ## Brand profiles
