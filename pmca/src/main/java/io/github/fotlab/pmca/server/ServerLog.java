@@ -1,42 +1,35 @@
 package io.github.fotlab.pmca.server;
 
-import java.io.File;
-import java.io.FileWriter;
-import java.io.IOException;
-import java.io.PrintWriter;
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Date;
 import java.util.List;
 
 /**
- * Central event log — ring buffer of {@link ServerEvent} entries with a
- * fixed capacity and pub-sub for observers (the Activity UI, notifications,
- * future file logger).
+ * Central event log — in-memory ring buffer of {@link ServerEvent} entries
+ * with pub-sub for observers (the Activity UI, future notification hooks).
  *
  * <p>Every subsystem (PTP, mDNS, WiFi, DCIM, keymap) has a reference to the
  * singleton and emits events via {@link #info(String, String)},
  * {@link #warn(String, String)}, etc.
  *
- * <p>Thread safety: all public methods are synchronized. Callers may invoke
- * from any thread (network threads, main thread, Service thread) without
- * additional external locking.
- *
  * <p>BOUNDED STORAGE GUARANTEES — per user constraint:
  *   1. RAM buffer capped at {@link #DEFAULT_CAPACITY} entries (500). Immutable
  *      old entries are dropped FIFO. Memory footprint ≈ 500 × 100 bytes ≈ 50KB.
- *   2. Optional SD card append — call {@link #enableSdCardLog(File)} once to
- *      open the rotator log under SD card Documents/iptp/log/. Rotation:
- *      3 files × 1 MB each. No internal NAND write, no unbounded growth.
- *   3. Logging to internal (device) storage is FORBIDDEN. SD card only.
+ *   2. No SD card / internal storage writes — PERMITTED. The PMCA framework
+ *      forbids arbitrary file creation on the camera's SD card during the
+ *      critical startup handshake window; keeping log purely in RAM avoids
+ *      any filesystem race. A debug listener can always snapshot to SD later
+ *      from the UI thread if the user explicitly wants it.
+ *
+ * <p>Thread safety: all public methods are synchronized. Callers may invoke
+ * from any thread (network threads, main thread, Service thread) without
+ * additional external locking.
  *
  * <p>Usage:
  * <pre>
  *   ServerLog log = ServerLog.getInstance();
  *   log.info("PTP", "OpenSession tid=" + tid);
- *   // optionally once per boot:
- *   log.enableSdCardLog(StoragePaths.logDir(ctx));
+ *   List<ServerEvent> recent = log.getRecent(50);  // Activity back-populate
  * </pre>
  */
 public class ServerLog {
@@ -60,103 +53,6 @@ public class ServerLog {
 
     /** Global event counter — never rolls over; useful for debugging continuity. */
     private long totalEvents = 0;
-
-    // ========================================================================
-    // Optional SD card date-partitioned log
-    // ========================================================================
-    // One log file per calendar day. Filename format YYYY-MM-DD.log. Appended
-    // across multiple boot cycles on the same day. SD card is external storage
-    // — large, slow-write-friendly, acceptable to accumulate logs over time.
-    // No max-file-size cap, no rotation — pure date partition.
-    //
-    // Internal (device) NAND storage is FORBIDDEN. SD card Documents/iptp/log/
-    // only, per project convention.
-
-    /** Date formatter for log filenames. Thread-safe only when synchronized. */
-    private static final SimpleDateFormat DATE_FMT = new SimpleDateFormat("yyyy-MM-dd");
-
-    private File sdLogDir;
-    private PrintWriter sdWriter;
-    /** True when SD logging has been explicitly opened. Independent from sdLogDir presence —
-     *  we gate the actual file handle behind this flag so SERVICE_START effects can still log to
-     *  the RAM buffer during the PMCA framework's onResume handshake window. */
-    private boolean sdEnabled = false;
-    /** The date string that the currently-open writer is named for. */
-    private String sdCurrentDate = "";
-
-    /**
-     * Configures the SD card log directory. The actual file handle is NOT
-     * opened here — it is gated behind {@link #openSdCardLog()}, which is
-     * called from {@link PmcBridgeService}'s {@code sdLogResource.acquire()}
-     * (triggered by the Reducer's FOREGROUND_START effect, which runs AFTER
-     * Activity.onResume's DisplayManager hardware handshake).
-     *
-     * <p>If the directory is missing or SD card is ejected, this silently
-     * disables SD card logging — RAM buffer still works. Never throws.
-     */
-    public synchronized void enableSdCardLog(File dir) {
-        if (dir == null) return;
-        sdLogDir = dir;
-        if (!sdLogDir.exists()) {
-            sdLogDir.mkdirs();
-        }
-        if (!sdLogDir.isDirectory()) {
-            sdLogDir = null;
-            return;
-        }
-        sdEnabled = false;  // configured but file handle NOT yet open
-    }
-
-    /**
-     * Opens (or re-opens) the SD card log writer. Idempotent — safe to call
-     * multiple times (date-roll handled inside openTodayForAppend).
-     * Called from sdLogResource.acquire() — i.e. from FOREGROUND_START effect.
-     */
-    public synchronized void openSdCardLog() {
-        if (sdLogDir == null) return;
-        sdEnabled = true;
-        openTodayForAppend();
-    }
-
-    /** Closes current writer, opens today's YYYY-MM-DD.log for append. */
-    private void openTodayForAppend() {
-        if (sdLogDir == null) return;
-        String today;
-        synchronized (DATE_FMT) {
-            today = DATE_FMT.format(new Date());
-        }
-        if (today.equals(sdCurrentDate) && sdWriter != null) {
-            // Already on today's file — nothing to do
-            return;
-        }
-        try {
-            closeSdWriter();
-            File f = new File(sdLogDir, today + ".log");
-            sdWriter = new PrintWriter(new FileWriter(f, true), true); // append=true
-            sdCurrentDate = today;
-        } catch (IOException ioe) {
-            sdWriter = null;
-        }
-    }
-
-    private void closeSdWriter() {
-        if (sdWriter != null) {
-            try { sdWriter.close(); } catch (Exception ignored) {}
-            sdWriter = null;
-        }
-    }
-
-    /** SD card write — appends one line to the current day's file. Never throws. */
-    private synchronized void writeSd(String line) {
-        if (sdLogDir == null || !sdEnabled) return;
-        // Roll to a new day's file if calendar date changed since last write
-        openTodayForAppend();
-        if (sdWriter == null) return;
-        sdWriter.println(line);
-    }
-
-    /** Closes the SD card writer. Called from Service.onDestroy. */
-    public synchronized void closeSdCardLog() { sdEnabled = false; closeSdWriter(); }
 
     public ServerLog(int capacity) {
         this.capacity = capacity;
@@ -190,13 +86,9 @@ public class ServerLog {
             while (events.size() > capacity) {
                 events.remove(0);
             }
-            // Snapshot under lock, then release BEFORE disk IO and callbacks.
             currentListeners = new ArrayList<ServerLogListener>(listeners);
         }
-        // writeSd() is itself synchronized and may block on slow external
-        // storage. Doing it outside emit's monitor prevents a slow SD card
-        // from stalling every log producer thread (audit A11).
-        writeSd(e.format());
+        // Callbacks outside the monitor — one slow listener never stalls log producers.
         for (int i = 0; i < currentListeners.size(); i++) {
             currentListeners.get(i).onServerEvent(e);
         }

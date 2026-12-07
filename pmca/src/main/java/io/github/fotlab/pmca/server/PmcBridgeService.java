@@ -60,7 +60,6 @@ public class PmcBridgeService extends Service
     private WifiModeController wifiController;
     private ServerLog log;
 
-    private Resource sdLogResource;
     private Resource foregroundResource;
     private Resource apoResource;
 
@@ -74,8 +73,6 @@ public class PmcBridgeService extends Service
     public void onCreate() {
         super.onCreate();
         log = ServerLog.getInstance();
-        StoragePaths.ensureDirectories(this);
-        log.enableSdCardLog(StoragePaths.logDir(this));
 
         dcimProvider = new FileSystemDcimProvider();
         catalog = new PtpObjectCatalog(dcimProvider);
@@ -108,20 +105,6 @@ public class PmcBridgeService extends Service
 
     /** Registration order = acquisition order; release is automatic reverse. */
     private void buildResources() {
-        sdLogResource = new Resource() {
-            private boolean on;
-            @Override public void acquire() {
-                if (on) return;
-                on = true;
-                log.openSdCardLog();  // actually opens DCIM/iptp/log/YYYY-MM-DD.log
-            }
-            @Override public void release() {
-                if (!on) return;
-                on = false;
-                log.closeSdCardLog();
-            }
-            @Override public boolean isAcquired() { return on; }
-        };
         foregroundResource = new Resource() {
             private boolean on;
             @Override public void acquire() {
@@ -147,12 +130,11 @@ public class PmcBridgeService extends Service
             @Override public boolean isAcquired() { return on; }
         };
 
-        scope.add(sdLogResource);           // 1
-        scope.add(wifiController.monitor);  // 2 — 8 broadcast receivers
-        scope.add(ptpServer);               // 3 — TCP/15740
-        scope.add(mdnsAnnouncer);           // 4 — UDP/5353
-        scope.add(foregroundResource);      // 5
-        scope.add(apoResource);             // 6
+        scope.add(wifiController.monitor);  // 1 — 8 broadcast receivers
+        scope.add(ptpServer);               // 2 — TCP/15740
+        scope.add(mdnsAnnouncer);           // 3 — UDP/5353
+        scope.add(foregroundResource);      // 4
+        scope.add(apoResource);             // 5
     }
 
     @Override
@@ -202,18 +184,10 @@ public class PmcBridgeService extends Service
     public void execute(Effect effect, BridgeState state) {
         switch (effect.kind()) {
             case FOREGROUND_START:
-                // Open SD log writer BEFORE starting the foreground notification,
-                // so any log emitted by foregroundResource.acquire goes to DCIM.
-                // This entire effect runs AFTER Activity.onResume's DisplayManager
-                // handshake — the Reducer chains FOREGROUND_START from BRIDGE_BOUND,
-                // which only fires once the Service is fully bound (i.e. well past
-                // the PMCA framework's critical startup window).
-                sdLogResource.acquire();
                 foregroundResource.acquire();
                 break;
             case FOREGROUND_STOP:
                 foregroundResource.release();
-                sdLogResource.release();
                 break;
             case WIFI_MONITOR_ACQUIRE:
                 wifiController.monitor.acquire();

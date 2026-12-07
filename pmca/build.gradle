@@ -146,7 +146,7 @@ android {
     sourceSets {
         main {
             manifest.srcFile 'src/main/AndroidManifest.xml'
-            java.srcDirs = ['src/main/java']
+            java.srcDirs = ['src/main/java', 'src/sony-stub/java']   // Sony API stubs (compileOnly, NOT packaged)
             res.srcDirs = ['src/main/res']
             aidl.srcDirs = ['src/main/aidl']
         }
@@ -155,11 +155,10 @@ android {
 }
 
 dependencies {
-    // Intentionally empty. The app is pure Android framework code:
-    //   * Sony PMCA APIs (com.sony.wifi.direct.DirectManager etc.) are reached
-    //     reflectively at runtime, so no compile-time stub artifact is needed;
-    //   * the PTP/IP server uses java.net.ServerSocket, not an HTTP library.
-    // Adding a dependency here means making it resolvable in the image build.
+    // compileOnly: Sony scalar API stubs live inside sourceSets.main.java above.
+    // They are NOT packaged into the APK — the real implementations come from
+    // /system/framework/*.jar on the Sony camera's bootclasspath. We never build
+    // a separate JAR; javac just needs the signatures to resolve at compile time.
 }
 
 // ---- Fork all JavaCompile tasks to JDK 8's javac ----
