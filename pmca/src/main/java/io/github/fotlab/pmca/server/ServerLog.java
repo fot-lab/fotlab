@@ -77,15 +77,21 @@ public class ServerLog {
 
     private File sdLogDir;
     private PrintWriter sdWriter;
+    /** True when SD logging has been explicitly opened. Independent from sdLogDir presence —
+     *  we gate the actual file handle behind this flag so SERVICE_START effects can still log to
+     *  the RAM buffer during the PMCA framework's onResume handshake window. */
+    private boolean sdEnabled = false;
     /** The date string that the currently-open writer is named for. */
     private String sdCurrentDate = "";
 
     /**
-     * Opens the date-partitioned SD card log. Must be called once after
-     * {@link StoragePaths#ensureDirectories} succeeds. Pass the directory
-     * that will hold log files (normally {@link StoragePaths#logDir}).
+     * Configures the SD card log directory. The actual file handle is NOT
+     * opened here — it is gated behind {@link #openSdCardLog()}, which is
+     * called from {@link PmcBridgeService}'s {@code sdLogResource.acquire()}
+     * (triggered by the Reducer's FOREGROUND_START effect, which runs AFTER
+     * Activity.onResume's DisplayManager hardware handshake).
      *
-     * If the directory is missing or SD card is ejected, this silently
+     * <p>If the directory is missing or SD card is ejected, this silently
      * disables SD card logging — RAM buffer still works. Never throws.
      */
     public synchronized void enableSdCardLog(File dir) {
@@ -98,7 +104,17 @@ public class ServerLog {
             sdLogDir = null;
             return;
         }
-        // Open today's file (or create fresh if not yet written to today).
+        sdEnabled = false;  // configured but file handle NOT yet open
+    }
+
+    /**
+     * Opens (or re-opens) the SD card log writer. Idempotent — safe to call
+     * multiple times (date-roll handled inside openTodayForAppend).
+     * Called from sdLogResource.acquire() — i.e. from FOREGROUND_START effect.
+     */
+    public synchronized void openSdCardLog() {
+        if (sdLogDir == null) return;
+        sdEnabled = true;
         openTodayForAppend();
     }
 
@@ -132,7 +148,7 @@ public class ServerLog {
 
     /** SD card write — appends one line to the current day's file. Never throws. */
     private synchronized void writeSd(String line) {
-        if (sdLogDir == null) return;
+        if (sdLogDir == null || !sdEnabled) return;
         // Roll to a new day's file if calendar date changed since last write
         openTodayForAppend();
         if (sdWriter == null) return;
@@ -140,7 +156,7 @@ public class ServerLog {
     }
 
     /** Closes the SD card writer. Called from Service.onDestroy. */
-    public synchronized void closeSdCardLog() { closeSdWriter(); }
+    public synchronized void closeSdCardLog() { sdEnabled = false; closeSdWriter(); }
 
     public ServerLog(int capacity) {
         this.capacity = capacity;
