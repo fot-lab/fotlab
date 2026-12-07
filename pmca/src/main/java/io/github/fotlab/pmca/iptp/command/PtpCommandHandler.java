@@ -63,19 +63,46 @@ public class PtpCommandHandler {
     // ========================================================================
 
     /**
+     * CIPA DC-X005 §2.3.1 — HasDataPhaseFlag values.
+     *  0 = no data phase
+     *  1 = client → server data phase (SendObject, SendObjectInfo — pmca 不支持)
+     *  2 = server → client data phase (GetObject, GetObjectHandles 等 — 我们支持)
+     */
+    public static final int NO_DATA_PHASE   = 0;
+    public static final int CLIENT_TO_SERVER = 1;
+    public static final int SERVER_TO_CLIENT = 2;
+
+    /** 当前正在流式传输的 DataPhaseSender — 被 CANCEL 包中断。*/
+    private volatile DataPhaseSender activeDataSender = null;
+    /** 当前流式传输对应的 TransactionID — 收到 CANCEL 时用来判定是否命中。*/
+    private volatile int activeTid = -1;
+
+    /**
      * Handles one decoded command. Returns the transaction status; caller
      * loops on return to process the next command.
      *
-     * @param opcode          16-bit opcode from the command packet
-     * @param transactionId   UINT32 (always echoed back verbatim in response)
-     * @param params          decoded UINT32 parameter array (0–5 elements)
+     * @param opcode             16-bit opcode from the command packet
+     * @param transactionId      UINT32 (always echoed back verbatim in response)
+     * @param params             decoded UINT32 parameter array (0–5 elements)
+     * @param hasDataPhaseFlag   UINT16 flag from COMMAND_REQUEST payload (CIPA DC-X005 §2.3.1)
      */
-    public void handle(int opcode, int transactionId, long[] params) {
+    public void handle(int opcode, int transactionId, long[] params, int hasDataPhaseFlag) {
+        // 规范 §2.3.1：HasDataPhaseFlag=1 意味着 client→server data phase。
+        // pmca 不支持任何写入类 opcode (SendObject/SendObjectInfo 等)。
+        // 客户端如果宣称要给我们发 data phase，直接在 command 阶段拒绝，
+        // 不等整个 data phase 发完才发现没 handler。
+        if (hasDataPhaseFlag == CLIENT_TO_SERVER && !isServerWriteOp(opcode)) {
+            lWarn("opcode 0x" + Integer.toHexString(opcode) +
+                    " declared client→server data phase, not supported");
+            writeResponse(PtpStd.OPERATION_NOT_SUPPORTED, transactionId);
+            return;
+        }
+
         // Some opcodes are allowed without an open session (OpenSession itself).
         switch (opcode) {
             case PtpStd.OPEN_SESSION:     handleOpenSession(transactionId, params); break;
             case PtpStd.CLOSE_SESSION:    handleCloseSession(transactionId, params); break;
-            case PtpStd.GET_DEVICE_INFO:  requireOrReply(opcode, transactionId, params); break;
+            case PtpStd.GET_DEVICE_INFO:  handleGetDeviceInfo(transactionId); break;
             default:
                 if (!sessionOpen) {
                     writeResponse(PtpStd.SESSION_NOT_OPEN, transactionId);
@@ -83,6 +110,32 @@ public class PtpCommandHandler {
                 }
                 handleOp(opcode, transactionId, params);
         }
+    }
+
+    /**
+     * Called by PtpIpServer when a CANCEL packet (type=0x0000000B) arrives
+     * mid-data-phase. We stop the current streaming transaction and return
+     * so the command loop can send TRANSACTION_CANCELLED.
+     *
+     * <p>CIPA DC-X005 §2.3.13 — 服务器收到 CANCEL 后，应终止当前事务
+     * 并回复 TRANSACTION_CANCELLED。
+     */
+    public void cancelCurrentTransaction() {
+        DataPhaseSender sender = activeDataSender;
+        if (sender != null) {
+            lInfo("CANCEL received — cancelling active transaction tid=" + activeTid);
+            sender.cancel();
+        }
+    }
+
+    /**
+     * Returns true if this opcode is one we intentionally accept client→server
+     * data phases for. Currently pmca 不支持任何写入。保留入口，将来加
+     * SendObject/SendObjectInfo 时在此处加 opcode。
+     */
+    private static boolean isServerWriteOp(int opcode) {
+        // pmca 是只读 server — 没有任何 opcode 接受 client→server data phase
+        return false;
     }
 
     /** Dispatch table — one method per opcode we implement. */
@@ -136,12 +189,11 @@ public class PtpCommandHandler {
     }
 
     // ========================================================================
-    // GET_DEVICE_INFO — data phase, small in-memory payload
+    // GET_DEVICE_INFO — data phase, small in-memory payload (pre-session 允许)
     // ========================================================================
 
-    private void requireOrReply(int opcode, int tid, long[] params) {
-        // GetDeviceInfo is allowed pre-session per CIPA DC-X005 §2.3.4.
-        // The check above only blocked non-preauthorized opcodes.
+    private void handleGetDeviceInfo(int tid) {
+        // GetDeviceInfo 在 OpenSession 之前就允许调用 (CIPA DC-X005 §2.3.4).
         byte[] payload = ObjectInfoBuilder.buildDeviceInfo();
         sendInMemoryAndRespond(payload, tid, PtpStd.OK);
     }
@@ -344,8 +396,11 @@ public class PtpCommandHandler {
 
         // Data-phase send, with InputStream and streaming chunks.
         DataPhaseSender sender = new DataPhaseSender(writer);
+        activeDataSender = sender;
+        activeTid = tid;
         try {
             boolean ok = sender.stream(tid, fileStream, totalSize);
+            activeDataSender = null; activeTid = -1;
             fileStream.close();
             if (!ok) {
                 lWarn("GetObject '" + e.name + "' cancelled mid-stream");
@@ -358,6 +413,7 @@ public class PtpCommandHandler {
                     (dt > 0 ? totalSize * 1000L / dt / 1024 + " KB/s" : "—") + ")");
             writeResponse(PtpStd.OK, tid);
         } catch (IOException ioe) {
+            activeDataSender = null; activeTid = -1;
             lError("GetObject '" + e.name + "' stream failed: " + ioe.getMessage());
             writeResponse(PtpStd.GENERAL_ERROR, tid);
             try { fileStream.close(); } catch (IOException ignored) {}
@@ -407,8 +463,11 @@ public class PtpCommandHandler {
         }
 
         DataPhaseSender sender = new DataPhaseSender(writer);
+        activeDataSender = sender;
+        activeTid = tid;
         try {
             boolean ok = sender.stream(tid, new java.io.FileInputStreamFD(raf.getFD(), raf), realLen);
+            activeDataSender = null; activeTid = -1;
             // FileInputStreamFD is a private helper below. Cleanest way to
             // adapt RandomAccessFile's shared FD into an InputStream.
             if (!ok) {
@@ -417,6 +476,7 @@ public class PtpCommandHandler {
             }
             writeResponse(PtpStd.OK, tid);
         } catch (IOException ioe) {
+            activeDataSender = null; activeTid = -1;
             writeResponse(PtpStd.GENERAL_ERROR, tid);
         } finally {
             try { raf.close(); } catch (IOException ignored) {}

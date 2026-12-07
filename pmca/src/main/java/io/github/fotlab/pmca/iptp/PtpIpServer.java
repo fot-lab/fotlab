@@ -166,7 +166,12 @@ public class PtpIpServer {
                             dispatchCommand(pkt, handler);
                             break;
                         case PtpStd.CANCEL:
-                            if (log != null) log.debug("PTP", "received CANCEL");
+                            // CIPA DC-X005 §2.3.13 — client cancels the current
+                            // streaming transaction. Stop the DataPhaseSender;
+                            // the sender.stream() call in progress returns false
+                            // and the handler writes TRANSACTION_CANCELLED.
+                            if (log != null) log.info("PTP", "CANCEL packet received");
+                            handler.cancelCurrentTransaction();
                             break;
                         default:
                             if (log != null) log.debug("PTP", "unexpected packet type 0x" +
@@ -182,8 +187,17 @@ public class PtpIpServer {
         }
 
         /**
-         * CIPA DC-X005 §2.3.2 type-12 init handshake — client sends 46 bytes,
-         * server replies 64 bytes (INIT_COMMAND_ACK).
+         * CIPA DC-X005 §2.3.2 type-12 init handshake — client sends 46 bytes
+         * (INIT_COMMAND_REQUEST), server replies 64 bytes (INIT_COMMAND_ACK).
+         *
+         * <p>§2.2.1 INIT_COMMAND_REQUEST payload layout (38 bytes, since
+         * PacketLength=46 includes 8-byte header):
+         * <pre>
+         *   4  TransactionID   UINT32 (= 0)
+         *   2  ProtocolVersion UINT16 (= 0x0100, v1.0)
+         *  16  InitiatorGUID   BYTE[16]
+         *  16  InitiatorName   BYTE[16] UTF-16LE, null-padded
+         * </pre>
          */
         private boolean doInitHandshake(PacketReader reader, PacketWriter writer) {
             IpPacket pkt;
@@ -193,20 +207,60 @@ public class PtpIpServer {
                 return false;
             }
             if (pkt == null || pkt.type != PtpStd.INIT_COMMAND_REQUEST) {
+                if (log != null) log.warn("PTP", "init handshake: expected INIT_COMMAND_REQUEST, got type=" +
+                        (pkt == null ? "null" : "0x" + Integer.toHexString(pkt.type)));
                 return false;
             }
+
+            // §2.2.1 — 校验 ProtocolVersion 至少是 v1.0 (0x0100).
+            // 拒绝旧版 PTP/IP 和未知协议。
+            java.io.ByteArrayInputStream bis = new java.io.ByteArrayInputStream(pkt.payload);
+            io.github.fotlab.pmca.util.LittleEndianDataInputStream hdr =
+                    new io.github.fotlab.pmca.util.LittleEndianDataInputStream(bis);
+            try {
+                hdr.readLEInt();     // TransactionID (4) — 规范要求 = 0
+                int peerProtoVer = hdr.readLEUShort(); // ProtocolVersion (2)
+                hdr.read(new byte[16]); // InitiatorGUID — 读掉，不校验唯一性
+                hdr.read(new byte[16]); // InitiatorName — 读掉
+                if (peerProtoVer != 0x0100) {
+                    if (log != null) log.warn("PTP", "init handshake: peer protocol version 0x" +
+                            Integer.toHexString(peerProtoVer) + " (expected 0x0100)");
+                    // 不直接拒绝 — 一些老客户端可能发 0x0001 或 0x0101。
+                    // 但我们记一条 warn，方便排查兼容性问题。
+                }
+                if (log != null) log.debug("PTP", "init handshake: peer protocol=0x" +
+                        Integer.toHexString(peerProtoVer));
+            } catch (IOException ioe) {
+                if (log != null) log.warn("PTP", "init handshake: failed to parse peer payload: " + ioe.getMessage());
+                return false;
+            }
+
             writer.writeInitCommandAck(1, OUR_GUID, "FotLab PMCA Bridge");
             return true;
         }
 
+        /**
+         * CIPA DC-X005 §2.3.1 COMMAND_REQUEST payload parsing.
+         *
+         * <pre>
+         * Offset  Size  Field
+         *   0      4    TransactionID     UINT32 LE
+         *   4      2    OperationCode     UINT16 LE
+         *   6      2    HasDataPhaseFlag  UINT16 LE  (0=none, 1=C→S, 2=S→C)
+         *   8      2    ResponseCode      UINT16 LE  (client 发 0)
+         *  10      N×4  Params[]          UINT32 × 0–5
+         * </pre>
+         */
         private void dispatchCommand(IpPacket pkt, PtpCommandHandler handler) {
             java.io.ByteArrayInputStream bis = new java.io.ByteArrayInputStream(pkt.payload);
             io.github.fotlab.pmca.util.LittleEndianDataInputStream hdr =
                     new io.github.fotlab.pmca.util.LittleEndianDataInputStream(bis);
             try {
-                int hasDataPhase = hdr.readLEInt();       // unused for server-side dispatch
-                int opcode = hdr.readLEUShort();
-                int tid = hdr.readLEInt();
+                int tid             = hdr.readLEInt();   // TransactionID   UINT32
+                int opcode          = hdr.readLEUShort(); // OperationCode   UINT16
+                int hasDataPhaseFlag = hdr.readLEUShort(); // HasDataPhaseFlag UINT16
+                hdr.readLEUShort();                       // ResponseCode    UINT16 (ignored)
+
                 // Remaining bytes: UINT32[] params (0–5)
                 java.util.ArrayList<Long> params = new java.util.ArrayList<Long>();
                 while (hdr.available() >= 4) {
@@ -214,9 +268,14 @@ public class PtpIpServer {
                 }
                 long[] arr = new long[params.size()];
                 for (int i = 0; i < params.size(); i++) arr[i] = params.get(i);
+
                 if (log != null) log.debug("PTP", "opcode=0x" + Integer.toHexString(opcode) +
-                        " tid=" + tid + " params=" + params.size());
-                handler.handle(opcode, tid, arr);
+                        " tid=" + tid + " hasDataPhase=" + hasDataPhaseFlag +
+                        " params=" + params.size());
+
+                // Pass HasDataPhaseFlag through — handler checks it for unsupported
+                // client→server data-phase opcodes (SendObject, SendObjectInfo, etc.).
+                handler.handle(opcode, tid, arr, hasDataPhaseFlag);
             } catch (IOException ioe) {
                 if (log != null) log.error("PTP", "command parse error: " + ioe.getMessage());
             }

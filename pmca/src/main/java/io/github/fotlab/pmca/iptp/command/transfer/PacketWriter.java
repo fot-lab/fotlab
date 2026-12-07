@@ -41,37 +41,38 @@ public class PacketWriter {
      * handshake. Sent immediately after we receive an INIT_COMMAND_REQUEST
      * from the connecting client.
      *
+     * <p>CIPA DC-X005 §2.2.1 — PacketLength MUST be 64 bytes total:
      * <pre>
-     * PacketLength = 48
-     * PacketType   = INIT_COMMAND_ACK (0x00000002)
-     * TransactionID = 0
-     * SessionID    = allocated session id (uint32)
-     * ResponderGUID = 16 bytes
-     * HostProtocolVersion = 0x0100
-     * ResponderName = 34 bytes (2 × UTF-16LE + null term, padded)
+     *   4  PacketLength (= 64)
+     *   4  PacketType   (= 0x00000002)
+     *   4  TransactionID (= 0)
+     *   4  SessionID     (allocated by server)
+     *  16  ResponderGUID
+     *   2  HostProtocolVersion (= 0x0100)
+     *  30  ResponderName (UTF-16LE, max 15 chars + null term, padded/truncated)
+     * = 64  total
      * </pre>
      */
     public void writeInitCommandAck(int sessionId, byte[] guid, String name) throws IOException {
-        // ResponderName is exactly 34 bytes UTF-16LE (16 chars + 1 null char = 34 bytes).
-        // We always pad/truncate to that size.
+        // ResponderName = exactly 30 bytes UTF-16LE. 15 chars × 2 + 1 null × 2 = 30.
         byte[] nameUtf16 = (name + "\u0000").getBytes("UTF-16LE");
-        if (nameUtf16.length > 34) {
-            byte[] truncated = new byte[34];
-            System.arraycopy(nameUtf16, 0, truncated, 0, 32);
-            truncated[32] = 0; truncated[33] = 0;
+        if (nameUtf16.length > 30) {
+            byte[] truncated = new byte[30];
+            System.arraycopy(nameUtf16, 0, truncated, 0, 28);
+            truncated[28] = 0; truncated[29] = 0;
             nameUtf16 = truncated;
         } else {
-            byte[] padded = new byte[34];
+            byte[] padded = new byte[30];
             System.arraycopy(nameUtf16, 0, padded, 0, nameUtf16.length);
             nameUtf16 = padded;
         }
         byte[] guid4 = new byte[16];
         System.arraycopy(guid, 0, guid4, 0, Math.min(guid.length, 16));
 
-        int packetLength = 8 + 4 + 16 + 2 + 34; // = 64 bytes total
-        out.writeLEInt(packetLength);
+        // 8(header) + 4(tid) + 4(sessionId) + 16(guid) + 2(protoVer) + 30(name) = 64
+        out.writeLEInt(64);
         out.writeLEInt(PtpStd.INIT_COMMAND_ACK);
-        out.writeLEInt(0);  // TransactionID
+        out.writeLEInt(0);        // TransactionID = 0 (handshake)
         out.writeLEInt(sessionId);
         out.write(guid4);
         out.writeLEUShort(0x0100); // HostProtocolVersion
