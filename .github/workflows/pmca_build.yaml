@@ -297,6 +297,8 @@ jobs:
           pattern: pmca-*
 
       # Files land under release/<artifact-name>/ — flatten and rename.
+      # APK filename convention: app-<flavor>-<abi>-release.apk (AGP output).
+      # SPK mirrors the APK it wraps, so the same flavor/abi extraction works.
       - name: Timestamp + stage assets
         shell: bash
         run: |
@@ -308,10 +310,23 @@ jobs:
           shopt -s nullglob
 
           for apk in release/pmca-release-apks/*.apk; do
-            cp "$apk" "release/assets/pmca-iptp_${TS}_ilce7m1.apk"
+            base="$(basename "$apk")"
+            # app-ilce7m1-armeabi-v7a-release.apk
+            flavor="$(echo "$base" | sed -n 's/^app-\([^-]*\)-\(.*\)-release\.apk$/\1/p')"
+            abi="$(echo "$base" | sed -n 's/^app-\([^-]*\)-\(.*\)-release\.apk$/\2/p')"
+            flavor_upper="$(echo "$flavor" | tr '[:lower:]' '[:upper:]')"
+            echo "apk: $base  →  flavor=$flavor abi=$abi upper=$flavor_upper"
+            cp "$apk" "release/assets/PMCA-iPTP-${flavor_upper}-${abi}.apk"
           done
+
           for spk in release/pmca-spk/*.1.spk; do
-            cp "$spk" "release/assets/pmca-iptp_${TS}_ilce7m1.1.spk"
+            base="$(basename "$spk" .1.spk)"   # strip .1.spk
+            # base now matches the APK basename (e.g. app-ilce7m1-armeabi-v7a-release)
+            flavor="$(echo "$base" | sed -n 's/^app-\([^-]*\)-\(.*\)-release$/\1/p')"
+            abi="$(echo "$base" | sed -n 's/^app-\([^-]*\)-\(.*\)-release$/\2/p')"
+            flavor_upper="$(echo "$flavor" | tr '[:lower:]' '[:upper:]')"
+            echo "spk: $base.1.spk  →  flavor=$flavor abi=$abi upper=$flavor_upper"
+            cp "$spk" "release/assets/PMCA-iPTP-${flavor_upper}-${abi}.1.spk"
           done
 
           echo "--- release/assets ---"
