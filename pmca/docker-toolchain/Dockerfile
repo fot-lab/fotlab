@@ -22,6 +22,7 @@ RUN apt-get update \
         wget \
         unzip \
         git \
+        openssh-client \
         ca-certificates \
         file \
         openjdk-8-jdk \

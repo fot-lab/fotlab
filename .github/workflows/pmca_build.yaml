@@ -116,8 +116,6 @@ jobs:
           FOTLAB_KEYSTORE_SECRET: ${{ secrets.FOTLAB_KEYSTORE_SECRET }}
         run: |
           set -euo pipefail
-          # HTTPS clone/push with GITHUB_TOKEN — no ssh client needed in container.
-          KEYSTORE_REPO="https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository_owner }}/keystore.git"
           KEYSTORE_PASS="pmcarelease"
           KEY_ALIAS="pmcarelease"
           KEY_PASS="pmcarelease"
@@ -125,7 +123,13 @@ jobs:
           echo "::add-mask::$KEYSTORE_PASS"
           echo "::add-mask::$KEY_PASS"
 
+          KEYSTORE_REPO="git@github.com:${{ github.repository_owner }}/keystore.git"
           KS_PATH="$GITHUB_WORKSPACE/pmca-release.keystore"
+
+          mkdir -p ~/.ssh
+          echo "$FOTLAB_KEYSTORE_SECRET" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan github.com >> ~/.ssh/known_hosts
 
           if git clone --depth 1 --branch keystore "$KEYSTORE_REPO" /tmp/ks 2>/dev/null \
              && [ -f /tmp/ks/pmca-release.keystore ]; then
