@@ -30,11 +30,16 @@ on:
     paths:
       - 'pmca/**'
       - '.github/workflows/pmca_build.yaml'
+    paths-ignore:
+      # docker-toolchain changes rebuild the image only — no APK needed
+      - 'pmca/docker-toolchain/**'
   pull_request:
     branches: [main]
     paths:
       - 'pmca/**'
       - '.github/workflows/pmca_build.yaml'
+    paths-ignore:
+      - 'pmca/docker-toolchain/**'
   workflow_dispatch:
 
 concurrency:
