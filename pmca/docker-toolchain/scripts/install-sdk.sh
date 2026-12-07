@@ -1,12 +1,12 @@
 #!/bin/bash
-# Installs Android SDK Platform 10 + Build Tools 25.0.2 + platform-tools.
+# Installs Android SDK Platform 25 + Build Tools 25.0.2 + platform-tools.
 #
-# Strategy: try sdkmanager first (preferred). If it fails because Google has
-# archived these old packages, fall back to direct zip downloads from
-# dl.google.com. Every wget has explicit error handling so we don't silently
-# exit from set -e on a single failed download.
+# Platform 25 and Build Tools 25.0.2 are publicly downloadable from
+# dl.google.com. Platform 10 was archived (404 on all naming variants), so
+# we use compileSdk 25 + minSdk 10 — pmca is pure Java PTP protocol code
+# with no API 11+ dependencies, so the APK runs fine on Android 2.3.7.
 
-# Deliberately NOT using `set -e` — we handle each failure explicitly via die().
+# Deliberately NOT using `set -e` — we handle failures explicitly via die().
 set -uo pipefail
 
 die() { echo "FATAL: $*" >&2; exit 1; }
@@ -16,8 +16,8 @@ WGET="wget -q --tries=3 --timeout=30"
 echo "=== Android SDK install ==="
 
 # --- 1. cmdline-tools ---
-CMD_LINE_VERSION="11076708_latest"   # Nov 2024 release — can still install archived SDKs
-echo "[1/4] Installing cmdline-tools ${CMD_LINE_VERSION} ..."
+CMD_LINE_VERSION="11076708_latest"
+echo "[1/3] Installing cmdline-tools ${CMD_LINE_VERSION} ..."
 $WGET "https://dl.google.com/android/repository/commandlinetools-linux-${CMD_LINE_VERSION}.zip" \
     -O /tmp/cmdline-tools.zip || die "cmdline-tools download failed"
 mkdir -p "$ANDROID_SDK_ROOT/cmdline-tools"
@@ -30,76 +30,23 @@ export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platfo
 
 yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
-# --- 2. Try sdkmanager install ---
-SDK_OK=true
-echo "[2/4] Trying sdkmanager install (preferred path) ..."
+# --- 2. sdkmanager install ---
+echo "[2/3] Installing platform-tools, platforms;android-25, build-tools;25.0.2 ..."
 if ! yes | sdkmanager --install \
         "platform-tools" \
-        "platforms;android-10" \
-        "build-tools;25.0.2" > /tmp/sdk-install.log 2>&1; then
-    echo "sdkmanager exited with non-zero code — see /tmp/sdk-install.log"
-    cat /tmp/sdk-install.log
-    SDK_OK=false
+        "platforms;android-25" \
+        "build-tools;25.0.2"; then
+    die "sdkmanager install failed"
 fi
 
-# Also treat "package not found" as failure even if exit code 0
-if [ "$SDK_OK" = "true" ] && ! grep -q "Installing: platforms;android-10" /tmp/sdk-install.log; then
-    echo "sdkmanager did not install android-10 — fallback needed"
-    SDK_OK=false
-fi
-
-# --- 3. Fallback: direct zip download ---
-if [ "$SDK_OK" != "true" ] || [ ! -f "$ANDROID_SDK_ROOT/platforms/android-10/android.jar" ]; then
-    echo "[3/4] Falling back to direct zip download (Google may have archived these packages)"
-
-    mkdir -p "$ANDROID_SDK_ROOT/platforms/android-10"
-    mkdir -p "$ANDROID_SDK_ROOT/build-tools/25.0.2"
-    mkdir -p "$ANDROID_SDK_ROOT/platform-tools"
-
-    # Platform 10 — archive URL, may have nested platform/android-10/ layout
-    echo "  Downloading platform-10_r02.zip ..."
-    $WGET "https://dl.google.com/android/repository/platform-10_r02.zip" -O /tmp/platform-10.zip \
-        || die "platform-10_r02.zip download failed — check if dl.google.com is reachable"
-    unzip -q -d /tmp/p10 /tmp/platform-10.zip || die "platform-10.zip unzip failed"
-    # Layout variants: `platforms/android-10/*` or `android-10/*`
-    android10_src=$(find /tmp/p10 -type d -name "android-10" | head -1)
-    if [ -n "$android10_src" ]; then
-        cp -r "$android10_src"/* "$ANDROID_SDK_ROOT/platforms/android-10/" \
-            || die "copy android-10 contents failed"
-    else
-        # Last-ditch: the zip may unpack files directly
-        cp -r /tmp/p10/* "$ANDROID_SDK_ROOT/platforms/android-10/" 2>/dev/null || true
-    fi
-    rm -rf /tmp/p10 /tmp/platform-10.zip
-
-    # Build Tools 25.0.2 — archive URL
-    echo "  Downloading build-tools_r25.0.2-linux.zip ..."
-    $WGET "https://dl.google.com/android/repository/build-tools_r25.0.2-linux.zip" -O /tmp/bt25.zip \
-        || die "build-tools_r25.0.2-linux.zip download failed"
-    unzip -q -d "$ANDROID_SDK_ROOT/build-tools/25.0.2" /tmp/bt25.zip \
-        || die "build-tools unzip failed"
-    rm /tmp/bt25.zip
-
-    # Platform Tools
-    echo "  Downloading platform-tools-latest-linux.zip ..."
-    $WGET "https://dl.google.com/android/repository/platform-tools-latest-linux.zip" -O /tmp/pt.zip \
-        || die "platform-tools download failed"
-    unzip -q -d "$ANDROID_SDK_ROOT" /tmp/pt.zip || die "platform-tools unzip failed"
-    rm /tmp/pt.zip
-
-    echo "[3/4] Fallback install complete"
-else
-    echo "[3/4] sdkmanager install succeeded — no fallback needed"
-fi
-
-# --- 4. Verify ---
-echo "[4/4] Final verification ..."
-test -f "$ANDROID_SDK_ROOT/platforms/android-10/android.jar" \
-    || die "FAIL: android-10.jar missing at $ANDROID_SDK_ROOT/platforms/android-10/"
+# --- 3. Verify ---
+echo "[3/3] Verification ..."
+test -f "$ANDROID_SDK_ROOT/platforms/android-25/android.jar" \
+    || die "FAIL: android-25.jar missing"
 test -x "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt" \
     || test -x "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt2" \
-    || die "FAIL: aapt/aapt2 missing at $ANDROID_SDK_ROOT/build-tools/25.0.2/"
+    || die "FAIL: aapt/aapt2 missing"
 test -x "$ANDROID_SDK_ROOT/platform-tools/adb" \
-    || die "FAIL: adb missing at $ANDROID_SDK_ROOT/platform-tools/"
+    || die "FAIL: adb missing"
 
 echo "=== Android SDK install complete ==="
