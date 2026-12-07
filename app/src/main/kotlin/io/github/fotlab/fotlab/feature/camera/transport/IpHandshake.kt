@@ -55,6 +55,19 @@ object IpHandshake {
     /** Cameras may take longer to answer the one-shot init request than normal commands. */
     private const val INIT_ACK_TIMEOUT_MS = 30_000
     private const val EVENT_READ_TIMEOUT_MS = 1_000
+    /**
+     * Timeout for the event-channel handshake (TCP connect plus the
+     * Init Event Ack round trip). CIPA DC-X005 recommends 30 s for the
+     * connection-establishment sequence; 1 s is too short for cameras that
+     * need a moment to answer, while 30 s would stall the connect path for
+     * far longer than the handshake actually needs. 3 s is the compromise.
+     *
+     * This is separate from [EVENT_READ_TIMEOUT_MS], which doubles as the
+     * event reader's poll interval — a long poll would delay the probe
+     * response. The socket timeout is restored to the poll interval once the
+     * handshake completes.
+     */
+    private const val EVENT_HANDSHAKE_TIMEOUT_MS = 3_000
     private const val DATA_CONNECT_TIMEOUT_MS = 1_000
     private const val DATA_READ_TIMEOUT_MS = 120_000
 
@@ -142,16 +155,22 @@ object IpHandshake {
                 // low-end Canon). In those cases `event` is null and callers
                 // continue with command-channel transactions only.
                 val event: Socket? = runCatching {
-                    val ev = connect(host, eventPort, EVENT_READ_TIMEOUT_MS)
+                    val ev = connect(host, eventPort, EVENT_HANDSHAKE_TIMEOUT_MS)
                     try {
-                        ev.soTimeout = EVENT_READ_TIMEOUT_MS
+                        ev.soTimeout = EVENT_HANDSHAKE_TIMEOUT_MS
                         ev.getOutputStream().apply {
                             write(PtpContainer.ipInitEvent(sessionId))
                             flush()
                         }
                         val evAck = readPacket(ev.getInputStream())
                         when (evAck.type) {
-                            PtpIpType.INIT_EVENT_ACK -> ev
+                            PtpIpType.INIT_EVENT_ACK -> {
+                                // The handshake is done; the socket now serves as
+                                // the event poll channel, which needs the short
+                                // interval so a probe answer is picked up fast.
+                                ev.soTimeout = EVENT_READ_TIMEOUT_MS
+                                ev
+                            }
                             PtpIpType.INIT_FAIL, PtpIpType.INIT_COMMAND_ACK -> {
                                 ev.close()
                                 null
