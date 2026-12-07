@@ -26,7 +26,7 @@ public final class Reducer {
                 return Transition.to(
                         s.withService(BridgeState.ServicePhase.RUNNING)
                                 .withPtp(BridgeState.PtpPhase.STARTING),
-                        Effect.of(Effect.Kind.FOREGROUND_START),
+                        Effect.of(Effect.Kind.DISPLAY_HOLD_START),
                         Effect.of(Effect.Kind.WIFI_MONITOR_ACQUIRE),
                         Effect.of(Effect.Kind.PTP_START),
                         Effect.of(Effect.Kind.UI_RENDER));

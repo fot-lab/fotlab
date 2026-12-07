@@ -12,8 +12,8 @@ public final class Effect {
 
     public enum Kind {
         NONE,
-        FOREGROUND_START,
-        FOREGROUND_STOP,
+        DISPLAY_HOLD_START,
+        DISPLAY_HOLD_STOP,
         WIFI_MONITOR_ACQUIRE,
         WIFI_MONITOR_RELEASE,
         WIFI_ENABLE_AP,

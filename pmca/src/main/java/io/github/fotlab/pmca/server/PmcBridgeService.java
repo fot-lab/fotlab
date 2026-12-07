@@ -1,10 +1,11 @@
 package io.github.fotlab.pmca.server;
 
-import android.app.Notification;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Binder;
 import android.os.IBinder;
+
+import com.sony.jp.androidsystemstateservice.AndroidSystemStateService;
 
 import io.github.fotlab.pmca.dcim.DcimProvider;
 import io.github.fotlab.pmca.dcim.FileSystemDcimProvider;
@@ -20,9 +21,30 @@ import io.github.fotlab.pmca.state.StateStore;
 import io.github.fotlab.pmca.wifi.WifiModeController;
 
 /**
- * Foreground Service — owner of the single {@link StateStore} and the single
- * {@link LifecycleScope}. It is the ONLY EffectExecutor: no subsystem may
- * perform side effects on behalf of the reducer.
+ * PMCA-compatible bridge Service — owner of the single {@link StateStore} and
+ * the single {@link LifecycleScope}. It is the ONLY EffectExecutor: no subsystem
+ * may perform side effects on behalf of the reducer.
+ *
+ * <p>IMPORTANT — Sony PMCA is a stripped-down Android 2.3.7. The following
+ * Android-standard facilities DO NOT WORK or are not accepted by the PMCA
+ * framework, and are intentionally NOT used here:
+ * <ul>
+ *   <li>{@code Service.startForeground()} / {@code Service.stopForeground()}
+ *       — PMCA has no concept of Android foreground services.</li>
+ *   <li>{@code Notification} + {@code FLAG_FOREGROUND_SERVICE} — Sony
+ *       framework ignores Android notifications; display ownership is
+ *       negotiated via Sony-specific APIs instead.</li>
+ *   <li>{@code Notification.setLatestEventInfo()} — Android hidden API,
+ *       removed from API 23+, never present in PMCA builds.</li>
+ * </ul>
+ *
+ * <p>Sony-official foreground-management APIs (from OpenMemories Framework stubs):
+ * <ul>
+ *   <li>{@code com.sony.jp.androidsystemstateservice.AndroidSystemStateService.resume()}</li>
+ *   <li>{@code com.sony.jp.androidsystemstateservice.AndroidSystemStateService.suspend()}</li>
+ * </ul>
+ * These replace Android foreground services. Every display-driving app
+ * (including PMCADemo) uses this exact pair.
  *
  * <p>Architecture (see pmca/agents/design/state-management.md):
  * <pre>
@@ -36,17 +58,13 @@ import io.github.fotlab.pmca.wifi.WifiModeController;
  * registration order exactly once in onDestroy(). APO is restored both on
  * construction (self-heal, A8) and on release.
  *
- * <p>Java 6 / API 10. Notification.Builder is API 11 — legacy constructor
- * plus reflective setLatestEventInfo() is intentional here.
+ * <p>Java 6 / API 10 — no lambdas, no try-with-resources, no diamond operator.
  */
 public class PmcBridgeService extends Service
         implements StateStore.EffectExecutor, StateStore.StateListener {
 
     /** Broadcast action used to tell the Activity to unbind and exit (A7). */
     public static final String ACTION_EXIT = "io.github.fotlab.pmca.ACTION_EXIT";
-
-    private static final int NOTIF_ID = 1001;
-    private static final int NOTIF_ICON = android.R.drawable.ic_dialog_info;
 
     // --- single source of truth ---
     private final StateStore store = StateStore.getInstance();
@@ -60,7 +78,9 @@ public class PmcBridgeService extends Service
     private WifiModeController wifiController;
     private ServerLog log;
 
-    private Resource foregroundResource;
+    // --- PMCA foreground-management (Sony API, replaces Android startForeground) ---
+    private AndroidSystemStateService displayHold;
+    private Resource displayHoldResource;
     private Resource apoResource;
 
     private final IBinder binder = new BridgeBinder();
@@ -93,6 +113,15 @@ public class PmcBridgeService extends Service
             @Override public void onStopped() { store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_STOPPED)); }
         });
 
+        // PMCA display subsystem holder — strong-type Sony API, no Android
+        // foreground concept. We hold it whenever our Service is alive.
+        try {
+            displayHold = new AndroidSystemStateService(this);
+        } catch (Throwable t) {
+            log.warn("PMCA", "AndroidSystemStateService unavailable (non-Sony device)");
+            displayHold = null;
+        }
+
         buildResources();
         store.setEffectExecutor(this);
         store.addListener(this);
@@ -105,17 +134,25 @@ public class PmcBridgeService extends Service
 
     /** Registration order = acquisition order; release is automatic reverse. */
     private void buildResources() {
-        foregroundResource = new Resource() {
+        // Sony-official display "foreground" holder — replaces Android
+        // startForeground + Notification (PMCA has no such concept).
+        displayHoldResource = new Resource() {
             private boolean on;
             @Override public void acquire() {
                 if (on) return;
                 on = true;
-                startForeground(NOTIF_ID, buildNotification("PTP/IP bridge running"));
+                if (displayHold != null) {
+                    boolean r = displayHold.resume();
+                    if (log != null) log.info("PMCA", "AndroidSystemStateService.resume() → " + r);
+                }
             }
             @Override public void release() {
                 if (!on) return;
                 on = false;
-                stopForeground(true);
+                if (displayHold != null) {
+                    boolean r = displayHold.suspend();
+                    if (log != null) log.info("PMCA", "AndroidSystemStateService.suspend() → " + r);
+                }
             }
             @Override public boolean isAcquired() { return on; }
         };
@@ -133,7 +170,7 @@ public class PmcBridgeService extends Service
         scope.add(wifiController.monitor);  // 1 — 8 broadcast receivers
         scope.add(ptpServer);               // 2 — TCP/15740
         scope.add(mdnsAnnouncer);           // 3 — UDP/5353
-        scope.add(foregroundResource);      // 4
+        scope.add(displayHoldResource);     // 4 — Sony display subsystem
         scope.add(apoResource);             // 5
     }
 
@@ -147,7 +184,7 @@ public class PmcBridgeService extends Service
 
     @Override
     public IBinder onBind(Intent intent) {
-        log.debug("SYS", "Activity bound");
+        if (log != null) log.debug("SYS", "Activity bound");
         return binder;
     }
 
@@ -158,7 +195,7 @@ public class PmcBridgeService extends Service
         // failure-tolerant — one broken resource never blocks the rest.
         scope.release();
         for (Throwable t : scope.drainFailures()) {
-            log.error("SYS", "resource release failed: " + t.getMessage());
+            if (log != null) log.error("SYS", "resource release failed: " + t.getMessage());
         }
         store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_DESTROYED));
         store.removeListener(this);
@@ -173,7 +210,7 @@ public class PmcBridgeService extends Service
     @Override
     public void onStateChanged(BridgeState state) {
         // Service side needs no UI work — effects have already run.
-        log.debug("STATE", state.toString());
+        if (log != null) log.debug("STATE", state.toString());
     }
 
     // ========================================================================
@@ -183,11 +220,11 @@ public class PmcBridgeService extends Service
     @Override
     public void execute(Effect effect, BridgeState state) {
         switch (effect.kind()) {
-            case FOREGROUND_START:
-                foregroundResource.acquire();
+            case DISPLAY_HOLD_START:
+                displayHoldResource.acquire();
                 break;
-            case FOREGROUND_STOP:
-                foregroundResource.release();
+            case DISPLAY_HOLD_STOP:
+                displayHoldResource.release();
                 break;
             case WIFI_MONITOR_ACQUIRE:
                 wifiController.monitor.acquire();
@@ -197,7 +234,7 @@ public class PmcBridgeService extends Service
                 break;
             case WIFI_ENABLE_AP:
                 if (!wifiController.effectEnableAp()) {
-                    log.error("WiFi", "WIFI_ENABLE_AP effect failed");
+                    if (log != null) log.error("WiFi", "WIFI_ENABLE_AP effect failed");
                 }
                 break;
             case WIFI_DISABLE_AP:
@@ -205,7 +242,7 @@ public class PmcBridgeService extends Service
                 break;
             case WIFI_START_GO:
                 if (!wifiController.effectStartGo()) {
-                    log.error("WiFi", "WIFI_START_GO effect failed");
+                    if (log != null) log.error("WiFi", "WIFI_START_GO effect failed");
                     store.dispatch(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
                 }
                 break;
@@ -247,27 +284,6 @@ public class PmcBridgeService extends Service
         intent.putExtra("apo_info", enable ? "APO/NORMAL" : "APO/NO");
         sendBroadcast(intent);
         if (log != null) log.info("PMCA", "auto power-off " + (enable ? "NORMAL" : "NO"));
-    }
-
-    // ========================================================================
-    // Notification — API 10 compatible
-    // ========================================================================
-
-    private Notification buildNotification(String text) {
-        long when = System.currentTimeMillis();
-        Notification n = new Notification(NOTIF_ICON, "FotLab PMCA Bridge", when);
-        n.flags |= Notification.FLAG_FOREGROUND_SERVICE | Notification.FLAG_NO_CLEAR;
-        try {
-            Notification.class
-                .getMethod("setLatestEventInfo",
-                        android.content.Context.class,
-                        CharSequence.class, CharSequence.class,
-                        android.app.PendingIntent.class)
-                .invoke(n, this, "FotLab PMCA Bridge", text, null);
-        } catch (Throwable ignored) {
-            // API 23+ removed the method; ticker text alone is adequate.
-        }
-        return n;
     }
 
     // ========================================================================
