@@ -126,7 +126,7 @@ public class PtpIpServer {
             String clientAddr = socket.getRemoteSocketAddress().toString();
             if (log != null) log.info("PTP", "client connected: " + clientAddr);
             try {
-                socket.setSoTimeout(120_000); // 2 min idle per-command timeout
+                socket.setSoTimeout(120000); // 2 min idle per-command timeout
 
                 InputStream is = socket.getInputStream();
                 OutputStream os = socket.getOutputStream();
