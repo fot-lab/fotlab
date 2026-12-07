@@ -64,7 +64,6 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * Studio screen (UI) — a Snapseed-style editor and the second independent screen, owned by the
@@ -178,6 +177,14 @@ fun StudioScreen() {
 
     var showWhiteBalanceDialog by remember { mutableStateOf(false) }
     var whiteBalanceInput by remember { mutableStateOf("") }
+    // Each axis has its own switch and is reset independently: the temperature switch OFF clears
+    // its field and reports null (as-shot, native projection short-circuited), and the same holds
+    // for the tint switch. They never share one switch, and either may be on without the other.
+    var whiteBalanceKelvinEnabled by remember { mutableStateOf(false) }
+    // The Kelvin-orthogonal tint (green↔magenta, stops of green gain) typed in the same dialog.
+    // With the temperature off it adjusts the as-shot multipliers instead of a Kelvin-derived curve.
+    var whiteBalanceTintInput by remember { mutableStateOf("") }
+    var whiteBalanceTintEnabled by remember { mutableStateOf(false) }
 
     // Denoise strength dialog state (opened by the DevelopFilm bar Denoise icon). The entered
     // sensitivity multiplier is written into the develop params and re-develops the canvas.
@@ -611,9 +618,15 @@ fun StudioScreen() {
                             showExposureDialog = true
                         },
                         onWhiteBalance = {
+                            // Prefill each axis from its own state: a non-null override means
+                            // that switch was on, so restore its field; an off axis comes back
+                            // off with an empty field (never a stale value behind a dark switch).
                             val kelvin = StudioEngine.currentWhiteBalanceKelvin()
-                            whiteBalanceInput =
-                                if (kelvin > 0f) kelvin.roundToInt().toString() else ""
+                            whiteBalanceKelvinEnabled = kelvin != null
+                            whiteBalanceInput = kelvin?.toString() ?: ""
+                            val tint = StudioEngine.currentWhiteBalanceTint()
+                            whiteBalanceTintEnabled = tint != null
+                            whiteBalanceTintInput = tint?.toString() ?: ""
                             showWhiteBalanceDialog = true
                         },
                     )
@@ -929,13 +942,31 @@ fun StudioScreen() {
         WhiteBalanceDialog(
             value = whiteBalanceInput,
             onValueChange = { whiteBalanceInput = it },
+            kelvinEnabled = whiteBalanceKelvinEnabled,
+            onKelvinEnabledChange = { whiteBalanceKelvinEnabled = it },
+            tint = whiteBalanceTintInput,
+            onTintChange = { whiteBalanceTintInput = it },
+            tintEnabled = whiteBalanceTintEnabled,
+            onTintEnabledChange = { whiteBalanceTintEnabled = it },
             asShotKelvin = StudioEngine.asShotWhiteBalanceKelvin(),
             onConfirm = {
-                val kelvin = whiteBalanceInput.toFloatOrNull()
-                if (kelvin != null && kelvin > 0f) {
-                    StudioEngine.setWhiteBalanceKelvin(kelvin)
-                    showWhiteBalanceDialog = false
+                // Each switch is its own reset: OFF reports null so the native side short-circuits
+                // that axis entirely (as-shot pixels stay on the untouched path); ON with a blank
+                // field is an engaged neutral for the tint (0f). Kelvin has no "blank" on state —
+                // OK is only enabled with a parseable positive value — but the dialog may still
+                // hand back a non-positive one, which the engine normalises to null.
+                val kelvin = if (whiteBalanceKelvinEnabled) {
+                    whiteBalanceInput.trim().toFloatOrNull()
+                } else {
+                    null
                 }
+                val tint = if (whiteBalanceTintEnabled) {
+                    parseSignedDecimal(whiteBalanceTintInput) ?: 0f
+                } else {
+                    null
+                }
+                StudioEngine.setWhiteBalance(kelvin, tint)
+                showWhiteBalanceDialog = false
             },
             onDismiss = { showWhiteBalanceDialog = false },
         )

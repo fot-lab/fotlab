@@ -80,7 +80,12 @@ object RawlerFotlabBridge {
      * [cache] handle from [takeDemosaicedCameraImage] skips decode→demosaic entirely, which is
      * what makes a grade-only edit cheap.
      *
-     * [kelvin] > 0 overrides the white balance for that colour temperature; ≤ 0 keeps as-shot.
+     * [kelvin] is the temperature axis's own switch: `null` (off) keeps as-shot and skips the
+     * projection entirely; `> 0` overrides the white balance for that colour temperature.
+     * [tint] is the Kelvin-orthogonal green↔magenta axis in stops of green-channel gain (positive
+     * magenta, negative green), with its own switch: `null` (off) resets the axis and short-circuits
+     * the adjustment. It applies on top of whichever base [kelvin] selects — including the as-shot
+     * multipliers when no temperature is set.
      * Null on failure (a bad LUT path makes the native grader error) or when the library is absent.
      */
     fun renderRawlerImage(
@@ -89,9 +94,10 @@ object RawlerFotlabBridge {
         stages: PipelineStages,
         gradeParams: GradeParams,
         cache: DemosaicedCameraImage?,
-        kelvin: Float,
+        kelvin: Float?,
+        tint: Float?,
     ): ByteArray? = runCatching {
-        loaded.renderPng(params, stages, gradeParams, cache, kelvin)
+        loaded.renderPng(params, stages, gradeParams, cache, kelvin, tint)
     }.getOrNull()
 
     /**

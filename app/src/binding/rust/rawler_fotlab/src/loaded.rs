@@ -235,9 +235,18 @@ impl RawlerImageLoaded {
     /// back to a full develop, because a wrong-but-complete render beats an error the user cannot
     /// act on.
     ///
-    /// [kelvin] (`> 0`) overrides the white balance with the multipliers for that colour
-    /// temperature, as the retired `*_at_kelvin` variants did; `0` (or less) leaves it as-shot.
-    /// The projection happens natively; only the `f32` crosses the FFI.
+    /// [kelvin] is the temperature axis's **own switch**: `Some(k)` (`k > 0`) overrides the white
+    /// balance with the multipliers for that colour temperature, as the retired `*_at_kelvin`
+    /// variants did; `None` leaves it as-shot and short-circuits the whole projection. A
+    /// non-positive value is treated as `None`.
+    /// [tint] is the Kelvin-orthogonal green↔magenta axis, in stops of green-channel gain
+    /// ([`crate::wb::apply_tint`]): positive is magenta, negative is green. It has its own switch
+    /// too: `None` (off) resets the axis and short-circuits the adjustment entirely, and
+    /// `Some(0.0)` is likewise not an adjustment. When `kelvin` is `None` an enabled tint adjusts
+    /// the camera's **as-shot** multiplier vector itself, so the two controls stay independent and
+    /// tint never re-derives (and therefore never perturbs) the as-shot ratios. Both are
+    /// develop-stage inputs, so changing either requires a re-develop rather than a cached
+    /// re-projection. The projection happens natively; only the `f32`s cross the FFI.
     ///
     /// Wrapped in `catch_unwind` (`FOTLAB-CRASH-000001`).
     pub fn render_png(
@@ -246,17 +255,14 @@ impl RawlerImageLoaded {
         stages: PipelineStages,
         grade_params: GradeParams,
         cache: Option<Arc<DemosaicedCameraImage>>,
-        kelvin: f32,
+        kelvin: Option<f32>,
+        tint: Option<f32>,
     ) -> Result<Vec<u8>, RawlerFotlabError> {
         let space = stages.working_space();
         panic::catch_unwind(AssertUnwindSafe(|| {
-            let params = if kelvin > 0.0 {
-                DevelopParams {
-                    wb: Some(crate::wb::wb_from_color_temp(&self.inner, kelvin)),
-                    ..params
-                }
-            } else {
-                params
+            let params = match crate::wb::wb_override(&self.inner, kelvin, tint) {
+                Some(wb) => DevelopParams { wb: Some(wb), ..params },
+                None => params,
             };
 
             // --- develop half (camera space, cacheable) ---------------------------------

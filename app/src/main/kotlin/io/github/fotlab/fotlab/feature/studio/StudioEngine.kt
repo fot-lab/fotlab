@@ -243,6 +243,7 @@ object StudioEngine {
         }
         currentUri = parsed
         currentWhiteBalanceKelvin = null
+        currentWhiteBalanceTint = null
         renderResultState.value = StudioRenderResult.Loading
         inFlight.incrementAndGet()
         pipelineRunningState.value = true
@@ -321,7 +322,8 @@ object StudioEngine {
                         PipelineStages(develop = true, oklab = oklabForFreshOpen(), grade = false),
                         GradeParams(),
                         null,
-                        0f,
+                        null,
+                        null,
                     ) ?: return StudioRenderResult.Unsupported
                     // Take the demosaiced buffer this render just built, so the first grade-only edit can
                     // start from it instead of re-running decode and demosaic. Under the render gate the
@@ -338,7 +340,8 @@ object StudioEngine {
                         demosaicedCache = freshBuffer
                         demosaicedOwner = loaded
                         demosaicedKey = cacheKeyOf(params)
-                        demosaicedKeyKelvin = 0f
+                        demosaicedKeyKelvin = null
+                        demosaicedKeyTint = null
                     } else {
                         clearRenderCache()
                     }
@@ -397,6 +400,15 @@ object StudioEngine {
          * deleted; re-opening such a file simply copies it again.
          */
         const val MAX_SOURCE_CACHE_FILES = 8
+
+        /**
+         * Supported tint band, in stops of green-channel gain — the Kotlin mirror of the native
+         * `wb::MIN_TINT` / `MAX_TINT`. Clamped here so the value the UI reads back and the value
+         * the cache key compares are exactly what the native side applies (the native side clamps
+         * again as a last line of defence). Keep the two in sync.
+         */
+        const val WB_TINT_MIN = -2.0f
+        const val WB_TINT_MAX = 2.0f
     }
 
     /**
@@ -537,6 +549,25 @@ object StudioEngine {
 
     /** The white-balance color temperature (Kelvin) retained for the next develop re-render; null = as-shot. */
     @Volatile private var currentWhiteBalanceKelvin: Float? = null
+
+    /**
+     * The white-balance **tint** retained for the next develop re-render: the Kelvin-orthogonal
+     * green↔magenta axis, in stops of green-channel gain. `null` is the dialog's tint **switch
+     * off** — the axis is reset and the extra adjustment is short-circuited, so nothing is
+     * applied. A non-null value engages it (`0f` included; native treats an engaged neutral as
+     * "no adjustment" too).
+     *
+     * Sign convention is the photographic one (and native `wb::apply_tint`'s): positive renders
+     * less green (magenta), negative renders more green. It is a develop-stage input on exactly
+     * the same footing as the Kelvin — applied to the camera-space pixels by the develop half —
+     * which is why it participates in the demosaiced-cache key below.
+     *
+     * Unlike the Kelvin, an engaged tint is meaningful with **no** temperature override: the
+     * native side then uses the file's as-shot multiplier vector as the base and moves only its
+     * green axis, so the camera's own two white-balance degrees of freedom survive
+     * (`rules/REVIEW/detail/FOTLAB-RAWLER-000023.md` §Recommendation).
+     */
+    @Volatile private var currentWhiteBalanceTint: Float? = null
 
     /**
      * The exposure compensation (in stops) retained for the next develop re-render. `null` means the
@@ -736,14 +767,27 @@ object StudioEngine {
     @Volatile private var demosaicedOwner: RawlerImageLoaded? = null
 
     /**
-     * The white-balance Kelvin override the cached [demosaicedCache] was built under (0 =
-     * as-shot). The override is a develop-stage input — its multipliers are baked into the cached
-     * camera-space pixels — but it crosses the FFI separately from [DevelopParams], so it is part
-     * of the cache key explicitly. Without it a Kelvin change compares equal on every other
-     * field, the next render takes the `develop = false` path, and the native side skips the
-     * develop half entirely — silently rendering the old white balance.
+     * The white-balance Kelvin state the cached [demosaicedCache] was built under (`null` = the
+     * temperature switch was off / as-shot). The override is a develop-stage input — its
+     * multipliers are baked into the cached camera-space pixels — but it crosses the FFI separately
+     * from [DevelopParams], so it is part of the cache key explicitly. Without it a Kelvin change
+     * compares equal on every other field, the next render takes the `develop = false` path, and
+     * the native side skips the develop half entirely — silently rendering the old white balance.
      */
-    @Volatile private var demosaicedKeyKelvin: Float = 0f
+    @Volatile private var demosaicedKeyKelvin: Float? = null
+
+    /**
+     * The white-balance **tint** state the cached [demosaicedCache] was built under (`null` = the
+     * tint switch was off).
+     *
+     * Same reason as [demosaicedKeyKelvin]: tint is applied natively *after* the temperature
+     * multipliers are resolved, so it is baked into the cached camera-space pixels while crossing
+     * the FFI as its own argument. A tint-only edit therefore compares equal on every
+     * [DevelopParams] field; without this key arm the next render would take `develop = false` and
+     * silently keep the old green balance. `null` vs `0f` are distinct here even though both render
+     * identically, because only an explicit re-develop may move between them.
+     */
+    @Volatile private var demosaicedKeyTint: Float? = null
 
     /**
      * Assemble the full develop parameter set for the next render.
@@ -864,8 +908,11 @@ object StudioEngine {
         val params = assembleDevelopParams(currentExposureEv, transfer)
         // The white-balance override is captured once and flows to both the render and the cache
         // bookkeeping below — reading the shared var at write time would let a change made mid-
-        // render pair one Kelvin's pixels with another Kelvin's key.
-        val kelvin = currentWhiteBalanceKelvin ?: 0f
+        // render pair one Kelvin's pixels with another Kelvin's key. The tint is captured for the
+        // same reason: it is a develop-stage input too. Both are nullable — `null` is that axis's
+        // own switch being off, which the native side short-circuits.
+        val kelvin = currentWhiteBalanceKelvin
+        val tint = currentWhiteBalanceTint
         // Normalise out everything the develop half does not act on. The transfer function is an
         // encoder concern, and the OKLab sub-switches, the ProPhoto defringe cores
         // (unpurple/uncyan/ungreen) and `clipToGamut` all belong to the stage ABOVE the cache
@@ -878,17 +925,20 @@ object StudioEngine {
         // — all of those stay in the key below.
         val key = cacheKeyOf(params)
         val cache = demosaicedCache
-        // A cache hit requires all five to line up: the switch is ON, a buffer exists, it belongs
+        // A cache hit requires all six to line up: the switch is ON, a buffer exists, it belongs
         // to THIS resident decode (the owner binding — a stale buffer from another file is
         // unusable even when its parameters happen to match), it was built from the same
-        // develop-stage parameters, and it was built under the same white-balance override. Any
-        // miss — including the switch being OFF, which makes every render re-develop — re-develops.
+        // develop-stage parameters, and it was built under the same white-balance overrides —
+        // temperature and tint, each nullable so a switch that is off is its own key state
+        // (`null` and `0f` do not compare equal). Any miss — including the switch being OFF,
+        // which makes every render re-develop — re-develops.
         val develop =
             !currentDemosaicedCacheEnabled ||
                 cache == null ||
                 demosaicedOwner !== loaded ||
                 demosaicedKey != key ||
-                demosaicedKeyKelvin != kelvin
+                demosaicedKeyKelvin != kelvin ||
+                demosaicedKeyTint != tint
         // The OKLab stage master gate, derived the same way `grade` is: with both sub-switches off
         // the stage is a guaranteed identity for every output, so there is nothing to run.
         val oklab = currentOklabHighlightCompressSrgb || currentOklabHighlightCompressProphoto
@@ -901,7 +951,7 @@ object StudioEngine {
         val job = scope.launch {
             renderGate.withLock {
                 if (loadNonce.get() != token) return@withLock
-                val png = runRender(token, loaded, params, stages, selection, if (develop) null else cache, kelvin)
+                val png = runRender(token, loaded, params, stages, selection, if (develop) null else cache, kelvin, tint)
                 if (loadNonce.get() != token) return@withLock
                 if (png != null) {
                     if (stages.develop) {
@@ -919,6 +969,7 @@ object StudioEngine {
                             demosaicedOwner = loaded
                             demosaicedKey = key
                             demosaicedKeyKelvin = kelvin
+                            demosaicedKeyTint = tint
                         } else {
                             clearRenderCache()
                         }
@@ -950,7 +1001,8 @@ object StudioEngine {
         stages: PipelineStages,
         selection: GradeSelection,
         cache: DemosaicedCameraImage?,
-        kelvin: Float,
+        kelvin: Float?,
+        tint: Float?,
     ): ByteArray? {
         if (loadNonce.get() != token) return null
         // Only the three grade-bar controls are wired. The boost group assembles here: the switch
@@ -977,6 +1029,7 @@ object StudioEngine {
             grade,
             cache,
             kelvin,
+            tint,
         )
     }
 
@@ -1001,7 +1054,8 @@ object StudioEngine {
         demosaicedCache = null
         demosaicedOwner = null
         demosaicedKey = null
-        demosaicedKeyKelvin = 0f
+        demosaicedKeyKelvin = null
+        demosaicedKeyTint = null
     }
 
     /**
@@ -1176,21 +1230,53 @@ object StudioEngine {
     fun asShotWhiteBalanceKelvin(): Float = loadedImage?.asShotColorTempKelvin() ?: 0f
 
     /**
-     * The Kelvin the white-balance dialog prefills: the user override while one is set, otherwise
-     * the as-shot estimate (0f when no RAW is loaded or the estimate is unavailable).
+     * The current Kelvin override while the temperature switch is on; `null` = off (as-shot, native
+     * projection short-circuited). Prefills the dialog's Kelvin switch and field. The as-shot value
+     * for the title is [asShotWhiteBalanceKelvin], which is a separate concern.
      */
-    fun currentWhiteBalanceKelvin(): Float = currentWhiteBalanceKelvin ?: asShotWhiteBalanceKelvin()
+    fun currentWhiteBalanceKelvin(): Float? = currentWhiteBalanceKelvin
 
     /**
-     * Re-develop the current RAW with a white-balance color temperature [kelvin] (Kelvin) entered
-     * from the Studio white-balance dialog, keeping the current demosaic algorithm and exposure. The
-     * Kelvin is projected to camera multipliers on the native side and written into the develop
-     * params; the canvas is re-rendered from the re-developed PNG.
+     * The current tint (green↔magenta, stops of green gain) while the dialog's tint switch is on;
+     * `null` = off (axis reset, no extra adjustment). Prefills the dialog's switch and field.
      */
-    fun setWhiteBalanceKelvin(kelvin: Float) {
-        currentWhiteBalanceKelvin = kelvin
+    fun currentWhiteBalanceTint(): Float? = currentWhiteBalanceTint
+
+    /**
+     * Re-develop the current RAW with the white-balance pair entered in the Studio white-balance
+     * dialog: colour temperature [kelvin] (Kelvin) and the Kelvin-orthogonal [tint] (stops of
+     * green-channel gain; positive magenta, negative green).
+     *
+     * Each argument is that axis's **own switch**: `null` means off — the axis is reset and the
+     * native side short-circuits its projection, so no multiplier work happens for it at all. Any
+     * non-null value engages the axis; `0f` for tint is a neutral-but-engaged value.
+     *
+     * The two axes are independent: [kelvin] sets the blue↔yellow balance and [tint] moves only
+     * the green↔magenta one (the native side scales R and B together, leaving B/R — and therefore
+     * the temperature — untouched). `kelvin == null` means as-shot; an engaged [tint] then adjusts
+     * the camera's own multiplier vector rather than a Kelvin-derived one, which is the only way
+     * to apply tint without discarding the as-shot second degree of freedom
+     * (`rules/REVIEW/detail/FOTLAB-RAWLER-000023.md`).
+     *
+     * Both are develop-stage inputs, so the canvas is re-rendered from a re-developed PNG.
+     */
+    fun setWhiteBalance(kelvin: Float?, tint: Float?) {
+        val nextKelvin = kelvin?.takeIf { it.isFinite() && it > 0f }
+        val nextTint = tint?.takeIf { it.isFinite() }
+            ?.coerceIn(Constants.WB_TINT_MIN, Constants.WB_TINT_MAX)
+        // Confirming an unchanged pair is a no-op: without this, OK on the untouched dialog would
+        // re-develop a non-RAW or re-run a render whose result cannot differ.
+        if (nextKelvin == currentWhiteBalanceKelvin && nextTint == currentWhiteBalanceTint) return
+        currentWhiteBalanceKelvin = nextKelvin
+        currentWhiteBalanceTint = nextTint
         requestRender()
     }
+
+    /**
+     * Temperature-only entry point, kept for callers that have no tint to set (the instrumented
+     * white-balance regression test). Equivalent to [setWhiteBalance] with the tint switch off.
+     */
+    fun setWhiteBalanceKelvin(kelvin: Float) = setWhiteBalance(kelvin, null)
 
     /**
      * Re-develop the current RAW with a new exposure-stage configuration from the Studio Exposure

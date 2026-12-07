@@ -619,6 +619,37 @@ class RawRoutingTest {
         }
         step("develop", "WB 9000 K -> ${cool.outWidth}x${cool.outHeight} (${cool.bytes.size} bytes)")
         assertDevelopedIsColor(cool.bytes, "Sony ILCE-7R WB 9000K (must stay color, never black)")
+
+        // The Kelvin-orthogonal tint axis: +1 stop of green gain removed (magenta) at the same
+        // 9000 K must change the pixels without changing the temperature the multipliers encode,
+        // and must still produce a full colour frame.
+        StudioEngine.setWhiteBalance(9000f, 1.0f)
+        val magenta = runBlocking {
+            withTimeout(DECODE_TIMEOUT_MS) { waitForDevelopedFrame(requireDifferentFrom = cool.bytes) }
+        }
+        step("develop", "WB 9000 K tint +1 -> ${magenta.bytes.size} bytes")
+        assertDevelopedIsColor(magenta.bytes, "Sony ILCE-7R WB 9000K tint +1 (must stay color, never black)")
+
+        // A tint with the temperature switch off (`null`) applies to the camera's as-shot multiplier
+        // vector — the temperature axis is short-circuited natively, not "set to 0".
+        StudioEngine.setWhiteBalance(null, -0.5f)
+        val asShotGreen = runBlocking {
+            withTimeout(DECODE_TIMEOUT_MS) { waitForDevelopedFrame(requireDifferentFrom = magenta.bytes) }
+        }
+        step("develop", "temperature off, tint -0.5 -> ${asShotGreen.bytes.size} bytes")
+        assertDevelopedIsColor(asShotGreen.bytes, "Sony ILCE-7R as-shot tint -0.5 (must stay color)")
+
+        // Each switch is its own reset, and a real short-circuit: with both off the neutral as-shot
+        // frame must come back byte-for-byte, not merely "a zero-valued adjustment".
+        StudioEngine.setWhiteBalance(null, null)
+        val reset = runBlocking {
+            withTimeout(DECODE_TIMEOUT_MS) { waitForDevelopedFrame(requireDifferentFrom = asShotGreen.bytes) }
+        }
+        step("develop", "temperature off, tint off -> ${reset.bytes.size} bytes")
+        assertTrue(
+            "both switches off must reproduce the as-shot frame exactly",
+            reset.bytes.contentEquals(initialBytes),
+        )
     }
 
     // ------------------------------------------- the drawer's quarter-resolution develop switch

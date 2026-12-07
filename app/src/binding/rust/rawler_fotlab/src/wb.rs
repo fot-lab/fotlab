@@ -42,6 +42,17 @@
 //! negative coefficients, so an Illuminant-A matrix evaluated at a daylight white
 //! yields negative camera components — two channels were multiplied by exactly
 //! zero, which is a black frame rather than a colour cast.
+//!
+//! # The second axis: tint
+//!
+//! Kelvin is only one degree of freedom. The `wb_coeffs` convention is a pair of
+//! ratios `(R/G, B/G)`, and the camera's as-shot vector already encodes both; the
+//! Kelvin path above is a one-dimensional curve through that space (B/R picks the
+//! temperature). [`apply_tint`] adds the other axis — green↔magenta — as a common
+//! scale on the R and B multipliers, which is the multiplier-space form of
+//! RawTherapee's `gmul /= green` and leaves `B/R` (hence the temperature)
+//! invariant. See `rules/REVIEW/detail/FOTLAB-RAWLER-000023.md` for the survey
+//! this parameterisation follows.
 
 use rawler::imgop::matrix::pseudo_inverse;
 use rawler::imgop::xyz::Illuminant;
@@ -53,6 +64,18 @@ use crate::calibrate::resolve_xyz_to_cam;
 /// to open shade / north sky ~20000 K+). Inputs are clamped to it.
 const MIN_KELVIN: f32 = 2000.0;
 const MAX_KELVIN: f32 = 25000.0;
+
+/// Supported tint band, in **stops of green-channel gain** (see [`apply_tint`]).
+/// ±2 stops is a 4:1 green balance — wide enough for any coloured-light or
+/// fluorescent cast, while the multiplier clamp below still bounds the result.
+pub const MIN_TINT: f32 = -2.0;
+pub const MAX_TINT: f32 = 2.0;
+
+/// Photographic sanity band for a white-balance multiplier ratio: beyond 16:1
+/// against green is not a real light source (mirrors the clamp inside
+/// [`neutral_to_multipliers`], applied again after the tint is folded in).
+const MULTIPLIER_MIN: f32 = 1.0 / 16.0;
+const MULTIPLIER_MAX: f32 = 16.0;
 
 /// White-point CIE xy chromaticity for a CCT `t` (Kelvin): Planckian (black-body)
 /// locus below 4000 K via Krystek's 1985 formula (CIE 1960 UCS, converted to xy),
@@ -231,7 +254,7 @@ fn neutral_to_multipliers(neutral: [f32; 4], channels: usize) -> Vec<f32> {
     let raw: [f32; 4] = std::array::from_fn(|i| (1.0 / safe[i]) * (1.0 / g_inv));
     // Photographic sanity band: channel ratios beyond 16:1 against green are not a
     // real light source — clamp rather than emit a destabilizing gain.
-    let clamp = |v: f32| v.clamp(1.0 / 16.0, 16.0);
+    let clamp = |v: f32| v.clamp(MULTIPLIER_MIN, MULTIPLIER_MAX);
     if channels >= 4 {
         vec![clamp(raw[0]), 1.0, clamp(raw[2]), clamp(raw[3])]
     } else {
@@ -304,6 +327,120 @@ pub fn wb_from_color_temp(image: &RawImage, kelvin: f32) -> Vec<f32> {
         return vec![1.0, 1.0, 1.0, 1.0];
     }
     neutral_to_multipliers(neutral, channels)
+}
+
+/// The **second white-balance axis**, orthogonal to [`wb_from_color_temp`].
+///
+/// # Definition
+///
+/// Kelvin fixes the blue/red (yellow↔blue) axis: it drives the B/R ratio of the
+/// multiplier vector. Tint is the remaining degree of freedom — green↔magenta —
+/// and is defined here as a signed **green-channel gain in stops**:
+///
+/// * `tint = 0` → neutral (identity, bit-exact);
+/// * `tint > 0` → magenta: green gain reduced, i.e. a white object under the
+///   chosen temperature renders with less green;
+/// * `tint < 0` → green: green gain raised.
+///
+/// `green_gain = 2^(-tint)`. On a vector that is normalised to `G = 1` this is
+/// exactly a common scale `2^(+tint)` on the R and B multipliers (G stays 1), so
+/// the implementation never divides by a near-zero green.
+///
+/// # Why this is orthogonal to temperature
+///
+/// Scaling R and B by the **same** factor leaves `B/R` untouched. Since the
+/// temperature axis is a curve in `B/R` (RawTherapee's `mul2temp` bisects on it),
+/// tint cannot change the temperature the vector represents — the two controls
+/// are independent by construction. This is the same multiplier-space semantics
+/// RawTherapee's `gmul /= green` produces after its `maxRGB` normalisation, as
+/// surveyed in `rules/REVIEW/detail/FOTLAB-RAWLER-000023.md` (F1, Recommendation).
+///
+/// The 4th (emerald) component is never a white point, so it is left untouched.
+/// Non-finite input is treated as neutral, and the result stays inside the same
+/// 1/16..16 multiplier band every other WB path is held to.
+pub fn apply_tint(wb: &[f32], tint: f32) -> Vec<f32> {
+    let mut out: Vec<f32> = wb.to_vec();
+    // Every caller speaks the 4-component RGBE convention; pad instead of
+    // indexing past a short slice.
+    if out.len() < 4 {
+        out.resize(4, 1.0);
+    }
+    let tint = if tint.is_finite() { tint.clamp(MIN_TINT, MAX_TINT) } else { 0.0 };
+    if tint == 0.0 {
+        return out;
+    }
+    let factor = 2.0f32.powf(tint);
+    for i in [0usize, 2] {
+        out[i] = (out[i] * factor).clamp(MULTIPLIER_MIN, MULTIPLIER_MAX);
+    }
+    out
+}
+
+/// Resolve the dialog's tint switch into an adjustment, or `None` for "disabled".
+///
+/// `None` (switch off) and `Some(0.0)` (switch on at neutral) both mean "no adjustment", so the
+/// caller can short-circuit before touching the multiplier vector. A non-finite value is treated
+/// as neutral rather than poisoning the render, and the band is clamped once here so the rest of
+/// the path only ever sees a usable number.
+fn enabled_tint(tint: Option<f32>) -> Option<f32> {
+    tint.map(|t| if t.is_finite() { t.clamp(MIN_TINT, MAX_TINT) } else { 0.0 })
+        .filter(|t| *t != 0.0)
+}
+
+/// Resolve the dialog's temperature switch into a target, or `None` for "disabled".
+///
+/// `None` (switch off) is the reset. A non-positive or non-finite entry cannot name a temperature,
+/// so it is also treated as off — the as-shot path — rather than being clamped up to the band.
+/// The band is clamped once here so the rest of the path only ever sees a usable number, mirroring
+/// [`enabled_tint`].
+fn enabled_kelvin(kelvin: Option<f32>) -> Option<f32> {
+    kelvin
+        .filter(|k| k.is_finite() && *k > 0.0)
+        .map(|k| k.clamp(MIN_KELVIN, MAX_KELVIN))
+}
+
+/// Resolve the develop-stage white-balance override from the two UI axes.
+///
+/// Each argument is that axis's **own switch**, and each short-circuits independently:
+///
+/// * `kelvin` — `None` (switch off) means no temperature computation at all: `cct_to_xy`, the
+///   matrix interpolation and `neutral_to_multipliers` are all skipped. A non-positive or
+///   non-finite value is normalised to `None` (as-shot) instead of being clamped up to the band.
+/// * `tint` — `None` (switch off) means no green-axis work; `Some(0.0)` is likewise "no
+///   adjustment" (see [`enabled_tint`]).
+///
+/// * both off → `None`: the pipeline keeps rawler's as-shot `wb_coeffs` verbatim, so the as-shot
+///   render is bit-exact and carries both degrees of freedom the camera recorded
+///   (FOTLAB-RAWLER-000023 F3).
+/// * Kelvin on → the temperature curve, [`wb_from_color_temp`]; tint on top of it if it is on too.
+/// * Kelvin off + tint on → the as-shot multiplier vector is the base; tint moves only its green
+///   axis. This is the one path where the as-shot second degree of freedom survives untouched
+///   (the survey's "preserve the as-shot multiplier vector" requirement): tint is applied to the
+///   camera's own ratios instead of being re-derived from a 1-D CCT, which would round-trip and
+///   perturb them.
+///
+/// The result is `None` only when both switches are off, so a neutral dialog is a genuine no-op
+/// rather than an identity multiplier vector.
+pub fn wb_override(image: &RawImage, kelvin: Option<f32>, tint: Option<f32>) -> Option<Vec<f32>> {
+    // Each axis short-circuits on its own switch. A non-positive / non-finite Kelvin is not a
+    // usable target and is treated as switch-off rather than being clamped up to 2000 K.
+    let kelvin = enabled_kelvin(kelvin);
+    let tint = enabled_tint(tint);
+    if kelvin.is_none() && tint.is_none() {
+        return None;
+    }
+    let base: Vec<f32> = match kelvin {
+        Some(k) => wb_from_color_temp(image, k),
+        None if image.wb_coeffs[0].is_nan() => {
+            // Same fallback `to_camera_space` uses for an absent as-shot vector.
+            vec![1.0, 1.0, 1.0, 1.0]
+        }
+        None => image.wb_coeffs.to_vec(),
+    };
+    Some(match tint {
+        Some(t) => apply_tint(&base, t),
+        None => base,
+    })
 }
 
 #[cfg(test)]
@@ -410,5 +547,94 @@ mod tests {
         };
         assert!(warm[0] < warm[2], "warm: red gain {warm:?}");
         assert!(cool[0] > cool[2], "cool: red gain {cool:?}");
+    }
+
+    #[test]
+    fn tint_zero_is_the_identity_vector() {
+        let wb = [2.0f32, 1.0, 0.5, 1.0];
+        assert_eq!(apply_tint(&wb, 0.0), wb.to_vec());
+        // Non-finite input degrades to neutral instead of poisoning the render.
+        assert_eq!(apply_tint(&wb, f32::NAN), wb.to_vec());
+        assert_eq!(apply_tint(&wb, f32::INFINITY), wb.to_vec());
+    }
+
+    #[test]
+    fn tint_moves_only_the_green_axis_and_leaves_b_over_r_untouched() {
+        // This is the orthogonality contract: the temperature axis lives in B/R, so a
+        // tint must not be able to change it. +1 stop is a factor of two on R and B.
+        let wb = [2.0f32, 1.0, 0.5, 1.0];
+        let magenta = apply_tint(&wb, 1.0);
+        assert!((magenta[0] - 4.0).abs() < 1e-6, "{magenta:?}");
+        assert_eq!(magenta[1], 1.0);
+        assert!((magenta[2] - 1.0).abs() < 1e-6, "{magenta:?}");
+        assert_eq!(magenta[3], 1.0, "the emerald component is not a white point");
+
+        let green = apply_tint(&wb, -1.0);
+        assert!((green[0] - 1.0).abs() < 1e-6, "{green:?}");
+        assert!((green[2] - 0.25).abs() < 1e-6, "{green:?}");
+
+        let ratio = |v: &[f32]| v[2] / v[0];
+        assert!((ratio(&wb) - ratio(&magenta)).abs() < 1e-6);
+        assert!((ratio(&wb) - ratio(&green)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn positive_tint_is_magenta_negative_is_green() {
+        // Magenta = less green gain relative to R/B => both R and B multipliers rise.
+        let wb = [1.0f32, 1.0, 1.0, 1.0];
+        let magenta = apply_tint(&wb, 0.5);
+        let green = apply_tint(&wb, -0.5);
+        assert!(magenta[0] > 1.0 && magenta[2] > 1.0, "{magenta:?}");
+        assert!(green[0] < 1.0 && green[2] < 1.0, "{green:?}");
+        assert_eq!(magenta[1], 1.0);
+        assert_eq!(green[1], 1.0);
+    }
+
+    #[test]
+    fn tint_is_clamped_to_its_documented_band() {
+        let wb = [1.0f32, 1.0, 1.0, 1.0];
+        let hot = apply_tint(&wb, 99.0);
+        let cold = apply_tint(&wb, -99.0);
+        assert_eq!(hot, apply_tint(&wb, MAX_TINT));
+        assert_eq!(cold, apply_tint(&wb, MIN_TINT));
+        for m in hot.iter().chain(cold.iter()) {
+            assert!(*m >= MULTIPLIER_MIN && *m <= MULTIPLIER_MAX, "{m}");
+        }
+    }
+
+    #[test]
+    fn tint_switch_off_and_neutral_mean_no_adjustment() {
+        // The switch is the reset: off (None), on-at-zero and a non-finite entry all collapse to
+        // "no adjustment", which is what lets the caller skip the whole tint path.
+        assert_eq!(enabled_tint(None), None);
+        assert_eq!(enabled_tint(Some(0.0)), None);
+        assert_eq!(enabled_tint(Some(f32::NAN)), None);
+        assert_eq!(enabled_tint(Some(f32::INFINITY)), None);
+        assert_eq!(enabled_tint(Some(-0.5)), Some(-0.5));
+        assert_eq!(enabled_tint(Some(99.0)), Some(MAX_TINT));
+        assert_eq!(enabled_tint(Some(-99.0)), Some(MIN_TINT));
+    }
+
+    #[test]
+    fn kelvin_switch_off_and_unusable_entries_mean_as_shot() {
+        // The temperature switch is independent of the tint one and is the only way to say
+        // "as-shot": off, zero, negative and non-finite are all switch-off, never a clamp to the
+        // bottom of the band (which would render a 2000 K image instead of the camera's own WB).
+        assert_eq!(enabled_kelvin(None), None);
+        assert_eq!(enabled_kelvin(Some(0.0)), None);
+        assert_eq!(enabled_kelvin(Some(-1.0)), None);
+        assert_eq!(enabled_kelvin(Some(f32::NAN)), None);
+        assert_eq!(enabled_kelvin(Some(f32::INFINITY)), None);
+        assert_eq!(enabled_kelvin(Some(3200.0)), Some(3200.0));
+        assert_eq!(enabled_kelvin(Some(1.0)), Some(MIN_KELVIN));
+        assert_eq!(enabled_kelvin(Some(1.0e9)), Some(MAX_KELVIN));
+    }
+
+    #[test]
+    fn a_short_vector_is_padded_to_rgbe() {
+        // as-shot vectors are 4 components today, but the helper must not index a
+        // 3-component slice out of bounds if one ever arrives.
+        let padded = apply_tint(&[2.0f32, 1.0, 0.5], 0.0);
+        assert_eq!(padded, vec![2.0, 1.0, 0.5, 1.0]);
     }
 }

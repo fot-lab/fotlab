@@ -169,7 +169,8 @@ pub fn develop_to_png(raw: &[u8], params: DevelopParams) -> Result<Vec<u8>, Rawl
         develop::PipelineStages::default(),
         develop::GradeParams::default(),
         None,
-        0.0,
+        None,
+        None,
     )
 }
 

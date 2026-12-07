@@ -604,23 +604,57 @@ internal fun ExposureDialog(
 }
 
 /**
- * White-balance input dialog. The title carries the as-shot CCT estimated from the decoded
- * multipliers; the field lets the user enter any target Kelvin, projected to camera multipliers by
- * the caller. OK only writes when the value is a positive number.
+ * Parse a signed decimal typed into a dialog field.
+ *
+ * Android has no "signed decimal" keyboard type — `KeyboardType.Decimal` requests
+ * `TYPE_NUMBER_FLAG_DECIMAL` without `TYPE_NUMBER_FLAG_SIGNED`, so the minus key is absent on most
+ * IMEs. The tint field therefore uses the text keyboard (the only layout that can always produce a
+ * `-`), and this parser normalises the ASCII `-`/`+` together with the Unicode minus `−` (U+2212)
+ * that some IMEs emit. One parser serves the dialog's OK-enablement check and [StudioScreen]'s
+ * confirm path.
+ */
+internal fun parseSignedDecimal(text: String): Float? =
+    text.trim().replace('\u2212', '-').toFloatOrNull()
+
+/**
+ * White-balance input dialog: the two orthogonal axes of white balance in one place, each with its
+ * **own switch** — the switch is the reset control, not a special value typed into the field.
+ *
+ * * **Temperature** — the blue↔yellow (Kelvin) axis. The title carries the as-shot CCT estimated
+ *   from the decoded multipliers; the field lets the user enter any target Kelvin, projected to
+ *   camera multipliers by the caller. Switch OFF clears the field, reports `null` to the caller and
+ *   short-circuits the native temperature projection, so the render stays on the as-shot path.
+ * * **Tint** — the green↔magenta axis, orthogonal to temperature: signed stops of green-channel
+ *   gain (positive magenta, negative green). Its own switch OFF likewise clears the field, reports
+ *   `null` and short-circuits the native adjustment, so the axis is exactly neutral. ON applies it
+ *   on whichever base the temperature selects, with or without a Kelvin override.
+ *
+ * The two switches are independent: either, both, or neither can be on. OK is disabled while a
+ * field whose switch is on is unparseable (Kelvin must also be `> 0`, since it is a temperature),
+ * and only the caller writes when a value is confirmed (`setWhiteBalance` clamps the tint band).
  */
 @Composable
 internal fun WhiteBalanceDialog(
     value: String,
     onValueChange: (String) -> Unit,
+    kelvinEnabled: Boolean,
+    onKelvinEnabledChange: (Boolean) -> Unit,
+    tint: String,
+    onTintChange: (String) -> Unit,
+    tintEnabled: Boolean,
+    onTintEnabledChange: (Boolean) -> Unit,
     asShotKelvin: Float,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val asShotLabel = if (asShotKelvin > 0f) asShotKelvin.roundToInt().toString() else "–"
+    val confirmEnabled = (!kelvinEnabled ||
+        value.trim().toFloatOrNull()?.let { it > 0f } == true) &&
+        (!tintEnabled || (tint.isBlank() || parseSignedDecimal(tint) != null))
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            TextButton(onClick = onConfirm) {
+            TextButton(enabled = confirmEnabled, onClick = onConfirm) {
                 Text(text = stringResource(id = R.string.common_action_ok))
             }
         },
@@ -631,13 +665,64 @@ internal fun WhiteBalanceDialog(
         },
         title = { Text(text = stringResource(id = R.string.studio_wb_title, asShotLabel)) },
         text = {
-            TextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                placeholder = { Text(text = stringResource(id = R.string.studio_wb_hint)) },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            )
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = stringResource(id = R.string.studio_wb_kelvin_label))
+                    Spacer(modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = kelvinEnabled,
+                        onCheckedChange = { on ->
+                            onKelvinEnabledChange(on)
+                            // The switch is the reset: turning it off drops the entered value so
+                            // the dialog cannot come back with a stale temperature, and turning it
+                            // on seeds the as-shot estimate so the field is not left empty.
+                            onValueChange(
+                                when {
+                                    !on -> ""
+                                    value.isNotBlank() -> value
+                                    asShotKelvin > 0f -> asShotKelvin.roundToInt().toString()
+                                    else -> ""
+                                },
+                            )
+                        },
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                TextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    enabled = kelvinEnabled,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text(text = stringResource(id = R.string.studio_wb_hint)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = stringResource(id = R.string.studio_wb_tint_label))
+                    Spacer(modifier = Modifier.weight(1f))
+                    Switch(
+                        checked = tintEnabled,
+                        onCheckedChange = { on ->
+                            onTintEnabledChange(on)
+                            // Same reset semantics on the green axis, independent of the one above.
+                            if (!on) onTintChange("")
+                        },
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                TextField(
+                    value = tint,
+                    onValueChange = onTintChange,
+                    enabled = tintEnabled,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text(text = stringResource(id = R.string.studio_wb_tint_hint)) },
+                    // Text, not Decimal: the tint is signed and only a text layout guarantees a
+                    // minus key on every IME (see parseSignedDecimal).
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                )
+            }
         },
     )
 }
