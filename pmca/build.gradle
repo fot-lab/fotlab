@@ -3,12 +3,14 @@
 // =============================================================================
 //
 // Toolchain contract (must match pmca/docker-toolchain/Dockerfile):
-//   AGP         7.4.2   (requires Gradle 7.5+, JDK 11+, build-tools >= 30.0.3)
+//   AGP         7.4.2   (requires Gradle 7.5+, JDK 11+)
 //   Gradle      7.6.4   (provided by the android-pmca-toolchain image)
-//   JDK         17      (image default; only compiling, target bytecode is Java 8)
+//   JDK         17      (image default; only compiling, target bytecode is Java 6)
 //   compileSdk  25      (platforms/android-25, present in the image)
-//   buildTools  30.0.3  (AGP 7.4 minimum; 25.0.2 is also in the image but too old)
-//   minSdk      10      (Sony ILCE-7 runs Android 2.3.7)
+//   buildTools  25.0.2  (matches compileSdk 25; aapt + aapt2 + dx all present)
+//   minSdk      10      (Sony ILCE-7 runs Android 2.3.7 Gingerbread, Dalvik VM)
+//   bytecode    1.6     (Dalvik API 10 only natively supports Java 6 class major 50;
+//                        pmca code uses no try-with-resources, lambdas or streams anyway)
 //
 // Never build this from the repository root: pmca/ is its own Gradle root and
 // the fotlab root project (AGP 8.x / JDK 17 / compileSdk 36) cannot coexist
@@ -39,7 +41,7 @@ android {
 
     // --- SDK ---
     compileSdkVersion 25
-    buildToolsVersion "30.0.3"
+    buildToolsVersion "25.0.2"
 
     // --- App identity ---
     defaultConfig {
@@ -50,10 +52,10 @@ android {
         versionName "0.1.0"
     }
 
-    // --- Java compatibility (Java 8 bytecode; no Java-8-only APIs are used) ---
+    // --- Java compatibility (Java 6 bytecode — Dalvik API 10 native class major 50) ---
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility JavaVersion.VERSION_1_6
+        targetCompatibility JavaVersion.VERSION_1_6
     }
 
     // --- Product flavors: one per Sony camera model ---

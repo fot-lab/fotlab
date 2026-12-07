@@ -94,7 +94,8 @@ jobs:
           gradle --version | grep -E 'Gradle |JVM ' | head -2
           echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT}"
           test -f "$ANDROID_SDK_ROOT/platforms/android-25/android.jar"
-          test -x "$ANDROID_SDK_ROOT/build-tools/30.0.3/aapt2"
+          test -x "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt2"
+          test -x "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt"
           echo "toolchain OK"
 
       # Gradle is preinstalled in the image (7.6.4). Run from pmca/, never root.
