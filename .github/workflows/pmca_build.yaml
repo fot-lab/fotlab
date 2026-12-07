@@ -59,7 +59,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
   packages: read
 
 jobs:
@@ -75,7 +75,7 @@ jobs:
     env:
       # Working dir is the pmca/ Gradle root; DO NOT change.
       PMCA_DIR: pmca
-      PMCA_TASK: assembleIlce7m1Debug
+      PMCA_TASK: assembleIlce7m1Release
       GRADLE_USER_HOME: /root/.gradle
     steps:
       - name: Check out
@@ -103,6 +103,64 @@ jobs:
           test -x "$ANDROID_SDK_ROOT/build-tools/30.0.3/aapt2"
           echo "toolchain OK"
 
+      # -------- keystore (release signing) --------
+      # Reuses the main app's dedicated keystore repo + SSH deploy key scheme
+      # (see .github/workflows/build_gradle.yaml "Get or create release keystore").
+      # pmca needs its own keystore because applicationId differs. Stores the
+      # keystore at the repo root so pmca/build.gradle (rootProject.file(...))
+      # can pick it up regardless of CWD.
+      - name: Get or create pmca release keystore
+        timeout-minutes: 10
+        shell: bash
+        env:
+          FOTLAB_KEYSTORE_SECRET: ${{ secrets.FOTLAB_KEYSTORE_SECRET }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PASS="pmcarelease"
+          KEY_ALIAS="pmcarelease"
+          KEY_PASS="pmcarelease"
+
+          echo "::add-mask::$KEYSTORE_PASS"
+          echo "::add-mask::$KEY_PASS"
+
+          KEYSTORE_REPO="git@github.com:${{ github.repository_owner }}/keystore.git"
+          KS_PATH="$GITHUB_WORKSPACE/pmca-release.keystore"
+
+          mkdir -p ~/.ssh
+          echo "$FOTLAB_KEYSTORE_SECRET" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan github.com >> ~/.ssh/known_hosts
+
+          if git clone --depth 1 --branch keystore "$KEYSTORE_REPO" /tmp/ks 2>/dev/null \
+             && [ -f /tmp/ks/pmca-release.keystore ]; then
+            cp /tmp/ks/pmca-release.keystore "$KS_PATH"
+            echo "Using existing pmca keystore from keystore@keystore"
+          else
+            echo "pmca keystore not found, generating new..."
+            keytool -genkey -v \
+              -keystore "$KS_PATH" \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASS" -keypass "$KEY_PASS" \
+              -dname "CN=PMCA, OU=PMCA, O=FotLab, L=Unknown, ST=Unknown, C=US"
+
+            if git clone --depth 1 "$KEYSTORE_REPO" /tmp/ks 2>/dev/null; then
+              (cd /tmp/ks && git checkout --orphan keystore 2>/dev/null || git checkout keystore)
+              cp "$KS_PATH" /tmp/ks/
+              (cd /tmp/ks && git add pmca-release.keystore \
+                && git -c user.name="CI" -c user.email="ci@fotlab.github.io" \
+                   commit -m "Add pmca-release.keystore" \
+                && git push origin keystore --force)
+            fi
+            echo "Generated and stored pmca keystore"
+          fi
+
+          {
+            echo "RELEASE_STORE_FILE=$KS_PATH"
+            echo "RELEASE_STORE_PASSWORD=$KEYSTORE_PASS"
+            echo "RELEASE_KEY_ALIAS=$KEY_ALIAS"
+            echo "RELEASE_KEY_PASSWORD=$KEY_PASS"
+          } > "$GITHUB_WORKSPACE/keystore.properties"
+
       # Gradle is preinstalled in the image (7.6.4). Run from pmca/, never root.
       - name: Run Gradle (pmca)
         shell: bash
@@ -115,8 +173,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: pmca-debug-apks
-          path: pmca/build/outputs/apk/ilce7m1/debug/*.apk
+          name: pmca-release-apks
+          path: pmca/build/outputs/apk/ilce7m1/release/*.apk
           retention-days: 1
           if-no-files-found: warn
 
@@ -163,7 +221,7 @@ jobs:
       - name: Download APK artifact
         uses: actions/download-artifact@v8
         with:
-          name: pmca-debug-apks
+          name: pmca-release-apks
           path: dist/apk
 
       - name: Pack SPK with pmca-re
@@ -249,11 +307,11 @@ jobs:
           mkdir -p release/assets
           shopt -s nullglob
 
-          for apk in release/pmca-debug-apks/*.apk; do
-            cp "$apk" "release/assets/PMCA_iPTP+_${TS}_ilce7m1.apk"
+          for apk in release/pmca-release-apks/*.apk; do
+            cp "$apk" "release/assets/pmca-iptp_${TS}_ilce7m1.apk"
           done
           for spk in release/pmca-spk/*.1.spk; do
-            cp "$spk" "release/assets/PMCA_iPTP+_${TS}_ilce7m1.1.spk"
+            cp "$spk" "release/assets/pmca-iptp_${TS}_ilce7m1.1.spk"
           done
 
           echo "--- release/assets ---"
@@ -265,6 +323,6 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           files: release/assets/*
           tag_name: pmca-rc-${{ env.PMCA_TS }}
-          name: PMCA iPTP+ ${{ env.PMCA_TS }}
+          name: pmca-iptp ${{ env.PMCA_TS }}
           prerelease: true
           generate_release_notes: true

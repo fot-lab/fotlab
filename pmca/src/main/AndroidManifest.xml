@@ -36,12 +36,12 @@
     <uses-feature android:name="com.sony.scalar" android:required="false" />
 
     <application
-        android:label="FotLab PMCA"
+        android:label="iPTP"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 
         <activity
             android:name=".MainActivity"
-            android:label="FotLab PMCA">
+            android:label="iPTP">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
