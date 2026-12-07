@@ -222,6 +222,61 @@ IpAddressProvider.java   → 删除
 
 ---
 
+## 八、真机验证（ILCE-7，确认生效）
+
+> **验证日期**：2026-12-07
+> **相机**：Sony ILCE-7 (ScalarA)，原版 PMCA 固件
+> **测试路径**：ScalarAInstaller 安装 APK → 相机自动启动 App
+
+### 修复前 vs 修复后
+
+| 阶段 | 修复前（commit `917a547`） | 修复后（commit `0999a53`） |
+|---|---|---|
+| 安装 APK | ✅ 成功 | ✅ 成功 |
+| App 自动启动 | 🔴 **system_server native crash → 相机强制重启** | ✅ **正常启动，UI 渲染正常** |
+| DisplayManager.setColorDepth(ABGR8888) | 未调用 | ✅ 正常执行 |
+| DirectManager 广播注册 | 未调用 | ✅ 5 个 receiver 注册正常 |
+| 按键交互 | 未验证 | ✅ SELECT / NAV / BACK 正常 |
+| Activity 生命周期 | 未验证 | ✅ onResume → onPause → onDestroy 正常 |
+| App 退出 | 未验证 | ✅ ExitCompletedReceiver → killProcess 正常 |
+
+### 验证结论 — 4 条根因假设全部闭环
+
+| # | 修复项 | 假设 | 验证结果 |
+|---|---|---|---|
+| 1 | 删除 `PmcBridgeService.java` + Service/Binder/startService/bindService | Service 机制 PMCA 不接受 → system_server crash | ✅ 删后不再重启 |
+| 2 | 删除 `WifiManager` / `WifiInfo` / `SupplicantState` / `NetworkInfo` 全部调用 | Android WiFi API PMCA 不暴露 → 调用时 native crash | ✅ 删后不再重启 |
+| 3 | 删除 `Button` / `ScrollView` / `LinearLayout`，纯 `RelativeLayout` + `TextView` | PMCA 阉割 Android widget 支持 | ✅ PMCADemo 只用这两个，UI 渲染正常 |
+| 4 | 删除 `Environment.getExternalStorageDirectory()`，放弃 SD 卡日志 | PMCA Environment 行为未知 | ✅ RAM ring buffer 足够 |
+
+### 关键证据链
+
+```
+相机死机重启 ← system_server (DAConnectionManagerService) native crash
+                  ↑
+          App 声明了 Service 组件 + Android WiFi API 调用
+                  ↓
+          DAConnectionManagerService 尝试与新 App 生命周期握手
+          → 发现 Service / WifiManager 状态机异常
+          → 崩溃 → Android watchdog → 强制重启
+
+修复：删 Service + 删 Android WiFi API → App 完全对齐 PMCADemo 架构
+→ DAConnectionManagerService 正常握手 → 无 crash → App 正常运行
+```
+
+### PMCA 合规性黄金法则（本次验证后确立）
+
+> **PMCA = Android VM + Sony scalar stub 层 ≠ Android 2.3.7 完整版。**
+>
+> 开发 PMCA App 必须：
+> 1. **只使用 `external/OpenMemories-Framework/stubs/` 里有的 Sony API**（强类型或 reflection，优先强类型）
+> 2. **只使用 PMCADemo 实际 import 过的 Android 类**（Activity/Context/Intent/BroadcastReceiver/Bundle/KeyEvent/RelativeLayout/TextView）
+> 3. **禁止 Android Service/Binder/WifiManager/SupplicantState/NetworkInfo/ScrollView/Button/LinearLayout 等 PMCA 未暴露的 API**
+> 4. **禁止假设任何 Java SE 标准库在 Dalvik 上完整实现**（`java.net.*`、`java.util.concurrent.*` 待真机验证后定论）
+
+---
+
 ## Change History
 
 - 2026-12-07: 首次创建。基于 43 个 Java 文件全量 import 审计 + struct 调研文档交叉比对。
+- 2026-12-07: **真机验证章节新增**。确认 commit `0999a53` 在 ILCE-7 上不再死机重启，闭环 4 条根因假设，确立 PMCA 合规性黄金法则。
