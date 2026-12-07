@@ -309,24 +309,29 @@ jobs:
           mkdir -p release/assets
           shopt -s nullglob
 
+          # AGP APK naming rules for applicationVariants.outputs:
+          #   pmca-ilce7m1-release.apk               (single abi → no ABI suffix)
+          #   pmca-ilce7m1-armeabi-v7a-release.apk   (multiple abis → ABI present)
+          # Project name ('pmca-') is not 'app-' — pmca/ is its own Gradle root.
           for apk in release/pmca-release-apks/*.apk; do
             base="$(basename "$apk")"
-            # app-ilce7m1-armeabi-v7a-release.apk
-            stem="${base%-release.apk}"    # app-ilce7m1-armeabi-v7a
-            body="${stem#app-}"            # ilce7m1-armeabi-v7a
-            flavor="${body%%-*}"           # ilce7m1
-            abi="${body#*-}"               # armeabi-v7a
-            flavor_upper="${flavor^^}"     # ILCE7M1 (bash uppercase)
+            stem="${base%-release.apk}"    # pmca-ilce7m1  or  pmca-ilce7m1-armeabi-v7a
+            rest="${stem#*-}"              # ilce7m1        or  ilce7m1-armeabi-v7a
+            flavor="${rest%%-*}"           # ilce7m1
+            abi="${rest#*-}"               # ilce7m1 (no abi) or armeabi-v7a
+            [ "$abi" = "$flavor" ] && abi="armeabi-v7a"   # single-abi fallback
+            flavor_upper="${flavor^^}"
             echo "apk: $base → flavor=$flavor abi=$abi upper=$flavor_upper"
             cp "$apk" "release/assets/PMCA-iPTP-${flavor_upper}-${abi}-${TS}.apk"
           done
 
           for spk in release/pmca-spk/*.1.spk; do
-            base="$(basename "$spk" .1.spk)"   # app-ilce7m1-armeabi-v7a-release
-            stem="${base%-release}"             # app-ilce7m1-armeabi-v7a
-            body="${stem#app-}"                 # ilce7m1-armeabi-v7a
-            flavor="${body%%-*}"                # ilce7m1
-            abi="${body#*-}"                    # armeabi-v7a
+            base="$(basename "$spk" .1.spk)   # pmca-ilce7m1-release  (or -armeabi-v7a-release)
+            stem="${base%-release}"
+            rest="${stem#*-}"
+            flavor="${rest%%-*}"
+            abi="${rest#*-}"
+            [ "$abi" = "$flavor" ] && abi="armeabi-v7a"
             flavor_upper="${flavor^^}"
             echo "spk: ${base}.1.spk → flavor=$flavor abi=$abi upper=$flavor_upper"
             cp "$spk" "release/assets/PMCA-iPTP-${flavor_upper}-${abi}-${TS}.1.spk"
