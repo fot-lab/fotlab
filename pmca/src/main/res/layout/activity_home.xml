@@ -25,7 +25,7 @@
         <!-- PTP/IP -->
         <TextView
             android:id="@+id/status_ptp_dot"
-            android:text="● PTP"
+            android:text="@string/status_ptp"
             android:textColor="#888888"
             android:textSize="14dip"
             android:paddingRight="8dip"/>
@@ -33,7 +33,7 @@
         <!-- mDNS -->
         <TextView
             android:id="@+id/status_mdns_dot"
-            android:text="● mDNS"
+            android:text="@string/status_mdns"
             android:textColor="#888888"
             android:textSize="14dip"
             android:paddingRight="8dip"/>
@@ -41,7 +41,7 @@
         <!-- WiFi -->
         <TextView
             android:id="@+id/status_wifi_dot"
-            android:text="● WiFi"
+            android:text="@string/status_wifi"
             android:textColor="#888888"
             android:textSize="14dip"
             android:paddingRight="8dip"/>
@@ -49,7 +49,7 @@
         <!-- DCIM -->
         <TextView
             android:id="@+id/status_dcim_dot"
-            android:text="● DCIM"
+            android:text="@string/status_dcim"
             android:textColor="#888888"
             android:textSize="14dip"/>
     </LinearLayout>
@@ -59,7 +59,7 @@
         android:id="@+id/status_ip_ssid"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="WiFi: OFF  |  IP: --"
+        android:text="@string/status_ip_ssid_off"
         android:textColor="#CCCCCC"
         android:textSize="12dip"
         android:paddingBottom="4dip"/>
@@ -78,21 +78,21 @@
             android:layout_width="0dip"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="PTP ON"/>
+            android:text="@string/btn_ptp_on"/>
 
         <Button
             android:id="@+id/btn_start_ap"
             android:layout_width="0dip"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="AP MODE"/>
+            android:text="@string/btn_ap_mode"/>
 
         <Button
             android:id="@+id/btn_stop_all"
             android:layout_width="0dip"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="STOP ALL"/>
+            android:text="@string/btn_stop_all"/>
     </LinearLayout>
 
     <!-- =========================================

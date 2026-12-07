@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">iPTP</string>
+
+    <!-- Status bar -->
+    <string name="status_ptp">● PTP</string>
+    <string name="status_mdns">● mDNS</string>
+    <string name="status_wifi">● WiFi</string>
+    <string name="status_dcim">● DCIM</string>
+    <string name="status_ip_ssid_off">WiFi: OFF  |  IP: --</string>
+
+    <!-- Action buttons -->
+    <string name="btn_ptp_on">PTP ON</string>
+    <string name="btn_ap_mode">AP MODE</string>
+    <string name="btn_stop_all">STOP ALL</string>
+</resources>
