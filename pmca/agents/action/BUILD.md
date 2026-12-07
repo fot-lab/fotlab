@@ -204,14 +204,22 @@ PMCA-RE (`external/Sony-PMCA-RE`) 是一个独立的 Python 工具链，通过 g
 
 | Job | 职责 | 产物 |
 |-----|------|------|
-| `apk` | JDK 8 / API 10 / Gradle 2.14.1 → `assembleIlce7m1Debug` | `pmca-debug-apks`（APK，保留 1 天） |
+| `apk` | **在 `android-pmca-toolchain:api-10` 容器内**运行 `gradle assembleIlce7m1Debug`（AGP 7.4.2 / Gradle 7.6.4 / JDK 17 / compileSdk 25 / minSdk 10） | `pmca-debug-apks`（APK，保留 1 天） |
 | `spk` | `needs: apk`；**不跑 Gradle / 不装 JDK 与 SDK**，只下载 APK 产物并调用 pmca-re 打包 | `pmca-spk`（`.1.spk`，保留 7 天） |
 
 设计约束：
 
-- **必须是独立 job，不能并入 Gradle step。** pmca-re 是 Python 工具链，与 AGP 2.2.3 的 JDK 8 工具链没有任何关系；混在同一个 step 里会让打包失败看起来像构建失败，也会让两种工具链的版本互相污染。
+- **apk job 必须跑在专用镜像里，不能用 runner 自带工具链。** 镜像由 `.github/workflows/docker-pmca-toolchain.yaml` 构建并推送到 GHCR，JDK / SDK / Gradle 版本全部固化在 `pmca/docker-toolchain/`，runner 升级不会影响 pmca。
+- **必须是独立 job，不能并入 Gradle step。** pmca-re 是 Python 工具链，与 Gradle 工具链没有任何关系；混在同一个 step 里会让打包失败看起来像构建失败，也会让两种工具链的版本互相污染。
 - `spk` job 消费的是 **artifact**，不是同一台 runner 上的 `pmca/build/` 目录，因此打包的一定就是 `apk` job 实际产出的那个 APK。
 - 该 job 只 checkout `external/Sony-PMCA-RE` 这一个 submodule（`git submodule update --init --depth 1`）；`apk` job 保持 `submodules: false`。
+- 触发路径只包含 pmca 源码 / 工具 / 本工作流；`pmca/docker-toolchain/**` 刻意不列入（镜像变更由 `docker-pmca-toolchain.yaml` 单独负责）。GitHub 不允许同一事件同时声明 `paths` 与 `paths-ignore`，需要排除时只能正向列出路径。
+
+**compileSdk 25 + minSdk 10 的编译约束**（改代码时容易踩）：
+
+- 编译期是 API 25 的 `android.jar`，**不能引用只在更高 API 存在的符号**。例如 `android:exported`（API 31 属性）不能写进 manifest，`Notification.setLatestEventInfo()`（API 23 起从公开 stub 移除）只能通过反射调用。
+- 运行期目标仍是 API 10，**不能直接调用 API 11+ 的新 API**（如 `Notification.Builder`）；需要新 API 时必须按 `Build.VERSION.SDK_INT` 分支或反射回退。
+- `src/main/java` 里不要出现 Java 8 之后的语法（无 lambda / 无 `var`），`compileOptions` 已固定为 source/target 1.8。
 
 打包入口是 `pmca/tools/pack_spk.py`，它调用 pmca-re 的 `pmca.spk.dump()`（与 `pmca-console.py apk2spk` 完全等价），但**只 import SPK 编解码模块**：
 

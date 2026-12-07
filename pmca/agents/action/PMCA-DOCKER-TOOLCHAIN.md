@@ -1,6 +1,13 @@
 # Android PMCA Toolchain — Docker 镜像设计
 
-> 状态: 实施中
+> **现状（2026-12-07）**：本文记录的是最初 "JDK 8 + AGP 2.2.3 + platform 10" 方案的设计推演，
+> 已被实际实现取代。当前落地的工具链为 **JDK 17 + Gradle 7.6.4 + AGP 7.4.2 + compileSdk 25
+> + build-tools 30.0.3 + minSdk 10**，实现在 `pmca/docker-toolchain/Dockerfile`、
+> `pmca/docker-toolchain/scripts/install-sdk.sh` 和 `pmca/build.gradle`。两者结论一致：
+> pmca 必须与主工程工具链彻底隔离，并在专用镜像内构建。下文涉及 JDK 8 / platform 10 /
+> build-tools 25.0.2 / sdkmanager 的部分仅作历史参考，阅读时以当前代码为准。
+
+> 状态: 已实现（工具链版本见上）
 > 关联设计: `pmca/agents/design/toolchain-ilce7m1.md`, `pmca/agents/design/architecture.md`
 > 关联 Action 规则: `rules/ACTION.md`
 
