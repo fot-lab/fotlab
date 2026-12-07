@@ -144,24 +144,24 @@ PMCA 不走 STA，只走 AP (DirectManager)。
 
 ### 5.1 Java SE 1.0 类
 
-| 类 | 使用位置 | 保留理由 |
+| 类 | 使用位置 | 状态 |
 |---|---|---|
-| `java.io.File` / `FileInputStream` / `RandomAccessFile` | FileSystemDcimProvider / PtpCommandHandler | Android 1.0 有，PMCA SD 卡文件操作必须 |
-| `java.io.IOException` / `InputStream` / `OutputStream` | 全项目 | IO 基础设施 |
-| `java.io.ByteArrayInputStream` / `ByteArrayOutputStream` | DnsCodec / MdnsRecords / PacketReader / PacketWriter | Framework 用了 ByteArrayInputStream（ImageInfo）✅ |
-| `java.net.ServerSocket` / `Socket` / `InetSocketAddress` | PtpIpServer | **Java 1.0 标准类，Framework/PMCADemo 没用（不做 PTP/IP）** |
-| `java.net.DatagramSocket` / `DatagramPacket` | MdnsAnnouncer | mDNS 协议必需 |
-| `java.net.InetAddress` / `UnknownHostException` | MdnsRecords | IP 地址处理 |
-| `java.util.ArrayList` / `List` / `Arrays` / `Collections` | 全项目 | Framework + PMCADemo 都用 ✅ |
-| `java.util.HashMap` / `Map` | FileTypeMapper | Framework BiMap 用 HashMap ✅ |
-| `java.util.Date` | ObjectInfoBuilder / ServerEvent | Framework ImageInfo 用 Date ✅ |
+| **`java.io.File` / `FileInputStream`** | FileSystemDcimProvider（DCIM 枚举 + 文件读取） | ⚠️ **存疑。** Android 1.0 有，但 PMCA 是大幅阉割的 Dalvik — File.listFiles()、FileInputStream 是否能正常读写 `/mnt/sdcard/DCIM` 未真机验证。Framework + PMCADemo 零使用 File（它们用 Avindex ContentProvider）。如果 File 不行，唯一替代是 Avindex stub。 |
+| `java.io.IOException` / `InputStream` / `OutputStream` | 全项目 | ⚠️ 同上 — 依赖 File/FileInputStream 是否可用 |
+| `java.io.ByteArrayInputStream` / `ByteArrayOutputStream` | DnsCodec / MdnsRecords / PacketReader / PacketWriter | ✅ Framework 用了 ByteArrayInputStream（ImageInfo） |
+| **`java.net.ServerSocket` / `Socket`** | PtpIpServer（PTP/IP TCP/15740） | ⚠️ **存疑。** Java 1.0 标准类，但 Framework/PMCADemo 零使用（不做网络服务器）。PMCA Dalvik 上 `ServerSocket` 可能不存在或被 PMCA 框架禁用。 |
+| **`java.net.DatagramSocket` / `DatagramPacket`** | MdnsAnnouncer（mDNS UDP/5353） | ⚠️ **存疑。** 同上 — Dalvik 是否暴露 UDP socket 未验证 |
+| `java.net.InetAddress` / `UnknownHostException` | MdnsRecords | ⚠️ 同上 |
+| `java.util.ArrayList` / `List` / `Arrays` / `Collections` | 全项目 | ✅ Framework + PMCADemo 都用 |
+| `java.util.HashMap` / `Map` | FileTypeMapper | ✅ Framework BiMap 用 HashMap |
+| `java.util.Date` | ObjectInfoBuilder / ServerEvent | ✅ Framework ImageInfo 用 Date |
 
 ### 5.2 Java SE 5+ 类
 
-| 类 | 使用位置 | 保留理由 |
+| 类 | 使用位置 | 状态 |
 |---|---|---|
-| `java.util.concurrent.atomic.AtomicBoolean` | PtpIpServer / LifecycleScope | Java 5；Android 2.3.7 Dalvik 是 Java 5 VM |
-| `java.util.concurrent.LinkedBlockingQueue` | PtpIpServer | Java 5；同上 |
+| `java.util.concurrent.atomic.AtomicBoolean` | PtpIpServer / LifecycleScope | ⚠️ **存疑。** Java 5 concurrent 包；Android 2.3.7 Dalvik 理论上有，但 PMCA 阉割 Dalvik 可能没完整实现。Framework/PMCADemo 零使用。 |
+| `java.util.concurrent.LinkedBlockingQueue` | PtpIpServer | ⚠️ **存疑。** 同上 |
 
 ### 5.3 Android UI 控件
 
