@@ -37,6 +37,8 @@ public class WifiModeController {
     public enum Mode { OFF, AP, STA }
 
     private Mode mode = Mode.OFF;
+    /** True from startAp() until GROUP_CREATE_SUCCESS/FAILED — GO is being started. */
+    private boolean apRequested = false;
     private final Context context;
 
     public final ApManager apManager;
@@ -49,6 +51,18 @@ public class WifiModeController {
 
     /** Optional log — set by PmcBridgeService. */
     private ServerLog log;
+
+    /** Mode transition sink — PmcBridgeService uses it to manage APO. */
+    public interface ModeListener {
+        void onModeChanged(Mode mode);
+    }
+    private ModeListener modeListener;
+    public void setModeListener(ModeListener l) { this.modeListener = l; }
+
+    private void notifyModeChanged() {
+        if (modeListener != null) modeListener.onModeChanged(mode);
+    }
+
     public void setLog(ServerLog log) {
         this.log = log;
         apManager.setLog(log);
@@ -60,8 +74,13 @@ public class WifiModeController {
         @Override public void onWifiStateChanged(int state) { /* log only, Monitor handles */ }
         @Override public void onDirectStateChanged(int state) { /* log only */ }
         @Override public void onDirectEnabled() {
-            // DIRECT_STATE_ENABLED → now safe to start GO
-            if (mode == Mode.OFF) return; // we didn't request it, ignore
+            // DIRECT_STATE_ENABLED → now safe to start GO. mode stays OFF
+            // until onGroupCreated, so it cannot be used as "we asked for AP"
+            // here — apRequested is the guard instead.
+            synchronized (WifiModeController.this) {
+                if (!apRequested || mode == Mode.AP) return;
+                apRequested = false; // one-shot — never start GO twice
+            }
             boolean ok = apManager.startGroupOwner();
             if (!ok && log != null) log.error("WiFi", "startGroupOwner() failed after DIRECT_STATE_ENABLED");
         }
@@ -72,6 +91,7 @@ public class WifiModeController {
                 currentIp   = goIp;
             }
             if (log != null) log.info("WiFi", "AP mode ready SSID=" + ssid + " IP=" + goIp);
+            notifyModeChanged();
         }
         @Override public void onGroupCreateFailed() {
             synchronized (WifiModeController.this) {
@@ -80,6 +100,7 @@ public class WifiModeController {
                 currentIp = null;
             }
             if (log != null) log.error("WiFi", "AP mode FAILED — Group create failed");
+            notifyModeChanged();
         }
         @Override public void onNetworkStateChanged(NetworkInfo.DetailedState state) {
             if (state == NetworkInfo.DetailedState.CONNECTED) {
@@ -133,9 +154,10 @@ public class WifiModeController {
         currentIp   = null;
         boolean ok = apManager.enableAp(true);
         if (ok) {
-            // We don't know AP is up yet — wait for GROUP_CREATE_SUCCESS
-            // Keep mode=OFF until onGroupCreated fires; this prevents UI from
-            // showing AP-ready prematurely.
+            // We don't know AP is up yet — wait for GROUP_CREATE_SUCCESS.
+            // mode stays OFF so UI never claims AP-ready prematurely, but
+            // apRequested lets onDirectEnabled() know this GO is ours.
+            apRequested = true;
             if (log != null) log.info("WiFi", "AP enable sequence started — waiting for DIRECT_STATE_ENABLED → startGo");
         } else {
             if (log != null) log.error("WiFi", "AP enable sequence FAILED (DirectManager unavailable or Wifi off)");
@@ -151,6 +173,7 @@ public class WifiModeController {
             currentSsid = ssid;
             currentIp   = IpAddressProvider.getCurrentWifiIp(context);
             if (log != null) log.info("WiFi", "STA connected SSID='" + ssid + "' IP=" + currentIp);
+            notifyModeChanged();
         } else {
             if (log != null) log.error("WiFi", "STA connect FAILED ssid=" + ssid);
         }
@@ -165,6 +188,7 @@ public class WifiModeController {
             currentSsid = ssid;
             currentIp   = IpAddressProvider.getCurrentWifiIp(context);
             if (log != null) log.info("WiFi", "STA WPA connected SSID='" + ssid + "' IP=" + currentIp);
+            notifyModeChanged();
         } else {
             if (log != null) log.error("WiFi", "STA WPA connect FAILED ssid=" + ssid);
         }
@@ -183,9 +207,11 @@ public class WifiModeController {
                 break;
         }
         mode = Mode.OFF;
+        apRequested = false;
         currentSsid = null;
         currentIp   = null;
         if (log != null) log.info("WiFi", prevMode + " → OFF");
+        notifyModeChanged();
     }
 
     /** Start the broadcast monitor — call from Service.onCreate or Activity.onResume. */

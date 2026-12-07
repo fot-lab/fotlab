@@ -67,6 +67,11 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_6
         targetCompatibility JavaVersion.VERSION_1_6
+        // Dalvik on API 10 (class major 50) accepts Java 6 bytecode natively.
+        // D8 desugaring would insert compatibility shim classes that may not
+        // play well with Sony's OEM ROM on ILCE-7. Disabling keeps the DEX
+        // output as close to pure Java 6 as possible.
+        coreLibraryDesugaringEnabled false
     }
 
     // --- Product flavors: one per Sony camera model ---

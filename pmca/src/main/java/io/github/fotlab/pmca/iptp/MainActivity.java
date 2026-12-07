@@ -24,15 +24,14 @@ import io.github.fotlab.pmca.wifi.WifiModeController;
  * Main Activity — binds {@link PmcBridgeService}, observes
  * {@link ServerLog}, and renders status + log UI.
  *
- * <p>Lifecycle vs Service:
- *   - onCreate → setContentView + bindService + startService (START_STICKY)
- *   - onResume → refresh status dots from Service state
- *   - onDestroy → unbindService (but DON'T stopService — bridge keeps running
- *     for client PTP sessions even if Activity is gone)
+ * <p>Lifecycle vs Service — fully explicit, no background drain:
+ *   - onCreate → setContentView + startService + bindService
+ *   - onResume → PMCA AppInfo broadcast + refresh status dots
+ *   - onDestroy / STOP ALL / back key → unbind + stopService, which drives
+ *     PmcBridgeService.onDestroy() to release PTP/mDNS/WiFi/APO/notification
  *
- * <p>Why not stop the Activity killing the Service? Because the whole point
- * of startForeground() + START_STICKY is to survive Activity transitions.
- * Activity = dashboard; Service = persistent bridge.
+ * <p>The Service is START_NOT_STICKY: it runs only while this Activity is
+ * alive. Activity = dashboard, Service = bridge, both end together.
  */
 public class MainActivity extends Activity {
 
@@ -109,20 +108,43 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // PMCA lifecycle parity — every PMCADemo Activity calls
+        // BaseActivity.notifyAppInfo() on resume. Announce our package and
+        // Activity to DAConnectionManagerService the same way.
+        notifyPmcaAppInfo();
         refreshStatus();
+    }
+
+    /**
+     * PMCA lifecycle parity with PMCADemo BaseActivity.notifyAppInfo().
+     *
+     * <p>Broadcasts the running package and Activity class on resume so
+     * DAConnectionManagerService sees the same AppInfoReceive signal it gets
+     * from PMCADemo. Best-effort: non-PMCA devices simply ignore the intent.
+     */
+    private void notifyPmcaAppInfo() {
+        try {
+            Intent intent = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
+            intent.putExtra("package_name", getComponentName().getPackageName());
+            intent.putExtra("class_name", getComponentName().getClassName());
+            sendBroadcast(intent);
+        } catch (Throwable ignored) {
+            // Non-fatal — only Sony PMCA devices have this framework.
+        }
     }
 
     @Override
     protected void onDestroy() {
-        // Remove observer + unbind — but DO NOT stopService. Bridge keeps
-        // running because it is the foreground Service.
-        if (service != null) {
+        // Explicit release: unbind first, then stop the Service so its
+        // onDestroy() tears down PTP/mDNS/WiFi/APO/log/foreground notification.
+        if (service != null && logListener != null) {
             service.getLog().removeListener(logListener);
         }
         if (bound) {
             unbindService(serviceConnection);
             bound = false;
         }
+        stopService(new Intent(this, PmcBridgeService.class));
         super.onDestroy();
     }
 
@@ -281,10 +303,10 @@ public class MainActivity extends Activity {
     }
 
     private void stopAll() {
-        if (service == null) return;
-        service.stopMdns();
-        service.getWifiController().stopAll();
-        refreshStatus();
+        // STOP ALL means all: stopService() drives PmcBridgeService.onDestroy()
+        // which tears down PTP, mDNS, WiFi, APO override, log and notification.
+        stopService(new Intent(this, PmcBridgeService.class));
+        finish();
     }
 
     // ========================================================================
@@ -314,7 +336,11 @@ public class MainActivity extends Activity {
                 // UI navigation — rely on View focus system once we have real layout
                 break;
             case SELECT:
+                break;
             case BACK:
+                // Camera trash/back key exits the app, as in PMCADemo.
+                // finish() drives onDestroy() → explicit Service release.
+                finish();
                 break;
             case TOGGLE_PTP_SERVER: togglePtp(); break;
             case TOGGLE_WIFI_MODE:  startAp(); break;

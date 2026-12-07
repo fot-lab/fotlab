@@ -89,8 +89,12 @@ public class MdnsAnnouncer {
         }
 
         try {
-            socket = new DatagramSocket(MDNS_PORT);
+            // SO_REUSEADDR must be set BEFORE bind(); the one-arg constructor
+            // binds immediately, so setting it afterwards was a no-op. On a
+            // Sony camera another mDNS responder may already hold UDP/5353.
+            socket = new DatagramSocket(null);
             socket.setReuseAddress(true);
+            socket.bind(new java.net.InetSocketAddress(MDNS_PORT));
             socket.setBroadcast(true);
         } catch (SocketException ioe) {
             if (log != null) log.error("mDNS", "failed to bind UDP/" + MDNS_PORT + ": " + ioe.getMessage());

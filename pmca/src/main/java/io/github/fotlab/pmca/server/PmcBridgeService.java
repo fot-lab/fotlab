@@ -40,7 +40,8 @@ import io.github.fotlab.pmca.wifi.WifiModeController;
  *   - {@link #onCreate} — instantiate subsystems, build notification.
  *   - {@link #onStartCommand} — startForeground + start PTP thread + start mDNS.
  *   - {@link #onBind} — return BridgeBinder for the Activity.
- *   - {@link #onDestroy} — tear down PTP thread, mDNS, WiFi, call stopForeground.
+ *   - {@link #onDestroy} — tear down PTP thread, mDNS, WiFi, restore the
+ *     camera's auto-power-off setting, call stopForeground.
  *
  * <p>Threads:
  *   - Main thread: Service lifecycle + Binder replies (fast).
@@ -74,6 +75,9 @@ public class PmcBridgeService extends Service {
 
     private ServerLog log;
 
+    /** True while APO is suppressed; prevents duplicate lifecycle broadcasts. */
+    private boolean apoDisabled = false;
+
     private final IBinder binder = new BridgeBinder();
     private boolean running = false;
 
@@ -97,6 +101,14 @@ public class PmcBridgeService extends Service {
         mdnsAnnouncer.setLog(log);
         wifiController = new WifiModeController(this);
         wifiController.setLog(log);
+        wifiController.setModeListener(new WifiModeController.ModeListener() {
+            @Override public void onModeChanged(WifiModeController.Mode mode) {
+                // APO is suppressed ONLY while our own WiFi Direct AP is up —
+                // same scope as PMCADemo WifiActivity. Never disable it for
+                // STA or idle: that would keep the camera awake for no reason.
+                setAutoPowerOffEnabled(mode != WifiModeController.Mode.AP);
+            }
+        });
         wifiController.startMonitoring();   // register DirectManager + WifiManager receivers
 
         log.info("SYS", "Service created");
@@ -106,7 +118,7 @@ public class PmcBridgeService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (running) {
             log.debug("SYS", "onStartCommand (already running, skip)");
-            return START_STICKY;
+            return START_NOT_STICKY;
         }
         running = true;
 
@@ -130,7 +142,10 @@ public class PmcBridgeService extends Service {
         // via WifiModeController after the user picks a mode.
 
         updateNotification("PTP/IP bridge running — waiting for WiFi + clients");
-        return START_STICKY;
+        // Explicit lifecycle: this Service is started/stopped by MainActivity
+        // and ExitCompletedReceiver. START_STICKY would resurrect it after a
+        // kill and leave the camera awake with no UI — don't do that.
+        return START_NOT_STICKY;
     }
 
     @Override
@@ -147,8 +162,10 @@ public class PmcBridgeService extends Service {
 
         if (ptpThread != null) ptpThread.interrupt();
         mdnsAnnouncer.stop();
+        wifiController.setModeListener(null); // avoid APO chatter during teardown
         wifiController.stopAll();
         wifiController.stopMonitoring();   // unregister all Wifi/Direct receivers
+        setAutoPowerOffEnabled(true);      // always hand APO back to the camera
 
         // Close SD card log last — this is where the shutdown line is written
         log.closeSdCardLog();
@@ -156,6 +173,24 @@ public class PmcBridgeService extends Service {
         stopForeground(true);
         running = false;
         super.onDestroy();
+    }
+
+    // ========================================================================
+    // PMCA auto-power-off (APO) — exact protocol from PMCADemo BaseActivity
+    // ========================================================================
+
+    /**
+     * Sends the same {@code DAConnectionManagerService.apo} broadcast as
+     * PMCADemo. Callers are the AP mode transition and Service teardown only.
+     * State flag keeps this idempotent — no broadcast when unchanged.
+     */
+    private synchronized void setAutoPowerOffEnabled(boolean enable) {
+        if (!apoDisabled == enable) return;
+        Intent intent = new Intent("com.android.server.DAConnectionManagerService.apo");
+        intent.putExtra("apo_info", enable ? "APO/NORMAL" : "APO/NO");
+        sendBroadcast(intent);
+        apoDisabled = !enable;
+        if (log != null) log.info("PMCA", "auto power-off " + (enable ? "NORMAL" : "NO"));
     }
 
     // ========================================================================

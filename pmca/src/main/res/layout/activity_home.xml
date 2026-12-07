@@ -112,7 +112,6 @@
             android:text=""
             android:textColor="#00FF00"
             android:textSize="11dip"
-            android:fontFamily="monospace"
             android:padding="4dip"/>
     </ScrollView>
 

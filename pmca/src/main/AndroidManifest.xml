@@ -2,43 +2,67 @@
 <!--
   pmca/src/main/AndroidManifest.xml
   Compatible with Android 2.3.7 (API Level 10).
-  All permissions listed here exist since API 1.
+
+  Permission set is the subset of PMCADemo (com.github.ma1co.pmcademo)
+  permissions we actually use. All declared permissions exist since API 1.
+
+  PMCA lifecycle parity with PMCADemo — static comparison only; we have no
+  on-device evidence that any single missing receiver causes a system crash:
+    - BootCompletedReceiver / ExitCompletedReceiver use the exact
+      com.android.server.DAConnectionManagerService.* actions and the
+      uppercase ANDROID.INTENT.CATEGORY.DEFAULT category.
+    - MainActivity.onResume() broadcasts AppInfoReceive with
+      package_name + class_name, as PMCADemo BaseActivity does.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.fotlab.pmca.iptp">
 
-    <!-- ==========================================
-         WiFi (AP + STA) — API 1+
-         ========================================== -->
+    <!-- WiFi — API 1+ (AP mode via Sony DirectManager, STA via WifiManager) -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- ==========================================
-         Network sockets — API 1+
-         ========================================== -->
+    <!-- Network sockets for PTP/IP (TCP 15740) and mDNS (UDP 5353) — API 1+ -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- ==========================================
-         Storage (DCIM read) — WRITE_EXTERNAL_STORAGE
-         exists since API 1, READ_EXTERNAL_STORAGE added
-         API 16 but API 10 apps can still use it.
-         ========================================== -->
+    <!-- DCIM filesystem read + log append on SD card — API 1+ -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
-
-    <!-- ==========================================
-         Sony PMCA optional features (no-op on
-         non-PMCA devices; declared optional so the
-         APK still installs on generic Android 2.3).
-         ========================================== -->
-    <uses-feature android:name="com.sony.wifi.direct" android:required="false" />
-    <uses-feature android:name="com.sony.scalar" android:required="false" />
 
     <application
         android:label="iPTP"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 
+        <!-- =========================================
+             PMCA framework lifecycle receivers
+             ========================================= -->
+
+        <!--
+          PMCA lifecycle parity: BootCompleted.
+          PMCADemo declares this receiver with the same action/category.
+          The handler only logs; the declaration is the observable surface.
+        -->
+        <receiver android:name=".pmca.BootCompletedReceiver">
+            <intent-filter>
+                <action android:name="com.android.server.DAConnectionManagerService.BootCompleted" />
+                <category android:name="ANDROID.INTENT.CATEGORY.DEFAULT" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+          PMCA lifecycle parity: ExitCompleted.
+          PMCADemo kills its process here to release a WebView DB. We instead
+          stop our foreground Service so its onDestroy() releases PTP/mDNS/
+          WiFi Direct and restores the camera's auto-power-off setting.
+        -->
+        <receiver android:name=".pmca.ExitCompletedReceiver">
+            <intent-filter>
+                <action android:name="com.android.server.DAConnectionManagerService.ExitCompleted" />
+                <category android:name="ANDROID.INTENT.CATEGORY.DEFAULT" />
+            </intent-filter>
+        </receiver>
+
+        <!-- =========================================
+             Activity
+             ========================================= -->
         <activity
             android:name=".MainActivity"
             android:label="iPTP">
@@ -51,10 +75,9 @@
         <!--
           PmcBridgeService — foreground Service that owns PTP/IP + mDNS + WiFi.
           startForeground() on API 10 pins the Service in ActivityManager so
-          the low-memory killer won't touch it. onStartCommand returns
-          START_STICKY so Android restarts it if killed while Activity is gone.
-          No android:exported on API 10 (defaults true, but we don't have any
-          external intents targeting this Service — only this Activity binds).
+          the low-memory killer won't touch it while the UI is alive. It is
+          START_NOT_STICKY and stopped explicitly by MainActivity / ExitCompleted:
+          no silent restart, no background battery drain.
         -->
         <service
             android:name=".server.PmcBridgeService"
