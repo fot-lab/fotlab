@@ -1,0 +1,128 @@
+# =============================================================================
+# Orchestrator for the pmca small app — STANDALONE, NO SHARED TOOLCHAIN.
+# =============================================================================
+#
+# pmca is an **independent Gradle project** under pmca/. It has AGP 2.2.3 +
+# compileSdk 10 + JDK 8 + Gradle 2.14.1 — the opposite of what the main fotlab
+# Build workflow uses. We deliberately do NOT reuse build_gradle.yaml because
+# it hard-binds toolchain versions (JDK 17, API 36, Gradle 8.14.5) that are
+# mutually exclusive with pmca's toolchain.
+#
+# This workflow does everything inline under the pmca/ directory:
+#   1. JDK 8 (Temurin 8)
+#   2. Android SDK platform 10 + build-tools 25.0.2
+#   3. Gradle 2.14.1 (via the wrapper committed in pmca/gradle/wrapper/)
+#   4. ./gradlew assembleIlce7m1Debug (ilce7m2 variants are filtered out)
+#   5. Upload APK + logs
+#
+# Directory context for every Gradle invocation: **always pmca/**, never repo
+# root. The pmca/ directory is its own Gradle root with a settings.gradle and
+# build.gradle. Running Gradle from repo root would find only the main project
+# (which no longer includes pmca) and error.
+#
+# =============================================================================
+
+name: pmca Build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pmca/**'
+      - '.github/workflows/pmca_build.yaml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'pmca/**'
+      - '.github/workflows/pmca_build.yaml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: pmca APK
+    runs-on: ubuntu-26.04
+    env:
+      # pmca toolchain — pinned, DO NOT touch without updating toolchain-ilce7m1.md
+      # -----------------------------------------------------------------------------
+      PMCA_JAVA_VERSION:    '8'                    # AGP 2.2.3 crashes on JDK 9+
+      PMCA_DISTRIBUTION:    temurin
+      PMCA_ANDROID_API:     '10'                   # Android 2.3.7 / API Level 10
+      PMCA_BUILD_TOOLS:     '25.0.2'               # last Build Tools that supports API 10
+      PMCA_GRADLE_VERSION:  '2.14.1'               # AGP 2.2.3 requires Gradle 2.14.x
+      PMCA_DIR:             'pmca'                 # working dir; DO NOT change
+      PMCA_TASK:            'assembleIlce7m1Debug' # ilce7m2 is variant-filtered out
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      # ---------- pmca's own toolchain (isolation from fotlab root) ----------
+
+      - name: Install JDK 8 (pmca)
+        uses: ./.github/actions/install_jdk
+        with:
+          java-version: ${{ env.PMCA_JAVA_VERSION }}
+          distribution: ${{ env.PMCA_DISTRIBUTION }}
+
+      - name: Locate Android SDK
+        uses: ./.github/actions/locate_sdk
+
+      # Install API 10 + Build Tools 25.0.2. These are **not** on the runner
+      # by default — the fotlab root project uses API 36 and 36.0.0. The
+      # pmca toolchain is additive, not a replacement.
+      - name: Install Android SDK (pmca — API 10)
+        uses: ./.github/actions/install_sdk
+        with:
+          android-home: ${{ env.ANDROID_HOME }}
+          api-level: ${{ env.PMCA_ANDROID_API }}
+          build-tools: ${{ env.PMCA_BUILD_TOOLS }}
+
+      # Gradle Wrapper is already committed in pmca/gradle/wrapper/. But pmca
+      # has no gradlew shell script or gradlew.bat — we commit the wrapper
+      # properties and let setup-gradle download Gradle 2.14.1 directly.
+      - name: Set up Gradle 2.14.1 (pmca)
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: ${{ env.PMCA_GRADLE_VERSION }}
+          validate-wrappers: false
+
+      # ---------- Build ----------
+
+      # IMPORTANT: run Gradle from pmca/, NOT from repo root. pmca/ is its own
+      # Gradle root. Repo root's settings.gradle.kts explicitly does NOT include
+      # pmca (it was removed as a submodule — see root settings.gradle.kts).
+      - name: Run Gradle (pmca)
+        run: |
+          set -o pipefail
+          cd "$GITHUB_WORKSPACE/${PMCA_DIR}"
+          gradle --no-daemon --stacktrace "$PMCA_TASK" 2>&1 | tee "$GITHUB_WORKSPACE/build-log.txt"
+        shell: bash
+
+      # ---------- Uploads ----------
+
+      - name: Upload APK artifact
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pmca-debug-apks
+          path: pmca/build/outputs/apk/ilce7m1/debug/*.apk
+          retention-days: 1
+          if-no-files-found: warn
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pmca-build.log
+          path: build-log.txt
+          retention-days: 7
+          if-no-files-found: warn

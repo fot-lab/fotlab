@@ -1,0 +1,76 @@
+# Builds the android-pmca-toolchain Docker image (JDK 8 + Android SDK Platform 10
+# + Build Tools 25.0.2) and publishes it to GitHub Container Registry (GHCR).
+# This image is consumed by pmca_build.yaml, which runs inside the container to
+# compile the ilce7m1 flavor — a Sony ILCE-7 (PMCA) device running Android 2.3.7
+# / API Level 10, incompatible with the main app's AGP 8.x / JDK 17 toolchain.
+#
+# Gating: runs ONLY when pmca/docker-toolchain/** or this file changes. Ordinary
+# pmca source edits never rebuild the image; pmca_build.yaml pulls the cached
+# tag from GHCR anonymously (public package, no token needed on the consumer).
+#
+# Published as ghcr.io/<owner>/android-pmca-toolchain:<tag>. The `api-10` tag
+# mirrors the SDK Platform version the image carries; `main` and commit SHA are
+# also pushed for traceability. Package visibility is public — pull is anonymous.
+
+name: Android PMCA Toolchain
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'pmca/docker-toolchain'
+      - 'pmca/docker-toolchain/**'
+      - '.github/workflows/docker-pmca-toolchain.yaml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'pmca/docker-toolchain'
+      - 'pmca/docker-toolchain/**'
+      - '.github/workflows/docker-pmca-toolchain.yaml'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    name: Build & push android-pmca-toolchain (GHCR)
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          # No submodules needed — the toolchain lives directly in pmca/docker-toolchain.
+          submodules: false
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Extract image metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/android-pmca-toolchain
+          tags: |
+            type=raw,value=api-10,enable=${{ github.ref == 'refs/heads/main' }}
+            type=ref,event=branch
+            type=sha
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: pmca/docker-toolchain
+          file: pmca/docker-toolchain/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
