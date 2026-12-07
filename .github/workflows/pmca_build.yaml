@@ -159,7 +159,7 @@ jobs:
             echo "RELEASE_STORE_PASSWORD=$KEYSTORE_PASS"
             echo "RELEASE_KEY_ALIAS=$KEY_ALIAS"
             echo "RELEASE_KEY_PASSWORD=$KEY_PASS"
-          } > "$GITHUB_WORKSPACE/keystore.properties"
+          } > "$GITHUB_WORKSPACE/pmca/keystore.properties"
 
       # Gradle is preinstalled in the image (7.6.4). Run from pmca/, never root.
       - name: Run Gradle (pmca)
