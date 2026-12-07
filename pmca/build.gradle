@@ -1,0 +1,112 @@
+// =============================================================================
+// pmca/build.gradle — AGP 2.2.3, compileSdk 10, Java 1.6
+// =============================================================================
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+        // jcenter() has been shut down. Use jitpack for GitHub-hosted libs.
+        maven { url 'https://jitpack.io' }
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:2.2.3'
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+        maven { url 'https://jitpack.io' }
+    }
+}
+
+apply plugin: 'com.android.application'
+
+android {
+
+    // --- SDK ---
+    compileSdkVersion 10
+    buildToolsVersion "25.0.2"
+
+    // --- App identity ---
+    defaultConfig {
+        applicationId "io.github.fotlab.pmca.iptp"
+        minSdkVersion 10
+        targetSdkVersion 10
+        versionCode 1
+        versionName "0.1.0"
+    }
+
+    // --- Java compatibility (MUST be 1.6 for Android 2.3.7) ---
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_6
+        targetCompatibility JavaVersion.VERSION_1_6
+    }
+
+    // --- Product flavors: one per Sony camera model ---
+    flavorDimensions "camera"
+
+    productFlavors {
+        ilce7m1 {
+            dimension "camera"
+            applicationIdSuffix ".ilce7m1"
+            versionSuffix "-ilce7m1"    // AGP 2.x API (not versionNameSuffix)
+        }
+        ilce7m2 {
+            dimension "camera"
+            applicationIdSuffix ".ilce7m2"
+            versionSuffix "-ilce7m2"
+            // PLACEHOLDER — do not ship yet
+        }
+    }
+
+    // --- Exclude ilce7m2 variants from every build type ---
+    variantFilter { variant ->
+        def flavorNames = variant.flavors.collect { it.name }
+        if (flavorNames.contains("ilce7m2")) {
+            setIgnore(true)
+        }
+    }
+
+    // --- Build types ---
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    // --- No MultiDex needed on API 10 ---
+    // multiDexEnabled is not available in AGP 2.2.3 API surface
+
+    // --- Source sets ---
+    sourceSets {
+        main {
+            manifest.srcFile 'src/main/AndroidManifest.xml'
+            java.srcDirs     = ['src/main/java']
+            // Kotlin (.kt) is NOT compiled here; AGP 2.2.3 has no kotlin-android plugin applied
+            resources.srcDirs = ['src/main/res']
+            aidl.srcDirs    = ['src/main/aidl']
+        }
+        ilce7m1 {
+            // Per-flavor overrides live under src/ilce7m1/java/
+        }
+        ilce7m2 {
+        }
+    }
+}
+
+dependencies {
+    // OpenMemories Framework stubs — Sony PMCA API compile-time shim
+    // (ScalarInput, DirectManager, DisplayManager, WifiManager)
+    // Resolved via jitpack; compile-only, stubs are not packaged in the APK.
+    compileOnly 'com.github.ma1co.OpenMemories-Framework:stubs:-SNAPSHOT'
+
+    // Lightweight HTTP server (used by PTP/IP server transport layer as reference)
+    // PMCADemo already uses this; pure Java, works on Java 6.
+    compile 'org.nanohttpd:nanohttpd:2.3.1'
+}

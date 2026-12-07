@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  pmca/src/main/AndroidManifest.xml
+  Compatible with Android 2.3.7 (API Level 10).
+  All permissions listed here exist since API 1.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.fotlab.pmca.iptp">
+
+    <!-- ==========================================
+         WiFi (AP + STA) — API 1+
+         ========================================== -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- ==========================================
+         Network sockets — API 1+
+         ========================================== -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- ==========================================
+         Storage (DCIM read) — WRITE_EXTERNAL_STORAGE
+         exists since API 1, READ_EXTERNAL_STORAGE added
+         API 16 but API 10 apps can still use it.
+         ========================================== -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+
+    <!-- ==========================================
+         Sony PMCA optional features (no-op on
+         non-PMCA devices; declared optional so the
+         APK still installs on generic Android 2.3).
+         ========================================== -->
+    <uses-feature android:name="com.sony.wifi.direct" android:required="false" />
+    <uses-feature android:name="com.sony.scalar" android:required="false" />
+
+    <application
+        android:label="FotLab PMCA"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:label="FotLab PMCA">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+    </application>
+
+</manifest>

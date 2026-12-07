@@ -1,0 +1,24 @@
+// =============================================================================
+// PMCA — Independent Gradle Project (DO NOT MERGE with fotlab root)
+// =============================================================================
+// This pmca/ directory is a fully independent Gradle project for the Sony
+// PMCA bridge app. It is NOT a submodule of the parent fotlab/ root project.
+//
+// Reason: ilce7m1 flavor targets Android 2.3.7 (API Level 10). The parent
+// project uses AGP 8.7.3 which hard-enforces minSdk >= 21 and Java 17.
+// Neither version can coexist in one Gradle multi-project build.
+//
+// Toolchain pin:
+//   AGP             2.2.3    (latest that supports compileSdk 10)
+//   Gradle Wrapper  2.14.1   (AGP 2.2.x requirement)
+//   JDK             8        (Temurin 8 — AGP 2.x crashes on JDK 11+)
+//   compileSdk      10       (android-10.jar)
+//   buildTools      25.0.2   (last Build Tools that targets platform 10)
+//   Java source     1.6
+//
+// Build from this directory only:
+//   cd pmca
+//   JAVA_HOME=/path/to/jdk8 ./gradlew assembleIlce7m1Debug
+// =============================================================================
+
+rootProject.name = "pmca"
