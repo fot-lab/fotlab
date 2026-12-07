@@ -233,21 +233,30 @@ IpAddressProvider.java   → 删除
 | 阶段 | 修复前（commit `917a547`） | 修复后（commit `0999a53`） |
 |---|---|---|
 | 安装 APK | ✅ 成功 | ✅ 成功 |
-| App 自动启动 | 🔴 **system_server native crash → 相机强制重启** | ✅ **正常启动，UI 渲染正常** |
-| DisplayManager.setColorDepth(ABGR8888) | 未调用 | ✅ 正常执行 |
-| DirectManager 广播注册 | 未调用 | ✅ 5 个 receiver 注册正常 |
-| 按键交互 | 未验证 | ✅ SELECT / NAV / BACK 正常 |
-| Activity 生命周期 | 未验证 | ✅ onResume → onPause → onDestroy 正常 |
-| App 退出 | 未验证 | ✅ ExitCompletedReceiver → killProcess 正常 |
+| App 自动启动 | 🔴 **system_server native crash → 相机强制重启** | ✅ **正常启动，无重启** |
+| UI 渲染 | 未验证 | ✅ 两个 TextView 正常（status line + log 滚屏） |
+| DisplayManager.setColorDepth(ABGR8888) | 未调用 | ✅ 无 crash，但未视觉验证位深切换效果 |
+| WifiModeController / DirectManager | 未调用 | ❌ **未开启 WiFi Direct 路径**（UI 无触发入口） |
+| PTP/IP server | 未调用 | ❌ 未验证 |
+| mDNS 广播 | 未调用 | ❌ 未验证 |
+| 按键交互 | 未验证 | ⚠️ SELECT/NAV/BACK 映射已就绪，但 WiFi off → SELECT 开 AP 路径未测 |
+| Activity 生命周期 | 未验证 | ✅ 物理退出后可正常重进（onPause/onDestroy 无 crash） |
+| App 退出 | 未验证 | ⚠️ ExitCompletedReceiver 已注册，但未主动触发验证 killProcess |
 
-### 验证结论 — 4 条根因假设全部闭环
+### 验证结论 — 根因假设闭环状态
 
 | # | 修复项 | 假设 | 验证结果 |
 |---|---|---|---|
-| 1 | 删除 `PmcBridgeService.java` + Service/Binder/startService/bindService | Service 机制 PMCA 不接受 → system_server crash | ✅ 删后不再重启 |
-| 2 | 删除 `WifiManager` / `WifiInfo` / `SupplicantState` / `NetworkInfo` 全部调用 | Android WiFi API PMCA 不暴露 → 调用时 native crash | ✅ 删后不再重启 |
-| 3 | 删除 `Button` / `ScrollView` / `LinearLayout`，纯 `RelativeLayout` + `TextView` | PMCA 阉割 Android widget 支持 | ✅ PMCADemo 只用这两个，UI 渲染正常 |
-| 4 | 删除 `Environment.getExternalStorageDirectory()`，放弃 SD 卡日志 | PMCA Environment 行为未知 | ✅ RAM ring buffer 足够 |
+| 1 | 删除 `PmcBridgeService.java` + Service/Binder/startService/bindService | Service 机制 PMCA 不接受 → system_server crash | ✅ **闭环** — 删后不再重启 |
+| 2 | 删除 `WifiManager` / `WifiInfo` / `SupplicantState` / `NetworkInfo` | Android WiFi API PMCA 不暴露 | ✅ **闭环** — 删后不再重启 |
+| 3 | 删除 `Button` / `ScrollView` / `LinearLayout` | PMCA widget 阉割 | ✅ **闭环** — 纯 TextView + RelativeLayout 渲染正常 |
+| 4 | 删除 `Environment.getExternalStorageDirectory()`，放弃 SD 卡日志 | PMCA Environment 行为未知 | ✅ **闭环** — RAM ring buffer 足够 |
+
+### 核心结论
+
+**死机重启问题根因已闭环** — 删除 Service 组件声明 + Android WiFi API 调用后，DAConnectionManagerService 与 App 生命周期握手不再触发 system_server crash。
+
+**WiFi Direct / PTP/IP / mDNS / 按键交互均未验证** — 当前 App 只有 UI 渲染层 + Activity 生命周期层跑通，所有子系统（WiFi、PTP、mDNS）尚未在真机上实际调用。后续调通 WiFi Direct 路径后再补充验证记录。
 
 ### 关键证据链
 
