@@ -73,7 +73,12 @@ sealed class CameraDevice {
         val dlnaControlUrl: String? = null,
         /** Full URL to the Sony XPushList SOAP control endpoint, when the device declares it. */
         val pushControlUrl: String? = null,
-        /** Upper-layer protocol; defaults to PTP/IP, may be HTTP_SONY or DLNA. */
+        /**
+         * Upper-layer protocol of this particular link. One host may expose
+         * several links (PTP/IP, Sony HTTP, DLNA); each gets its own device and
+         * therefore its own discovery card. Together with [host] and [port] this
+         * is the link identity — see [id].
+         */
         val transportKind: TransportKind = TransportKind.PTP,
         /** Capability-derived transfer model; UNKNOWN keeps the legacy fallback order. */
         val controlModel: CameraControlModel = CameraControlModel.UNKNOWN,
@@ -86,6 +91,7 @@ sealed class CameraDevice {
         /** Raw discovery response fragments from every bearer that answered this host, for diagnostics on connect failure. */
         val discoveryDump: List<String> = emptyList(),
     ) : CameraDevice() {
+        /** Composite key of one network link: the same IP can yield several cards. */
         override val id: String = "ip:$host:$port:$transportKind"
         override val displayName: String = friendlyName ?: model ?: manufacturer ?: host
         override val link: CameraLink = CameraLink.IP
@@ -107,7 +113,7 @@ data class DiscoveredIpDevice(
     val dlnaControlUrl: String? = null,
     /** Full URL to the Sony XPushList SOAP control endpoint, when declared. */
     val pushControlUrl: String? = null,
-    /** Upper-layer protocol negotiated at discovery time. */
+    /** Upper-layer protocol of this link; [host]+[port]+[transportKind] is the merge key. */
     val transportKind: TransportKind = TransportKind.PTP,
     /** Capability-derived transfer model; UNKNOWN keeps the legacy fallback order. */
     val controlModel: CameraControlModel = CameraControlModel.UNKNOWN,
@@ -120,3 +126,12 @@ data class DiscoveredIpDevice(
     /** One free-form block per discovery source, containing every header / record the camera sent — for diagnostics on connect failure. */
     val discoveryDump: List<String> = emptyList(),
 )
+
+/** Composite identity of one IP connection link, shared by both discovery probes. */
+internal data class IpLinkKey(
+    val host: String,
+    val port: Int,
+    val kind: TransportKind,
+)
+
+internal fun DiscoveredIpDevice.linkKey(): IpLinkKey = IpLinkKey(host, port, transportKind)

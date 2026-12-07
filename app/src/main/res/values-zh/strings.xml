@@ -264,6 +264,10 @@
     <string name="camera_source_mdns">mDNS</string>
     <string name="camera_source_usb">USB</string>
     <string name="camera_source_manual">手动</string>
+    <string name="camera_transport_ptp">PTP/IP</string>
+    <string name="camera_transport_http_sony">索尼 HTTP</string>
+    <string name="camera_transport_dlna">DLNA</string>
+    <string name="camera_transport_auto">自动</string>
     <string name="camera_label_storage">存储 %1$d</string>
     <string name="camera_label_size">%1$d B</string>
     <string name="camera_filter_all">全部</string>

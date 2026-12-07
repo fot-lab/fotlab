@@ -34,7 +34,7 @@ object MdnsProbe {
      * configured value; [DEFAULT_TIMEOUT_MS] is what a fresh install uses.
      */
     suspend fun probe(timeoutMs: Long = DEFAULT_TIMEOUT_MS): List<DiscoveredIpDevice> = withContext(Dispatchers.IO) {
-        val result = LinkedHashMap<String, DiscoveredIpDevice>()
+        val result = LinkedHashMap<IpLinkKey, DiscoveredIpDevice>()
         val window = timeoutMs.coerceAtLeast(1_000L)
         // The socket timeout never outlasts the window, so a short window really
         // does return in a short time rather than one socket timeout later.
@@ -59,7 +59,7 @@ object MdnsProbe {
                     }
                     val host = packet.address.hostAddress ?: continue
                     parseResponse(packet.data.copyOf(packet.length), host)
-                        .forEach { device -> result.putIfAbsent(device.host, device) }
+                        .forEach { device -> result.putIfAbsent(device.linkKey(), device) }
                 }
             }
         } finally {
@@ -175,6 +175,7 @@ object MdnsProbe {
                 name = displayName,
                 port = ports[instance] ?: PORT,
                 sources = listOf("mdns"),
+                transportKind = TransportKind.PTP,
                 manufacturer = BrandMatcher.matchFromNames(displayName, host),
                 discoveryDump = listOf(formatMdnsDump(instance, target, ports, addresses, SERVICE)),
             )

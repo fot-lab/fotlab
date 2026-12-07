@@ -87,7 +87,7 @@ object SsdpProbe {
     )
 
     suspend fun probe(): List<DiscoveredIpDevice> = withContext(Dispatchers.IO) {
-        val found = LinkedHashMap<String, DiscoveredIpDevice>()
+        val found = LinkedHashMap<IpLinkKey, DiscoveredIpDevice>()
         val socket = MulticastSocket().apply {
             soTimeout = SOCKET_TIMEOUT_MS
             setTimeToLive(4)
@@ -160,29 +160,34 @@ object SsdpProbe {
                 val contentSyncMode = description["X_ScalarWebAPI_ContentSync_Mode"]?.trim()?.ifBlank { null }
                 val controlModel = classifyControlModel(description, scalarServices, actionListUrl != null)
 
-                val existing = found[host]
-                val transportKind = transportKindFor(controlModel, actionListUrl, dlnaControlUrl, existing?.transportKind)
-                val merged = DiscoveredIpDevice(
-                    host = host,
-                    name = friendlyName.ifBlank { existing?.name.orEmpty() },
-                    manufacturer = manufacturer ?: existing?.manufacturer,
-                    model = modelName ?: existing?.model,
-                    sources = listOf("ssdp"),
-                    actionListUrl = actionListUrl ?: existing?.actionListUrl,
-                    dlnaControlUrl = dlnaControlUrl ?: existing?.dlnaControlUrl,
-                    pushControlUrl = pushControlUrl ?: existing?.pushControlUrl,
-                    transportKind = transportKind,
-                    controlModel = if (controlModel != CameraControlModel.UNKNOWN) {
-                        controlModel
-                    } else {
-                        existing?.controlModel ?: CameraControlModel.UNKNOWN
-                    },
-                    scalarServices = scalarServices.ifEmpty { existing?.scalarServices ?: emptySet() },
-                    defaultFunction = defaultFunction ?: existing?.defaultFunction,
-                    contentSyncMode = contentSyncMode ?: existing?.contentSyncMode,
-                    discoveryDump = listOf(formatSsdpDump(host, headers, description, SEARCH_TARGETS)),
-                )
-                found[host] = merged
+                // A single Description XML may advertise several bearers — a Sony
+                // camera can expose ScalarWebAPI and ContentDirectory side by side.
+                // Emit one record per advertised link instead of letting one kind
+                // win and silently hiding the others; both probes then merge by
+                // (host, port, kind), so mDNS PTP and SSDP DLNA stay separate cards.
+                val dump = listOf(formatSsdpDump(host, headers, description, SEARCH_TARGETS))
+                val port = 15740 // PTP/IP default; HTTP/DLNA endpoints carry their own port in their URLs
+                advertisedKinds(actionListUrl, description).forEach { kind ->
+                    val key = IpLinkKey(host, port, kind)
+                    val existing = found[key]
+                    found[key] = DiscoveredIpDevice(
+                        host = host,
+                        name = friendlyName.ifBlank { existing?.name.orEmpty() },
+                        manufacturer = manufacturer ?: existing?.manufacturer,
+                        model = modelName ?: existing?.model,
+                        port = port,
+                        sources = listOf("ssdp"),
+                        actionListUrl = actionListUrl ?: existing?.actionListUrl,
+                        dlnaControlUrl = dlnaControlUrl ?: existing?.dlnaControlUrl,
+                        pushControlUrl = pushControlUrl ?: existing?.pushControlUrl,
+                        transportKind = kind,
+                        controlModel = controlModelForKind(kind, controlModel, description),
+                        scalarServices = scalarServices.ifEmpty { existing?.scalarServices ?: emptySet() },
+                        defaultFunction = defaultFunction ?: existing?.defaultFunction,
+                        contentSyncMode = contentSyncMode ?: existing?.contentSyncMode,
+                        discoveryDump = existing?.discoveryDump?.plus(dump) ?: dump,
+                    )
+                }
             }
         } finally {
             socket.close()
@@ -231,23 +236,50 @@ object SsdpProbe {
         return CameraControlModel.UNKNOWN
     }
 
-    /** Translate the capability model into the existing coarse transport kind. */
-    private fun transportKindFor(
-        model: CameraControlModel,
+    /**
+     * Every independently connectable link this camera advertised. Keeping all
+     * of them (instead of picking a winner) is what lets one IP show several
+     * cards. A response with no recognised capability still gets one PTP record
+     * so legacy/manual-style discovery does not regress into an empty list.
+     */
+    private fun advertisedKinds(
         actionListUrl: String?,
-        dlnaControlUrl: String?,
-        existing: TransportKind?,
-    ): TransportKind = when (model) {
-        CameraControlModel.CONTENTS_TRANSFER,
-        CameraControlModel.SCALAR,
-        CameraControlModel.PAIRING,
-        CameraControlModel.CONTENTS_SYNC -> TransportKind.HTTP_SONY
-        CameraControlModel.DLNA_PULL, CameraControlModel.DLNA_PUSH -> TransportKind.DLNA
-        CameraControlModel.PTP_IP, CameraControlModel.PTP_SELECT_FUNCTION -> TransportKind.PTP
-        CameraControlModel.UNKNOWN -> when {
-            actionListUrl != null -> TransportKind.HTTP_SONY
-            dlnaControlUrl != null -> TransportKind.DLNA
-            else -> existing ?: TransportKind.PTP
+        description: Map<String, String>,
+    ): List<TransportKind> = buildList {
+        if (actionListUrl != null || description.containsKey("scalar_service_types")) {
+            add(TransportKind.HTTP_SONY)
+        }
+        if (description.containsKey("dlna_control_url") || description.containsKey("dlna_push_control_url")) {
+            add(TransportKind.DLNA)
+        }
+        if (description.containsKey("X_PTP_Versions") || description.containsKey("ptp_scpd_url")) {
+            add(TransportKind.PTP)
+        }
+        if (isEmpty()) add(TransportKind.PTP)
+    }.distinct()
+
+    /** The coarse control model belonging to one emitted link, not to the host as a whole. */
+    private fun controlModelForKind(
+        kind: TransportKind,
+        classified: CameraControlModel,
+        description: Map<String, String>,
+    ): CameraControlModel = when (kind) {
+        TransportKind.HTTP_SONY -> when (classified) {
+            CameraControlModel.CONTENTS_TRANSFER, CameraControlModel.SCALAR,
+            CameraControlModel.PAIRING, CameraControlModel.CONTENTS_SYNC -> classified
+            else -> CameraControlModel.SCALAR
+        }
+        TransportKind.DLNA -> if (description.containsKey("dlna_push_control_url")) {
+            CameraControlModel.DLNA_PUSH
+        } else {
+            CameraControlModel.DLNA_PULL
+        }
+        TransportKind.PTP -> when {
+            !description.containsKey("X_PTP_Versions") -> CameraControlModel.UNKNOWN
+            description["X_PTP_MediaServerSupport"]?.trim()?.let {
+                it == "1" || it.equals("true", ignoreCase = true) || it.equals("enable", ignoreCase = true)
+            } == true -> CameraControlModel.PTP_SELECT_FUNCTION
+            else -> CameraControlModel.PTP_IP
         }
     }
 

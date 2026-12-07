@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.fotlab.fotlab.R
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDevice
+import io.github.fotlab.fotlab.feature.camera.discovery.TransportKind
 import io.github.fotlab.fotlab.feature.camera.model.CameraEventCode
 import io.github.fotlab.fotlab.feature.camera.model.CameraLink
 import io.github.fotlab.fotlab.feature.camera.model.CameraQueueStates
@@ -942,6 +943,27 @@ fun CameraScreen() {
                                                                     label = { Text(stringResource(id = labelId)) },
                                                                 )
                                                             }
+                                                        }
+                                                        if (device is CameraDevice.Ip) {
+                                                            // One IP can now produce a card per link, so the
+                                                            // transport must be visible to tell them apart.
+                                                            val transportLabel = if (device.sources.size == 1 &&
+                                                                device.sources.first() == "manual"
+                                                            ) {
+                                                                R.string.camera_transport_auto
+                                                            } else {
+                                                                when (device.transportKind) {
+                                                                    TransportKind.PTP -> R.string.camera_transport_ptp
+                                                                    TransportKind.HTTP_SONY -> R.string.camera_transport_http_sony
+                                                                    TransportKind.DLNA -> R.string.camera_transport_dlna
+                                                                }
+                                                            }
+                                                            FilterChip(
+                                                                selected = false,
+                                                                onClick = {},
+                                                                enabled = false,
+                                                                label = { Text(stringResource(id = transportLabel)) },
+                                                            )
                                                         }
                                                         device.manufacturer?.let { brand ->
                                                             Text(

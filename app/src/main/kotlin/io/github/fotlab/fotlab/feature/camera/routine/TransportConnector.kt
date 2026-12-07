@@ -7,6 +7,7 @@ import io.github.fotlab.fotlab.feature.camera.action.TransportPath
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDevice
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDiscovery
 import io.github.fotlab.fotlab.feature.camera.discovery.SsdpProbe
+import io.github.fotlab.fotlab.feature.camera.discovery.TransportKind
 import io.github.fotlab.fotlab.feature.camera.model.CameraEvent
 import io.github.fotlab.fotlab.feature.camera.profile.CameraFamily
 import io.github.fotlab.fotlab.feature.camera.profile.CameraProfile
@@ -200,22 +201,17 @@ suspend fun connectDlnaContentDirectory(
 }
 
 /**
- * Try every plausible transport path for an IP camera in order:
- *   1. PTP/IP standard (CIPA type-12, port 15740 or discovery-reported port)
- *   2. PTP/IP Fuji WiFi (CIPA type-11, ports 55740/55741, extended init)
- *   3. Sony HTTP JSON-RPC — first the URL the camera advertised over SSDP,
- *      then Sony's canonical API port (10000)
- *   4. DLNA MediaServer ContentDirectory — first the controlURL discovery parsed
- *      out of the Description XML, then (when nothing was advertised, or that
- *      endpoint refused) the ContentDirectory service read off Sony's
- *      well-known MediaServer port 64321
+ * Connect the exact link represented by [device].
  *
- * The order is fixed and identical for every device — no per-model
- * special-casing. The first variant that opens successfully wins; every
- * failed attempt is appended to [errors] with the exact transport/URL
- * that was tried.
+ * A discovered card carries one [TransportKind]; only that link is attempted.
+ * Trying PTP on a DLNA-only camera (or HTTP on a PTP-only camera) cannot work
+ * when discovery already said which bearers exist — it just adds latency and
+ * hides the real error. Endpoint fallbacks *within* the discovered link stay:
+ * Sony's canonical `:10000/sony` URL for HTTP and the MediaServer description
+ * on `:64321` for DLNA.
  *
- * Returns the winning connection + identity; throws on final failure.
+ * A manually typed address has no discovery result to constrain the choice, so
+ * it alone keeps the legacy probe-all order (see [connectIpProbeAll]).
  */
 suspend fun connectIpWithFallback(
     device: CameraDevice.Ip,
@@ -229,10 +225,92 @@ suspend fun connectIpWithFallback(
     lastEvent: MutableStateFlow<CameraEvent?>,
     errors: MutableList<String>,
 ): Pair<ActiveConnection, PtpDeviceIdentity?> {
-    // Fixed attempt order for every device — no per-model special-casing.
-    // Trying each bearer is cheap and harmless; the first that opens wins
-    // and every failure is logged into [errors] for diagnostics.
-    //   1. PTP/IP standard  2. PTP/IP Fuji  3. Sony HTTP JSON-RPC  4. DLNA.
+    if (device.sources.size == 1 && device.sources.first() == "manual") {
+        return connectIpProbeAll(device, engine, profile, context, scope, ptpStdOnly,
+            onLinkBroken, onEvent, lastEvent, errors)
+    }
+
+    return when (device.transportKind) {
+        TransportKind.PTP -> {
+            // 55740/55741 is Fuji's type-11 WiFi init. Only use the extended
+            // handshake when discovery actually reported such a port.
+            val ptpProfile = if (device.port == 55740 || device.port == 55741) {
+                profile.copy(extendedInit = true)
+            } else {
+                profile
+            }
+            runCatching {
+                connectPtp(device, ptpProfile, context, scope, ptpStdOnly,
+                    onLinkBroken, onEvent, lastEvent)
+            }.getOrElse { error ->
+                errors.add("PTP/IP (port ${device.port}): ${error.message}")
+                throw CameraLinkException("PTP/IP (port ${device.port}) failed: ${error.message}")
+            }
+        }
+
+        TransportKind.HTTP_SONY -> {
+            val candidates = buildList {
+                device.actionListUrl?.let { add(it) }
+                add("http://${device.host}:10000/sony")
+            }.distinct()
+            for (baseUrl in candidates) {
+                runCatching {
+                    connectHttpSony(device, profile, context, baseUrl, scope, onLinkBroken)
+                }.onSuccess { return it to null }.onFailure {
+                    errors.add("Sony HTTP ($baseUrl): ${it.message}")
+                }
+            }
+            throw CameraLinkException("Sony HTTP failed:\n${errors.joinToString("\n")}")
+        }
+
+        TransportKind.DLNA -> {
+            device.dlnaControlUrl?.let { dlnaUrl ->
+                runCatching {
+                    connectDlnaContentDirectory(
+                        device, profile, context, dlnaUrl, scope, onLinkBroken,
+                        pushControlUrl = device.pushControlUrl,
+                    )
+                }.onSuccess { return it to null }.onFailure {
+                    errors.add("DLNA ContentDirectory ($dlnaUrl): ${it.message}")
+                }
+            }
+            // The camera advertised no control URL, or that endpoint refused.
+            // Sony MediaServer serves its Description XML on the port itself,
+            // so read the controlURL off :64321 rather than guessing the path.
+            val probed = runCatching { SsdpProbe.probeDlnaEndpoints(device.host) }.getOrNull()
+            if (probed != null) {
+                runCatching {
+                    connectDlnaContentDirectory(
+                        device, profile, context, probed.controlUrl, scope, onLinkBroken,
+                        pushControlUrl = probed.pushControlUrl ?: device.pushControlUrl,
+                    )
+                }.onSuccess { return it to null }.onFailure {
+                    errors.add("DLNA ContentDirectory (${probed.controlUrl}): ${it.message}")
+                }
+            } else if (device.dlnaControlUrl == null) {
+                errors.add(
+                    "DLNA ContentDirectory (port ${SsdpProbe.DLNA_PORT}): " +
+                        "no ContentDirectory service in the Description XML",
+                )
+            }
+            throw CameraLinkException("DLNA ContentDirectory failed:\n${errors.joinToString("\n")}")
+        }
+    }
+}
+
+/** Legacy probe-everything order, used only when the user typed a bare address. */
+private suspend fun connectIpProbeAll(
+    device: CameraDevice.Ip,
+    engine: CameraDiscovery,
+    profile: CameraProfile,
+    context: Context,
+    scope: CoroutineScope,
+    ptpStdOnly: Boolean,
+    onLinkBroken: (String) -> Unit,
+    onEvent: (CameraEvent) -> Unit,
+    lastEvent: MutableStateFlow<CameraEvent?>,
+    errors: MutableList<String>,
+): Pair<ActiveConnection, PtpDeviceIdentity?> {
     for (variant in listOf("ptp", "fuji", "http", "dlna")) {
         when (variant) {
             "ptp" -> runCatching {
@@ -266,7 +344,6 @@ suspend fun connectIpWithFallback(
             }
 
             "dlna" -> {
-                // 1. The endpoint the camera advertised in its Description XML.
                 device.dlnaControlUrl?.let { dlnaUrl ->
                     runCatching {
                         connectDlnaContentDirectory(
@@ -278,11 +355,6 @@ suspend fun connectIpWithFallback(
                     }
                 }
 
-                // 2. Nothing advertised (manual IP entry, or an SSDP answer whose
-                //    Description document was unreachable), or the advertised
-                //    endpoint refused. Sony MediaServer serves its Description XML
-                //    on the ContentDirectory port itself — 64321 — so read the
-                //    controlURL from there rather than guessing the SOAP path.
                 val probed = runCatching { SsdpProbe.probeDlnaEndpoints(device.host) }.getOrNull()
                 if (probed != null) {
                     runCatching {
