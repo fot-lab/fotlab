@@ -9,7 +9,9 @@ import android.net.wifi.SupplicantState;
 import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 
-import java.lang.reflect.Method;
+import com.sony.wifi.direct.DirectConfiguration;
+import com.sony.wifi.direct.DirectManager;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -21,57 +23,39 @@ import io.github.fotlab.pmca.server.ServerLog;
  * Replaces the six ad-hoc BroadcastReceivers PMCADemo registers in each
  * Activity with one well-documented, multi-caster object.
  *
- * <p>Four event categories:
+ * <p>All Sony API calls are strong-typed against the compileOnly stub:
+ *   - DirectManager.* action/extra/state constants
+ *   - DirectConfiguration cast from broadcast parcelable extras
+ *
+ * Four event categories:
  * <ul>
  *   <li>WifiManager state changes — enabling/enabled/disabling/disabled</li>
- *   <li>DirectManager state changes — DIRECT_STATE_ENABLING → DIRECT_STATE_ENABLED triggers
- *       {@link Listener#onDirectEnabled()} (who then calls {@link ApManager#startGroupOwner()})</li>
- *   <li>Group lifecycle — SUCCESS carries DirectConfiguration (ssid/psk/ip); FAILURE is terminal</li>
- *   <li>Station (client) connect/disconnect — we know an STA IP when it joins</li>
+ *   <li>DirectManager state changes — DIRECT_STATE_ENABLING → DIRECT_STATE_ENABLED
+ *       triggers {@link Listener#onDirectEnabled()} (caller then invokes
+ *       WifiModeController.startGroupOwner())</li>
+ *   <li>Group lifecycle — SUCCESS carries DirectConfiguration (ssid/psk); FAILURE is terminal</li>
+ *   <li>Station (client) connect/disconnect — we know an STA MAC when it joins</li>
  * </ul>
  *
- * <p>Usage:
- * <pre>
- *   monitor = new WifiStateMonitor(context);
- *   monitor.addListener(new WifiStateMonitor.Listener() {
- *       void onDirectEnabled() { apManager.startGroupOwner(); }
- *       void onGroupCreated(String ssid, String psk, String goIp) { ... }
- *       void onGroupCreateFailed() { ... }
- *   });
- *   monitor.start();   // register all receivers
- *   monitor.stop();    // unregister when Service/Activity tears down
- * </pre>
- *
  * <p>Thread safety: Listener callbacks fire on the Android main looper thread
- * (BroadcastReceiver dispatches there). The Activity or Service that owns
- * this monitor should not block inside callbacks — spawn a thread or use
- * Handler if you need to do heavy work (none of our callbacks are heavy).
+ * (BroadcastReceiver dispatches there). Callers should not block inside callbacks.
  */
 public class WifiStateMonitor implements Resource {
 
     // ========================================================================
-    // DirectManager broadcast actions — all from DirectManager static fields
+    // DirectManager constants — all from stub, no local duplication
     // ========================================================================
-    /** DIRECT_STATE_CHANGED_ACTION — DIRECT_STATE_ENABLING/ENABLED/... */
-    private static final String DIRECT_STATE_CHANGED        = "com.sony.wifi.direct.DIRECT_STATE_CHANGED_ACTION";
-    /** GROUP_CREATE_SUCCESS_ACTION — extra "direct_config" = DirectConfiguration Parcelable */
-    private static final String GROUP_CREATE_SUCCESS        = "com.sony.wifi.direct.GROUP_CREATE_SUCCESS_ACTION";
-    /** GROUP_CREATE_FAILURE_ACTION */
-    private static final String GROUP_CREATE_FAILURE        = "com.sony.wifi.direct.GROUP_CREATE_FAILURE_ACTION";
-    /** STA_CONNECTED_ACTION — extra "sta_addr" = String MAC */
-    private static final String STA_CONNECTED              = "com.sony.wifi.direct.STA_CONNECTED_ACTION";
-    /** STA_DISCONNECTED_ACTION — extra "sta_addr" = String MAC */
-    private static final String STA_DISCONNECTED           = "com.sony.wifi.direct.STA_DISCONNECTED_ACTION";
+    private static final String DIRECT_STATE_CHANGED   = DirectManager.DIRECT_STATE_CHANGED_ACTION;
+    private static final String GROUP_CREATE_SUCCESS   = DirectManager.GROUP_CREATE_SUCCESS_ACTION;
+    private static final String GROUP_CREATE_FAILURE   = DirectManager.GROUP_CREATE_FAILURE_ACTION;
+    private static final String STA_CONNECTED          = DirectManager.STA_CONNECTED_ACTION;
+    private static final String STA_DISCONNECTED       = DirectManager.STA_DISCONNECTED_ACTION;
 
-    /** Extra keys matching DirectManager constants */
-    private static final String EXTRA_DIRECT_STATE = "direct_state";
-    private static final String EXTRA_DIRECT_CONFIG = "direct_config";
-    private static final String EXTRA_STA_ADDR = "sta_addr";
+    private static final String EXTRA_DIRECT_STATE    = DirectManager.EXTRA_DIRECT_STATE;
+    private static final String EXTRA_DIRECT_CONFIG   = DirectManager.EXTRA_DIRECT_CONFIG;
+    private static final String EXTRA_STA_ADDR         = DirectManager.EXTRA_STA_ADDR;
 
-    /** DirectManager.DIRECT_STATE_ENABLED = 4 */
-    private static final int DIRECT_STATE_ENABLED = 4;
-    /** DirectManager.DIRECT_STATE_DISABLED = 1 */
-    private static final int DIRECT_STATE_DISABLED = 1;
+    private static final int DIRECT_STATE_ENABLED     = DirectManager.DIRECT_STATE_ENABLED;
 
     // ========================================================================
     // Listener interface — consumer of events
@@ -81,9 +65,9 @@ public class WifiStateMonitor implements Resource {
         void onWifiStateChanged(int state);
         void onNetworkStateChanged(NetworkInfo.DetailedState state);
         void onDirectStateChanged(int state);
-        /** Direct subsystem is enabled — caller should now call apManager.startGroupOwner(). */
+        /** Direct subsystem is enabled — caller should now invoke startGroupOwner(). */
         void onDirectEnabled();
-        /** GO Group created successfully — we know SSID, PSK, and GO IP (always 192.168.122.1 on Sony). */
+        /** GO Group created successfully — we know SSID, PSK, and GO IP. */
         void onGroupCreated(String ssid, String psk, String goIp);
         void onGroupCreateFailed();
         void onStationConnected(String staMacAddress);
@@ -138,12 +122,13 @@ public class WifiStateMonitor implements Resource {
     };
     private final BroadcastReceiver groupSuccessReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
-            Object cfg = i.getParcelableExtra(EXTRA_DIRECT_CONFIG);
-            String ssid = readReflective(cfg, "getSsid");
-            String psk  = readReflective(cfg, "getPreSharedKey");
-            // Sony GO hard-codes 192.168.122.1 — this is confirmed both by PMCADemo MY_IP_ADDRESS
-            // and by actual Sony ILCE-7 dumps where no custom IP config is possible.
-            String goIp = ApManager.GO_IP_ADDRESS;
+            // DirectConfiguration Parcelable — strong-type cast, no reflection.
+            DirectConfiguration cfg = (DirectConfiguration) i.getParcelableExtra(EXTRA_DIRECT_CONFIG);
+            String ssid = cfg != null ? cfg.getSsid() : null;
+            String psk  = cfg != null ? cfg.getPreSharedKey() : null;
+            // Sony GO hard-codes 192.168.122.1 — confirmed by PMCADemo MY_IP_ADDRESS
+            // and actual Sony ILCE-7 dumps where no custom IP config is possible.
+            String goIp = WifiModeController.GO_IP_ADDRESS;
             if (log != null) log.info("WiFi", "Group created SSID=" + ssid + " PSK=" + psk + " IP=" + goIp);
             for (Listener l : listeners) l.onGroupCreated(ssid, psk, goIp);
         }
@@ -239,7 +224,7 @@ public class WifiStateMonitor implements Resource {
     }
 
     // ========================================================================
-    // Resource contract — explicit lifecycle (delegates to idempotent start/stop)
+    // Resource contract — explicit lifecycle
     // ========================================================================
 
     @Override public void acquire() { start(); }
@@ -252,15 +237,6 @@ public class WifiStateMonitor implements Resource {
     // Helpers
     // ========================================================================
 
-    /** Read a String property from DirectConfiguration by reflective method call. */
-    private static String readReflective(Object obj, String methodName) {
-        if (obj == null) return null;
-        try {
-            Method m = obj.getClass().getMethod(methodName);
-            return (String) m.invoke(obj);
-        } catch (Throwable t) { return null; }
-    }
-
     private static String wifiStateName(int s) {
         switch (s) {
             case WifiManager.WIFI_STATE_ENABLING:  return "ENABLING";
@@ -272,10 +248,10 @@ public class WifiStateMonitor implements Resource {
     }
     private static String directStateName(int s) {
         switch (s) {
-            case 0: return "DISABLING";
-            case 1: return "DISABLED";
-            case 3: return "ENABLING";
-            case 4: return "ENABLED";
+            case DirectManager.DIRECT_STATE_DISABLING: return "DISABLING";
+            case DirectManager.DIRECT_STATE_DISABLED:  return "DISABLED";
+            case DirectManager.DIRECT_STATE_ENABLING:  return "ENABLING";
+            case DirectManager.DIRECT_STATE_ENABLED:   return "ENABLED";
             default: return "UNKNOWN(" + s + ")";
         }
     }

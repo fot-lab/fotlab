@@ -15,13 +15,15 @@ import android.widget.Button;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import com.sony.scalar.hardware.avio.DisplayManager;
+import com.sony.scalar.sysutil.didep.Gpelibrary;
+
 import io.github.fotlab.pmca.keymap.CameraKeyDispatcher;
 import io.github.fotlab.pmca.keymap.KeymapAction;
 import io.github.fotlab.pmca.server.PmcBridgeService;
 import io.github.fotlab.pmca.server.ServerLog;
 import io.github.fotlab.pmca.state.BridgeState;
 import io.github.fotlab.pmca.state.StateStore;
-import io.github.fotlab.pmca.sony.SonyDisplayManager;
 import io.github.fotlab.pmca.util.StateText;
 
 /**
@@ -39,7 +41,7 @@ import io.github.fotlab.pmca.util.StateText;
  */
 public class MainActivity extends Activity {
 
-    private SonyDisplayManager displayManager;
+    private DisplayManager displayManager;
     private CameraKeyDispatcher dispatcher;
 
     private PmcBridgeService service;
@@ -156,9 +158,12 @@ public class MainActivity extends Activity {
         // Skipping this leaves the camera in a PMCA-unrecognized state — in
         // the worst case the system_server crashes and forces a reboot.
         //
-        displayManager = new SonyDisplayManager();
-        displayManager.init();
-        displayManager.setColorDepth(true);
+        try {
+            displayManager = new DisplayManager();
+        } catch (Throwable t) { displayManager = null; }
+        try {
+            Gpelibrary.changeFrameBufferPixel(Gpelibrary.GS_FRAMEBUFFER_TYPE.ABGR8888);
+        } catch (Throwable ignored) {}
 
         notifyPmcaAppInfo();
         refreshStatus();
@@ -168,9 +173,10 @@ public class MainActivity extends Activity {
     protected void onPause() {
         // Restore camera default framebuffer (RGBA4444) and release the
         // DisplayManager. PMCADemo does the same in BaseActivity.onPause().
+        try { Gpelibrary.changeFrameBufferPixel(Gpelibrary.GS_FRAMEBUFFER_TYPE.RGBA4444); } catch (Throwable ignored) {}
         if (displayManager != null) {
-            displayManager.setColorDepth(false);
-            displayManager.release();
+            try { displayManager.releaseDisplayStatusListener(); } catch (Throwable ignored) {}
+            try { displayManager.finish(); } catch (Throwable ignored) {}
             displayManager = null;
         }
         super.onPause();
@@ -193,7 +199,11 @@ public class MainActivity extends Activity {
         destroyed = true;
         // Defensive — onPause already released it, but if the system killed
         // us without calling onPause we still want a clean release here.
-        if (displayManager != null) { displayManager.release(); displayManager = null; }
+        if (displayManager != null) {
+            try { displayManager.releaseDisplayStatusListener(); } catch (Throwable ignored) {}
+            try { displayManager.finish(); } catch (Throwable ignored) {}
+            displayManager = null;
+        }
         releaseSubscriptions();
         releaseBridge();
         if (exitReceiver != null) {

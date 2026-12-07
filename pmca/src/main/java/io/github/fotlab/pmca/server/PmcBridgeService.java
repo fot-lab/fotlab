@@ -196,15 +196,15 @@ public class PmcBridgeService extends Service
                 wifiController.monitor.release();
                 break;
             case WIFI_ENABLE_AP:
-                if (!wifiController.apManager.enableAp(true)) {
+                if (!wifiController.effectEnableAp()) {
                     log.error("WiFi", "WIFI_ENABLE_AP effect failed");
                 }
                 break;
             case WIFI_DISABLE_AP:
-                wifiController.apManager.enableAp(false);
+                wifiController.effectDisableAp();
                 break;
             case WIFI_START_GO:
-                if (!wifiController.apManager.startGroupOwner()) {
+                if (!wifiController.effectStartGo()) {
                     log.error("WiFi", "WIFI_START_GO effect failed");
                     store.dispatch(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
                 }
