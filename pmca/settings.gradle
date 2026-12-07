@@ -8,17 +8,17 @@
 // project uses AGP 8.7.3 which hard-enforces minSdk >= 21 and Java 17.
 // Neither version can coexist in one Gradle multi-project build.
 //
-// Toolchain pin:
-//   AGP             2.2.3    (latest that supports compileSdk 10)
-//   Gradle Wrapper  2.14.1   (AGP 2.2.x requirement)
-//   JDK             8        (Temurin 8 — AGP 2.x crashes on JDK 11+)
-//   compileSdk      10       (android-10.jar)
-//   buildTools      25.0.2   (last Build Tools that targets platform 10)
-//   Java source     1.6
+// Toolchain pin (must match pmca/docker-toolchain/Dockerfile):
+//   AGP             7.4.2    (Gradle 7.5+, JDK 11+, build-tools 30.0.3+)
+//   Gradle          7.6.4
+//   JDK             17       (target bytecode is Java 8)
+//   compileSdk      25       (platforms/android-25)
+//   buildTools      30.0.3
+//   minSdk          10       (Sony ILCE-7 runs Android 2.3.7)
 //
 // Build from this directory only:
 //   cd pmca
-//   JAVA_HOME=/path/to/jdk8 ./gradlew assembleIlce7m1Debug
+//   gradle --no-daemon assembleIlce7m1Debug
 // =============================================================================
 
 rootProject.name = "pmca"

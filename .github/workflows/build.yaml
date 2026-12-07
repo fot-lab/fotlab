@@ -22,6 +22,7 @@ on:
       - '.readthedocs.yaml'
       - 'external/docker-android'
       - 'external/docker-android/**'
+      - 'pmca/**'
   pull_request:
     branches: [main]
     paths-ignore:
@@ -33,6 +34,7 @@ on:
       - '.readthedocs.yaml'
       - 'external/docker-android'
       - 'external/docker-android/**'
+      - 'pmca/**'
   workflow_dispatch:
     inputs:
       release:

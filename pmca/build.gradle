@@ -1,16 +1,27 @@
 // =============================================================================
-// pmca/build.gradle — AGP 2.2.3, compileSdk 10, Java 1.6
+// pmca/build.gradle — independent Gradle project (AGP 7.4.2 / Gradle 7.6.4)
+// =============================================================================
+//
+// Toolchain contract (must match pmca/docker-toolchain/Dockerfile):
+//   AGP         7.4.2   (requires Gradle 7.5+, JDK 11+, build-tools >= 30.0.3)
+//   Gradle      7.6.4   (provided by the android-pmca-toolchain image)
+//   JDK         17      (image default; only compiling, target bytecode is Java 8)
+//   compileSdk  25      (platforms/android-25, present in the image)
+//   buildTools  30.0.3  (AGP 7.4 minimum; 25.0.2 is also in the image but too old)
+//   minSdk      10      (Sony ILCE-7 runs Android 2.3.7)
+//
+// Never build this from the repository root: pmca/ is its own Gradle root and
+// the fotlab root project (AGP 8.x / JDK 17 / compileSdk 36) cannot coexist
+// with this module's settings.
 // =============================================================================
 
 buildscript {
     repositories {
         google()
         mavenCentral()
-        // jcenter() has been shut down. Use jitpack for GitHub-hosted libs.
-        maven { url 'https://jitpack.io' }
     }
     dependencies {
-        classpath 'com.android.tools.build:gradle:2.2.3'
+        classpath 'com.android.tools.build:gradle:7.4.2'
     }
 }
 
@@ -18,31 +29,31 @@ allprojects {
     repositories {
         google()
         mavenCentral()
-        maven { url 'https://jitpack.io' }
     }
 }
 
 apply plugin: 'com.android.application'
 
 android {
+    namespace 'io.github.fotlab.pmca.iptp'
 
     // --- SDK ---
-    compileSdkVersion 10
-    buildToolsVersion "25.0.2"
+    compileSdkVersion 25
+    buildToolsVersion "30.0.3"
 
     // --- App identity ---
     defaultConfig {
         applicationId "io.github.fotlab.pmca.iptp"
-        minSdkVersion 10
-        targetSdkVersion 10
+        minSdkVersion 10          // Android 2.3.7 — the ILCE-7 system
+        targetSdkVersion 10       // legacy install-time permissions on purpose
         versionCode 1
         versionName "0.1.0"
     }
 
-    // --- Java compatibility (MUST be 1.6 for Android 2.3.7) ---
+    // --- Java compatibility (Java 8 bytecode; no Java-8-only APIs are used) ---
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_6
-        targetCompatibility JavaVersion.VERSION_1_6
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
     }
 
     // --- Product flavors: one per Sony camera model ---
@@ -52,12 +63,12 @@ android {
         ilce7m1 {
             dimension "camera"
             applicationIdSuffix ".ilce7m1"
-            versionSuffix "-ilce7m1"    // AGP 2.x API (not versionNameSuffix)
+            versionNameSuffix "-ilce7m1"
         }
         ilce7m2 {
             dimension "camera"
             applicationIdSuffix ".ilce7m2"
-            versionSuffix "-ilce7m2"
+            versionNameSuffix "-ilce7m2"
             // PLACEHOLDER — do not ship yet
         }
     }
@@ -80,33 +91,22 @@ android {
         }
     }
 
-    // --- No MultiDex needed on API 10 ---
-    // multiDexEnabled is not available in AGP 2.2.3 API surface
-
     // --- Source sets ---
     sourceSets {
         main {
             manifest.srcFile 'src/main/AndroidManifest.xml'
-            java.srcDirs     = ['src/main/java']
-            // Kotlin (.kt) is NOT compiled here; AGP 2.2.3 has no kotlin-android plugin applied
-            resources.srcDirs = ['src/main/res']
-            aidl.srcDirs    = ['src/main/aidl']
+            java.srcDirs = ['src/main/java']
+            res.srcDirs = ['src/main/res']
+            aidl.srcDirs = ['src/main/aidl']
         }
-        ilce7m1 {
-            // Per-flavor overrides live under src/ilce7m1/java/
-        }
-        ilce7m2 {
-        }
+        // Per-flavor overrides live under src/ilce7m1/java/ and src/ilce7m2/java/
     }
 }
 
 dependencies {
-    // OpenMemories Framework stubs — Sony PMCA API compile-time shim
-    // (ScalarInput, DirectManager, DisplayManager, WifiManager)
-    // Resolved via jitpack; compile-only, stubs are not packaged in the APK.
-    compileOnly 'com.github.ma1co.OpenMemories-Framework:stubs:-SNAPSHOT'
-
-    // Lightweight HTTP server (used by PTP/IP server transport layer as reference)
-    // PMCADemo already uses this; pure Java, works on Java 6.
-    compile 'org.nanohttpd:nanohttpd:2.3.1'
+    // Intentionally empty. The app is pure Android framework code:
+    //   * Sony PMCA APIs (com.sony.wifi.direct.DirectManager etc.) are reached
+    //     reflectively at runtime, so no compile-time stub artifact is needed;
+    //   * the PTP/IP server uses java.net.ServerSocket, not an HTTP library.
+    // Adding a dependency here means making it resolvable in the image build.
 }

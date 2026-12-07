@@ -2,24 +2,33 @@
 # Orchestrator for the pmca small app — STANDALONE, NO SHARED TOOLCHAIN.
 # =============================================================================
 #
-# pmca is an **independent Gradle project** under pmca/. It has AGP 2.2.3 +
-# compileSdk 10 + JDK 8 + Gradle 2.14.1 — the opposite of what the main fotlab
-# Build workflow uses. We deliberately do NOT reuse build_gradle.yaml because
-# it hard-binds toolchain versions (JDK 17, API 36, Gradle 8.14.5) that are
-# mutually exclusive with pmca's toolchain.
+# pmca is an **independent Gradle project** under pmca/. It has AGP 7.4.2 +
+# compileSdk 25 + minSdk 10 + Gradle 7.6.4, none of which the main fotlab Build
+# workflow uses (AGP 8.x / compileSdk 36 / Gradle 8.14.5). We deliberately do NOT
+# reuse build_gradle.yaml because it hard-binds that root toolchain.
 #
-# This workflow does everything inline under the pmca/ directory:
-#   1. JDK 8 (Temurin 8)
-#   2. Android SDK platform 10 + build-tools 25.0.2
-#   3. Gradle 2.14.1 (via the wrapper committed in pmca/gradle/wrapper/)
-#   4. ./gradlew assembleIlce7m1Debug (ilce7m2 variants are filtered out)
-#   5. Upload APK + logs
+# This workflow runs INSIDE the dedicated image built by
+# `.github/workflows/docker-pmca-toolchain.yaml`
+# (ghcr.io/<owner>/android-pmca-toolchain:api-10): JDK 17 + Android SDK Platform
+# 25 + Build Tools 30.0.3/25.0.2 + Gradle 7.6.4. Nothing from the runner's own
+# Android SDK / JDK is used, so the two toolchains can never mix.
+#
+# Job graph:
+#   apk  — Gradle `assembleIlce7m1Debug` inside that container, uploads the APK.
+#   spk  — needs apk, no JDK/SDK/Gradle: downloads the APK artifact and wraps it
+#          with pmca-re's SPK codec, because a Sony camera only installs `.1.spk`.
+#          Kept separate on purpose — pmca-re is a Python toolchain and a
+#          packaging failure must not look like a build failure.
 #
 # Directory context for every Gradle invocation: **always pmca/**, never repo
-# root. The pmca/ directory is its own Gradle root with a settings.gradle and
-# build.gradle. Running Gradle from repo root would find only the main project
-# (which no longer includes pmca) and error.
+# root. pmca/ is its own Gradle root (settings.gradle + build.gradle); the root
+# project does not include it.
 #
+# Trigger isolation: only pmca sources/tools and this file trigger the job.
+# `pmca/docker-toolchain/**` is deliberately NOT listed — an image change is
+# handled by docker-pmca-toolchain.yaml alone. (GitHub rejects a trigger that
+# declares both `paths` and `paths-ignore`, so the exclusion is expressed by
+# listing the included paths instead.)
 # =============================================================================
 
 name: pmca Build
@@ -28,18 +37,21 @@ on:
   push:
     branches: [main]
     paths:
-      - 'pmca/**'
+      - 'pmca/src/**'
+      - 'pmca/tools/**'
+      - 'pmca/*.gradle'
+      - 'pmca/gradle/**'
+      - 'pmca/gradle.properties'
       - '.github/workflows/pmca_build.yaml'
-    paths-ignore:
-      # docker-toolchain changes rebuild the image only — no APK needed
-      - 'pmca/docker-toolchain/**'
   pull_request:
     branches: [main]
     paths:
-      - 'pmca/**'
+      - 'pmca/src/**'
+      - 'pmca/tools/**'
+      - 'pmca/*.gradle'
+      - 'pmca/gradle/**'
+      - 'pmca/gradle.properties'
       - '.github/workflows/pmca_build.yaml'
-    paths-ignore:
-      - 'pmca/docker-toolchain/**'
   workflow_dispatch:
 
 concurrency:
@@ -48,21 +60,23 @@ concurrency:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   apk:
-    name: pmca APK
+    name: pmca APK (ilce7m1)
     runs-on: ubuntu-26.04
+    container:
+      image: ghcr.io/${{ github.repository_owner }}/android-pmca-toolchain:api-10
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --user root
     env:
-      # pmca toolchain — pinned, DO NOT touch without updating toolchain-ilce7m1.md
-      # -----------------------------------------------------------------------------
-      PMCA_JAVA_VERSION:    '8'                    # AGP 2.2.3 crashes on JDK 9+
-      PMCA_DISTRIBUTION:    temurin
-      PMCA_ANDROID_API:     '10'                   # Android 2.3.7 / API Level 10
-      PMCA_BUILD_TOOLS:     '25.0.2'               # last Build Tools that supports API 10
-      PMCA_GRADLE_VERSION:  '2.14.1'               # AGP 2.2.3 requires Gradle 2.14.x
-      PMCA_DIR:             'pmca'                 # working dir; DO NOT change
-      PMCA_TASK:            'assembleIlce7m1Debug' # ilce7m2 is variant-filtered out
+      # Working dir is the pmca/ Gradle root; DO NOT change.
+      PMCA_DIR: pmca
+      PMCA_TASK: assembleIlce7m1Debug
+      GRADLE_USER_HOME: /root/.gradle
     steps:
       - name: Check out
         uses: actions/checkout@v7
@@ -70,49 +84,26 @@ jobs:
           fetch-depth: 0
           submodules: false
 
-      # ---------- pmca's own toolchain (isolation from fotlab root) ----------
+      # Fails fast with a readable message if the image ever regresses, instead
+      # of surfacing as an obscure Gradle error three steps later.
+      - name: Verify toolchain (inside image)
+        shell: bash
+        run: |
+          set -euo pipefail
+          java -version 2>&1 | head -1
+          gradle --version | grep -E 'Gradle |JVM ' | head -2
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT}"
+          test -f "$ANDROID_SDK_ROOT/platforms/android-25/android.jar"
+          test -x "$ANDROID_SDK_ROOT/build-tools/30.0.3/aapt2"
+          echo "toolchain OK"
 
-      - name: Install JDK 8 (pmca)
-        uses: ./.github/actions/install_jdk
-        with:
-          java-version: ${{ env.PMCA_JAVA_VERSION }}
-          distribution: ${{ env.PMCA_DISTRIBUTION }}
-
-      - name: Locate Android SDK
-        uses: ./.github/actions/locate_sdk
-
-      # Install API 10 + Build Tools 25.0.2. These are **not** on the runner
-      # by default — the fotlab root project uses API 36 and 36.0.0. The
-      # pmca toolchain is additive, not a replacement.
-      - name: Install Android SDK (pmca — API 10)
-        uses: ./.github/actions/install_sdk
-        with:
-          android-home: ${{ env.ANDROID_HOME }}
-          api-level: ${{ env.PMCA_ANDROID_API }}
-          build-tools: ${{ env.PMCA_BUILD_TOOLS }}
-
-      # Gradle Wrapper is already committed in pmca/gradle/wrapper/. But pmca
-      # has no gradlew shell script or gradlew.bat — we commit the wrapper
-      # properties and let setup-gradle download Gradle 2.14.1 directly.
-      - name: Set up Gradle 2.14.1 (pmca)
-        uses: gradle/actions/setup-gradle@v5
-        with:
-          gradle-version: ${{ env.PMCA_GRADLE_VERSION }}
-          validate-wrappers: false
-
-      # ---------- Build ----------
-
-      # IMPORTANT: run Gradle from pmca/, NOT from repo root. pmca/ is its own
-      # Gradle root. Repo root's settings.gradle.kts explicitly does NOT include
-      # pmca (it was removed as a submodule — see root settings.gradle.kts).
+      # Gradle is preinstalled in the image (7.6.4). Run from pmca/, never root.
       - name: Run Gradle (pmca)
+        shell: bash
         run: |
           set -o pipefail
           cd "$GITHUB_WORKSPACE/${PMCA_DIR}"
           gradle --no-daemon --stacktrace "$PMCA_TASK" 2>&1 | tee "$GITHUB_WORKSPACE/build-log.txt"
-        shell: bash
-
-      # ---------- Uploads ----------
 
       - name: Upload APK artifact
         if: always()
@@ -131,3 +122,91 @@ jobs:
           path: build-log.txt
           retention-days: 7
           if-no-files-found: warn
+
+  # ===========================================================================
+  # SPK packaging — the last node of this workflow.
+  #
+  # Deliberately a SEPARATE job, not a step of `apk`:
+  #   * no JDK / Android SDK / Gradle here — pmca-re is a Python toolchain
+  #     and mixing it into the Gradle step would tie two unrelated toolchains
+  #     together and make a packaging failure look like a build failure;
+  #   * it consumes the *artifact*, so it packages exactly what the build job
+  #     uploaded instead of reaching into pmca/build/ on a different runner.
+  #
+  # The conversion is external/Sony-PMCA-RE's own `pmca.spk.dump` (identical to
+  # `pmca-console.py apk2spk`), driven by pmca/tools/pack_spk.py so only the SPK
+  # codec is imported — the console entry point pulls pyusb/tlslite/axmlparserpy
+  # for USB commands this job never runs.
+  # ===========================================================================
+  spk:
+    name: pmca SPK
+    needs: apk
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          submodules: false
+
+      # pmca-re is the only submodule this job needs. Fetching it here keeps
+      # the Gradle job free of submodules and keeps this job's checkout small.
+      - name: Check out pmca-re (external/Sony-PMCA-RE)
+        run: git submodule update --init --depth 1 external/Sony-PMCA-RE
+
+      - name: Download APK artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: pmca-debug-apks
+          path: dist/apk
+
+      - name: Pack SPK with pmca-re
+        shell: bash
+        run: |
+          set -euo pipefail
+          # pycryptodomex is the only third-party dependency of pmca.spk.
+          # A venv keeps the runner's system Python (PEP 668 externally
+          # managed) untouched and makes the install reproducible.
+          python3 -m venv .spk-venv
+          .spk-venv/bin/pip install --disable-pip-version-check --quiet pycryptodomex
+
+          mapfile -t apks < <(find dist/apk -type f -name '*.apk' | sort)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "error: no APK found in the pmca-debug-apks artifact" >&2
+            exit 1
+          fi
+
+          for apk in "${apks[@]}"; do
+            stem="$(basename "$apk" .apk)"
+            .spk-venv/bin/python pmca/tools/pack_spk.py "$apk" "dist/spk/${stem}.1.spk"
+          done
+
+          echo '--- dist/spk ---'
+          ls -l dist/spk
+
+      - name: Verify SPK magic
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          spks=(dist/spk/*.1.spk)
+          if [ "${#spks[@]}" -eq 0 ]; then
+            echo "error: no .1.spk produced" >&2
+            exit 1
+          fi
+          for spk in "${spks[@]}"; do
+            magic="$(head -c 4 "$spk")"
+            if [ "$magic" != "1spk" ]; then
+              echo "error: $spk does not start with the 1spk magic (got '$magic')" >&2
+              exit 1
+            fi
+          done
+          echo "verified $(( ${#spks[@]} )) SPK file(s): 1spk magic present"
+
+      - name: Upload SPK artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: pmca-spk
+          path: dist/spk/*.1.spk
+          retention-days: 7
+          if-no-files-found: error
