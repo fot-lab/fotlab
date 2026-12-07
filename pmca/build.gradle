@@ -55,6 +55,10 @@ android {
         targetSdkVersion 10       // legacy install-time permissions on purpose
         versionCode 1
         versionName "0.1.0"
+        // ilce7m1 (Sony ILCE-7) is ARMv7 only → ABI name is armeabi-v7a
+        ndk {
+            abiFilters "armeabi-v7a"
+        }
     }
 
     // --- Java compatibility (Java 6 bytecode — Dalvik native class major 50) ---
