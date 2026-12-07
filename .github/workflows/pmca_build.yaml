@@ -90,8 +90,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "Gradle runtime (JDK 17):"
           java -version 2>&1 | head -1
           gradle --version | grep -E 'Gradle |JVM ' | head -2
+          echo "JDK 8 javac (for -source 6 class major 50):"
+          echo "JDK8_HOME=${JDK8_HOME:-}"
+          test -x "${JDK8_HOME:-/usr/lib/jvm/java-8-openjdk-amd64}/bin/javac"
+          "${JDK8_HOME:-/usr/lib/jvm/java-8-openjdk-amd64}/bin/javac" -version 2>&1 | head -1
+          echo "Android SDK:"
           echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT}"
           test -f "$ANDROID_SDK_ROOT/platforms/android-25/android.jar"
           test -x "$ANDROID_SDK_ROOT/build-tools/30.0.3/aapt2"

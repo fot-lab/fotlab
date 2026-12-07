@@ -4,17 +4,18 @@
 //
 // Toolchain contract (must match pmca/docker-toolchain/Dockerfile):
 //   AGP         7.4.2   (requires Gradle 7.5+, JDK 11+, build-tools >= 30.0.3)
-//   Gradle      7.6.4   (provided by the android-pmca-toolchain image)
-//   JDK         17      (image default; source/target 6 is no longer supported
-//                        by javac 17, so bytecode minimum is 7 — AGP D8 then
-//                        desugars the class major 51 down to Dalvik-native 50)
+//   Gradle      7.6.4   (runs on base JDK 17 in the image — Gradle 7 needs JDK 11+)
+//   JDK         17      (Gradle/AGP runtime; javac 17 can't do -source 6)
+//   JDK 8       /opt/jdk8 or /usr/lib/jvm/java-8-openjdk-amd64
+//                       (javac only — supports -source 6 natively)
 //   compileSdk  25      (platforms/android-25, present in the image)
-//   buildTools  30.0.3  (AGP 7.4 enforces this minimum; 25.0.2 is also present
-//                        in the image but AGP ignores it if declared)
+//   buildTools  30.0.3  (AGP 7.4 enforces this minimum)
 //   minSdk      10      (Sony ILCE-7 runs Android 2.3.7 Gingerbread, Dalvik VM)
-//   bytecode    1.7     (source/target. pmca code uses no Java-8 language
-//                        features — no lambdas, try-with-resources or streams —
-//                        so D8 desugaring is a straight major-version downgrade)
+//   targetSdk   10      (legacy install-time permissions on purpose)
+//   bytecode    1.6     (source/target. Dalvik API 10 natively accepts class
+//                        major 50. JDK 8 javac produces it directly — no D8
+//                        desugaring needed. pmca code uses no lambdas,
+//                        try-with-resources or streams anyway.)
 //
 // Never build this from the repository root: pmca/ is its own Gradle root and
 // the fotlab root project (AGP 8.x / JDK 17 / compileSdk 36) cannot coexist
@@ -56,12 +57,12 @@ android {
         versionName "0.1.0"
     }
 
-    // --- Java compatibility (Java 7 bytecode — Dalvik native class major 50 via D8 desugaring) ---
-    // JDK 17 javac no longer accepts -source 6, so 7 is the minimum compile target.
-    // AGP D8 will downgrade the resulting class major 51 down to 50 for Dalvik.
+    // --- Java compatibility (Java 6 bytecode — Dalvik native class major 50) ---
+    // JDK 17 javac no longer accepts -source 6, so JavaCompile tasks fork to
+    // JDK 8's javac via tasks.withType(JavaCompile) below.
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_7
-        targetCompatibility JavaVersion.VERSION_1_7
+        sourceCompatibility JavaVersion.VERSION_1_6
+        targetCompatibility JavaVersion.VERSION_1_6
     }
 
     // --- Product flavors: one per Sony camera model ---
@@ -117,4 +118,15 @@ dependencies {
     //     reflectively at runtime, so no compile-time stub artifact is needed;
     //   * the PTP/IP server uses java.net.ServerSocket, not an HTTP library.
     // Adding a dependency here means making it resolvable in the image build.
+}
+
+// ---- Fork all JavaCompile tasks to JDK 8's javac ----
+// Why: JDK 17 javac dropped -source 6 support, but Dalvik API 10 needs class
+// major 50 natively. JDK 8 is the last release that accepts -source 6.
+// JDK8_HOME is set by pmca/docker-toolchain's Dockerfile; build.gradle reads it
+// from the environment so the fork works identically in CI and local dev.
+tasks.withType(JavaCompile).configureEach {
+    options.fork = true
+    def jdk8Home = System.getenv("JDK8_HOME") ?: "/usr/lib/jvm/java-8-openjdk-amd64"
+    options.forkOptions.executable = "${jdk8Home}/bin/javac"
 }
