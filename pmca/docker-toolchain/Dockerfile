@@ -10,8 +10,8 @@ ENV ANDROID_PLATFORM=android-25
 ENV ANDROID_BUILD_TOOLS=25.0.2
 
 LABEL maintainer "fotlab"
-LABEL description "Android PMCA build toolchain — JDK 17 + Android SDK Platform 25 + Build Tools 25.0.2 + Gradle 7.6.4 (compileSdk 25, minSdk 10)"
-LABEL version "1.4.0"
+LABEL description "Android PMCA build toolchain — JDK 17 + Android SDK Platform 25 + Build Tools 30.0.3/25.0.2 + Gradle 7.6.4 (compileSdk 25, minSdk 10)"
+LABEL version "1.5.0"
 
 # ---- Base deps + discover JAVA_HOME ----
 RUN apt-get update \
@@ -50,8 +50,9 @@ RUN set -e; \
     java -version 2>&1 | head -1; \
     gradle --version 2>&1 | head -1; \
     ls -la "$ANDROID_SDK_ROOT/platforms/android-25/android.jar"; \
-    ls -la "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt" 2>/dev/null \
-        || ls -la "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt2"; \
+    grep "AndroidVersion.ApiLevel=25" "$ANDROID_SDK_ROOT/platforms/android-25/source.properties"; \
+    ls -la "$ANDROID_SDK_ROOT/build-tools/30.0.3/aapt2"; \
+    ls -la "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt"; \
     ls -la "$ANDROID_SDK_ROOT/platform-tools/adb"; \
     echo "=== All good ==="
 
