@@ -271,7 +271,11 @@ fn kelvin_for_br_ratio(target: f32, ratio_at: impl Fn(f32) -> f32) -> Option<f32
     for _ in 0..40 {
         let mid = (lo + hi) * 0.5;
         let ratio = ratio_at(mid);
-        if !ratio.is_finite() || ratio <= 0.0 {
+        // Only a non-finite probe is unusable. A finite but non-positive ratio is a
+        // legal "below target" signal on the decreasing curve, so it must keep the
+        // bisection alive (move the upper bound down) instead of aborting the whole
+        // search — aborting would turn a valid bracketing interval into "unavailable".
+        if !ratio.is_finite() {
             return None;
         }
         if ratio > target {
@@ -699,12 +703,36 @@ mod tests {
 
     #[test]
     fn br_bisection_tracks_a_decreasing_ratio_curve() {
-        // Mirrors the real Kelvin curve qualitatively: warm (low K) has a larger B/R.
-        let ratio = |k: f32| 10.0 - k / 1000.0;
-        let target = 10.0 - 6500.0 / 1000.0;
+        // Mirrors the real Kelvin curve qualitatively: warm (low K) has a larger B/R,
+        // and the ratio stays positive across the whole supported band.
+        let ratio = |k: f32| 4.0 - k / 10_000.0;
+        let target = 4.0 - 6500.0 / 10_000.0;
         let found = kelvin_for_br_ratio(target, ratio).unwrap();
         assert!((found - 6500.0).abs() < 1.0, "{found}");
         assert_eq!(kelvin_for_br_ratio(-1.0, ratio), None);
+    }
+
+    #[test]
+    fn br_bisection_converges_on_a_realistic_kelvin_curve_shape() {
+        // Curve shape closer to the production one: steep near the warm end,
+        // flattening out towards the cool end, still strictly positive in band.
+        let ratio = |k: f32| 3.0 + 1.0 / (k / 1000.0);
+        let target = 3.0 + 1.0 / 6.5;
+        let found = kelvin_for_br_ratio(target, ratio).unwrap();
+        assert!((found - 6500.0).abs() < 1.0, "{found}");
+        // A target below the whole curve is unreachable: the search walks to the
+        // cool end of the band instead of failing.
+        let low = kelvin_for_br_ratio(1.0, ratio).unwrap();
+        assert!(low >= MAX_KELVIN - 1.0, "{low}");
+    }
+
+    #[test]
+    fn br_bisection_rejects_non_finite_curves() {
+        let nan_curve = |_k: f32| f32::NAN;
+        assert_eq!(kelvin_for_br_ratio(2.0, nan_curve), None);
+        let inf_curve = |_k: f32| f32::INFINITY;
+        assert_eq!(kelvin_for_br_ratio(2.0, inf_curve), None);
+        assert_eq!(kelvin_for_br_ratio(f32::NAN, |k: f32| 4.0 - k / 10_000.0), None);
     }
 
     #[test]
