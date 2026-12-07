@@ -1,0 +1,227 @@
+# PMCA App — API 合规性审计（严格模式）
+
+> **审计原则**：PMCA 是大幅阉割的 Android 2.3.7。不得假设任何 Android 标准 API 被支持。**唯一可信的 API 来源是 `external/OpenMemories-Framework/stubs/` 里的 `.j` 文件 + PMCADemo 的实际使用**。
+>
+> struct 调研文档（`pmca/agents/struct/*.md`）只覆盖 Sony scalar 私有 API（`com.sony.scalar.*`、`com.sony.wifi.*`），**不覆盖 Android 标准 API 的支持情况**。
+>
+> 审计时间：2026-12-07 相机启动仍会死机重启 — 本文档旨在定位根因。
+
+---
+
+## 一、API 分类体系（四类）
+
+| 类别 | 判定标准 | 处理策略 |
+|---|---|---|
+| ✅ **Sony Stub 验证** | external stubs `.j` 文件里有签名，PMCADemo 实际调用过 | 强类型 import，compileOnly stub |
+| ⚠️ **Android API（struct 未覆盖）** | stubs 里没有，PMCADemo 零调用，struct 文档也未记录 | **默认 PMCA 不支持**，必须替换或删除 |
+| 📝 **Java SE 1.0（Open Question）** | `java.io.*`、`java.net.*`、`java.util.*` 基础类。Android 1.0 就有，但 PMCA 是否完整实现需真机确认 | 暂保留，记为 Open Question |
+| 🔴 **Java SE 5+（Open Question）** | `java.util.concurrent.*`、`java.util.concurrent.atomic.*`。Android 2.3.7 Dalvik 是 Java 5 VM，理论上有，但 stubs/PMCADemo 零使用 | 暂保留，记为 Open Question |
+
+---
+
+## 二、逐文件 import 合规性核查
+
+### 2.1 PmcBridgeService.java — 🔴 整体问题最多
+
+| import | 类别 | 证据 | 状态 |
+|---|---|---|---|
+| `android.app.Service` | ⚠️ Android API | **PMCADemo 零使用** | **必须删除** |
+| `android.content.Intent` | ⚠️ Android API | Intent 本身 PMCA 有（BroadcastReceiver 用它） | ✅ 可保留 |
+| `android.os.Binder` | ⚠️ Android API | PMCADemo 零使用；Service Binder 是 Android Service 机制的一部分 | **必须删除** |
+| `android.os.IBinder` | ⚠️ Android API | 同上 | **必须删除** |
+| `com.sony.jp.androidsystemstateservice.AndroidSystemStateService` | ✅ Sony Stub | stubs 有，PMCADemo BaseActivity 实际用 | ✅ |
+
+**Service 类本身在 PMCADemo 里完全不存在**。我们引入 Service + Binder + startService/bindService 整套机制，是相机死机重启的首要嫌疑 — PMCA 框架可能对"有 Service 组件声明的 App"做了特殊检查或直接拒绝。
+
+### 2.2 MainActivity.java — ⚠️ Service 绑定 + UI 控件
+
+| import | 类别 | 证据 | 状态 |
+|---|---|---|---|
+| `android.app.Activity` | ⚠️ Android API | PMCADemo BaseActivity 继承它 | ✅ 保留（基础类） |
+| `android.content.ServiceConnection` | ⚠️ Android API | **PMCADemo 零使用**；Service 机制的一部分 | **必须删除** |
+| `android.os.IBinder` | ⚠️ Android API | 同上 | **必须删除** |
+| `android.os.Bundle` | ⚠️ Android API | Activity.onCreate 必须 | ✅ 保留 |
+| `android.content.Intent` | ⚠️ Android API | BroadcastReceiver / sendBroadcast | ✅ 保留 |
+| `android.content.IntentFilter` | ⚠️ Android API | registerReceiver 必须 | ✅ 保留 |
+| `android.content.ComponentName` | ⚠️ Android API | getComponentName() 是 Activity 方法 | ✅ 保留 |
+| `android.content.Context` | ⚠️ Android API | 基础类 | ✅ 保留 |
+| `android.view.KeyEvent` | ⚠️ Android API | PMCADemo BaseActivity.onKeyDown 用它 | ✅ 保留 |
+| `android.view.View` | ⚠️ Android API | setOnClickListener 等 | ✅ 保留 |
+| `android.widget.Button` / `ScrollView` / `TextView` | ⚠️ Android API | **PMCADemo 用 LinearLayout + custom View 做布局，没用标准控件** | ⚠️ 可疑 |
+| `com.sony.scalar.hardware.avio.DisplayManager` | ✅ Sony Stub | stubs 有，PMCADemo BaseActivity 实际用 | ✅ |
+| `com.sony.scalar.sysutil.didep.Gpelibrary` | ✅ Sony Stub | stubs 有，PMCADemo BaseActivity 实际用 | ✅ |
+
+**结论**：`ServiceConnection` + `IBinder` + `bindService/unbindService/startService/stopService` 整套 **必须删除**，MainActivity 改成 Activity-only 架构。
+
+### 2.3 WifiModeController.java — ⚠️ WifiManager + NetworkInfo
+
+| import | 类别 | 证据 | 状态 |
+|---|---|---|---|
+| `android.net.wifi.WifiManager` | ⚠️ Android API | **PMCADemo 零使用**；PMCA 走 DirectManager | **必须删除** |
+| `android.net.NetworkInfo` | ⚠️ Android API | PMCADemo 零使用；PMCA 走 DirectManager | **必须删除** |
+| `com.sony.wifi.direct.DirectManager` | ✅ Sony Stub | stubs 有，PMCADemo WifiDirectActivity 用 | ✅ |
+| `com.sony.wifi.direct.DirectConfiguration` | ✅ Sony Stub | stubs 有，PMCADemo WifiDirectActivity 用 | ✅ |
+
+### 2.4 WifiStateMonitor.java — ⚠️ 3 个 WifiManager 广播 + SupplicantState
+
+| import | 类别 | 证据 | 状态 |
+|---|---|---|---|
+| `android.net.wifi.WifiManager` | ⚠️ Android API | PMCADemo 零使用 | **必须删除** |
+| `android.net.wifi.WifiInfo` | ⚠️ Android API | PMCADemo 零使用 | **必须删除** |
+| `android.net.wifi.SupplicantState` | ⚠️ Android API | PMCADemo 零使用 | **必须删除** |
+| `android.net.NetworkInfo` | ⚠️ Android API | PMCADemo 零使用 | **必须删除** |
+| `com.sony.wifi.direct.DirectManager` | ✅ Sony Stub | stubs 有 | ✅ |
+| `com.sony.wifi.direct.DirectConfiguration` | ✅ Sony Stub | stubs 有 | ✅ |
+
+**WifiStateMonitor 注册了 8 个 BroadcastReceiver，其中 3 个是 WifiManager/WifiInfo/SupplicantState 的 — 这些在 PMCA 上大概率不存在。** PMCA 只有 DirectManager 的 5 个广播需要保留。
+
+### 2.5 IpAddressProvider.java — 🔴 整个文件要删
+
+| import | 类别 | 状态 |
+|---|---|---|
+| `android.net.wifi.WifiManager` | ⚠️ Android API | 删除 |
+| `android.net.wifi.WifiInfo` | ⚠️ Android API | 删除 |
+
+**PMCA 不走 STA 模式，IP 地址从 `DirectConfiguration` 取或用 GO 默认 IP（192.168.122.1）**。
+
+### 2.6 StaManager.java — 🔴 整个文件要删
+
+PMCA 不走 STA，只走 AP (DirectManager)。
+
+### 2.7 StoragePaths.java — ⚠️ Environment.getExternalStorageDirectory
+
+| import | 类别 | 证据 | 状态 |
+|---|---|---|---|
+| `android.os.Environment` | ⚠️ Android API | PMCADemo 用硬编码路径 `/mnt/sdcard/PMCADEMO/LOG.TXT` | **改为硬编码 DCIM/iptp/** |
+
+### 2.8 ExitCompletedReceiver.java + BootCompletedReceiver.java — ✅ 干净
+
+纯 `BroadcastReceiver` + `android.os.Process.killProcess()`。PMCADemo 完全一致。
+
+### 2.9 CameraKeyDispatcher.java — ✅ 干净
+
+只用 `android.view.KeyEvent`，PMCADemo 同样模式。
+
+---
+
+## 三、非 import 但运行时调用的 Android API
+
+即使 import 没显式声明（内联调用），也必须核查：
+
+| 运行时调用 | 位置 | 证据 | 状态 |
+|---|---|---|---|
+| `startService(Intent)` | MainActivity.onCreate | PMCADemo 零使用 | **删除** |
+| `bindService(Intent, ServiceConnection, BIND_AUTO_CREATE)` | MainActivity.onCreate | PMCADemo 零使用 | **删除** |
+| `unbindService(ServiceConnection)` | MainActivity.onDestroy + releaseBridge | PMCADemo 零使用 | **删除** |
+| `stopService(Intent)` | MainActivity.releaseBridge | PMCADemo 零使用 | **删除** |
+| `Service.onStartCommand()` | PmcBridgeService | PMCADemo 零使用 | **删除** |
+| `Service.onBind()` | PmcBridgeService | PMCADemo 零使用 | **删除** |
+| `Service.onCreate()` / `onDestroy()` | PmcBridgeService | PMCADemo 零使用 | **删除** |
+| `Context.getSystemService(Context.WIFI_SERVICE)` | WifiModeController / IpAddressProvider / StaManager | PMCADemo 零使用 | **删除** |
+| `Context.getSystemService("wifi-direct")` | WifiModeController.initDirect | PMCADemo WifiDirectActivity 用 ✅ | **保留** |
+| `registerReceiver(IntentFilter)` / `unregisterReceiver` | 多处 | PMCADemo 用 ✅ | 保留 |
+| `sendBroadcast(Intent)` | notifyPmcaAppInfo + APO + Exit | PMCADemo 用 ✅ | 保留 |
+| `Activity.runOnUiThread(Runnable)` | MainActivity | PMCADemo 没显式用，但 Activity 标准方法 | Open Question |
+| `android.graphics.Color.parseColor(String)` | MainActivity.setDot | PMCADemo 没显式用 | Open Question |
+
+---
+
+## 四、Sony Stub API 验证（100% 确认）
+
+我们的 stub 签名已在 commit `d0efa3f` 阶段逐项对照 external stubs `.j` 文件核查过：
+
+| Sony API | .j 文件路径 | 核心方法/常量 | 状态 |
+|---|---|---|---|
+| `com.sony.scalar.sysutil.didep.Gpelibrary` | `stubs/.../Gpelibrary.j` | `changeFrameBufferPixel(GS_FRAMEBUFFER_TYPE)` + `ABGR8888` / `RGBA4444` | ✅ |
+| `com.sony.scalar.hardware.avio.DisplayManager` | `stubs/.../avio/DisplayManager.j` | `finish()` + `releaseDisplayStatusListener()` + `<init>()` | ✅ |
+| `com.sony.jp.androidsystemstateservice.AndroidSystemStateService` | `stubs/.../AndroidSystemStateService.j` | `resume()` + `suspend()` | ✅ |
+| `com.sony.wifi.direct.DirectManager` | `stubs/.../DirectManager.j` | `WIFI_DIRECT_SERVICE` + 8 个广播常量 + `setDirectEnabled/getConfigurations/startGo/removeGroup` | ✅ |
+| `com.sony.wifi.direct.DirectConfiguration` | `stubs/.../DirectConfiguration.j` | `getNetworkId()/getSsid()/getPreSharedKey()` | ✅ |
+
+---
+
+## 五、Open Questions（暂保留，真机验证后定论）
+
+### 5.1 Java SE 1.0 类
+
+| 类 | 使用位置 | 保留理由 |
+|---|---|---|
+| `java.io.File` / `FileInputStream` / `RandomAccessFile` | FileSystemDcimProvider / PtpCommandHandler | Android 1.0 有，PMCA SD 卡文件操作必须 |
+| `java.io.IOException` / `InputStream` / `OutputStream` | 全项目 | IO 基础设施 |
+| `java.io.ByteArrayInputStream` / `ByteArrayOutputStream` | DnsCodec / MdnsRecords / PacketReader / PacketWriter | Framework 用了 ByteArrayInputStream（ImageInfo）✅ |
+| `java.net.ServerSocket` / `Socket` / `InetSocketAddress` | PtpIpServer | **Java 1.0 标准类，Framework/PMCADemo 没用（不做 PTP/IP）** |
+| `java.net.DatagramSocket` / `DatagramPacket` | MdnsAnnouncer | mDNS 协议必需 |
+| `java.net.InetAddress` / `UnknownHostException` | MdnsRecords | IP 地址处理 |
+| `java.util.ArrayList` / `List` / `Arrays` / `Collections` | 全项目 | Framework + PMCADemo 都用 ✅ |
+| `java.util.HashMap` / `Map` | FileTypeMapper | Framework BiMap 用 HashMap ✅ |
+| `java.util.Date` | ObjectInfoBuilder / ServerEvent | Framework ImageInfo 用 Date ✅ |
+
+### 5.2 Java SE 5+ 类
+
+| 类 | 使用位置 | 保留理由 |
+|---|---|---|
+| `java.util.concurrent.atomic.AtomicBoolean` | PtpIpServer / LifecycleScope | Java 5；Android 2.3.7 Dalvik 是 Java 5 VM |
+| `java.util.concurrent.LinkedBlockingQueue` | PtpIpServer | Java 5；同上 |
+
+### 5.3 Android UI 控件
+
+| 类 | 使用位置 | 证据缺口 |
+|---|---|---|
+| `android.widget.Button` / `ScrollView` / `TextView` / `View.OnClickListener` | MainActivity + activity_home.xml | PMCADemo 用 LinearLayout + custom View，没用标准控件。**这是 UI 层风险，但与死机重启根因无关。** |
+| `android.graphics.Color.parseColor` | MainActivity.setDot | PMCADemo 没显式用 |
+
+### 5.4 Intent.getParcelableExtra 的重载
+
+PMCA stub 的 BroadcastReceiver.onReceive 里用 `Intent.getParcelableExtra(String)` — 这个 API 从 Android 1.0 就有，虽然我们的 stub DirectConfiguration 没 implements Parcelable，但 `getParcelableExtra` 是 Intent 自带方法，不是我们 stub 的方法。**应该没问题。**
+
+---
+
+## 六、修复优先级
+
+| 优先级 | 修复项 | 根因假设 | 工作量 |
+|---|---|---|---|
+| **P0** | **删除 PmcBridgeService + MainActivity 的 Service 绑定** | Service 机制 PMCA 不接受 → system_server crash | 中（重构 Activity-only） |
+| **P0** | **删除 WifiManager / SupplicantState / NetworkInfo 调用** | 这些 Android API 在 PMCA 上不存在 → 调用时 native crash | 小 |
+| **P0** | **删除 StaManager.java + IpAddressProvider.java** | PMCA 不走 STA | 小 |
+| **P1** | **WifiStateMonitor 去掉 3 个 WifiManager 广播** | PMCA 没有 WifiManager | 小 |
+| **P1** | **StoragePaths 硬编码路径替代 Environment** | PMCA Environment 行为未知 | 小 |
+| **P2** | **保留 Open Question 项** | 真机验证前不动 | - |
+
+---
+
+## 七、修复后的预期代码结构
+
+```
+MainActivity (Activity-only, no Service)
+  ├─ onCreate → setStateContentView + 注册 Exit/BootCompleted + 初始化 subsystems
+  ├─ onResume → DisplayManager + Gpelibrary handshake + notifyAppInfo
+  ├─ onResume → LifecycleScope.acquire()  ← PTP + mDNS + WiFi Direct + AndroidSystemStateService
+  ├─ onPause  → LifecycleScope.release()
+  ├─ onPause  → Gpelibrary(RGBA4444) + DisplayManager.release
+  └─ onDestroy → 清理 subscriptions + Gpelibrary + DisplayManager
+
+WifiModeController
+  ├─ DirectManager.setDirectEnabled(true)   ← 强类型 stub
+  ├─ DirectManager.getConfigurations()      ← 强类型 stub
+  ├─ DirectManager.startGo(networkId)       ← 强类型 stub
+  └─ DirectManager.removeGroup()            ← 强类型 stub
+  （不再依赖 WifiManager / NetworkInfo / StaManager）
+
+WifiStateMonitor
+  ├─ DirectManager.DIRECT_STATE_CHANGED_ACTION
+  ├─ DirectManager.GROUP_CREATE_SUCCESS_ACTION
+  ├─ DirectManager.GROUP_CREATE_FAILURE_ACTION
+  ├─ DirectManager.STA_CONNECTED_ACTION
+  └─ DirectManager.STA_DISCONNECTED_ACTION
+  （不再注册 WifiManager 的 3 个广播）
+
+PmcBridgeService.java    → 删除
+StaManager.java          → 删除
+IpAddressProvider.java   → 删除
+```
+
+---
+
+## Change History
+
+- 2026-12-07: 首次创建。基于 43 个 Java 文件全量 import 审计 + struct 调研文档交叉比对。

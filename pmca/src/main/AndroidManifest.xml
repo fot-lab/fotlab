@@ -77,19 +77,6 @@
             </intent-filter>
         </activity>
 
-        <!--
-          PmcBridgeService — foreground Service that owns PTP/IP + mDNS + WiFi.
-          startForeground() on API 10 pins the Service in ActivityManager so
-          the low-memory killer won't touch it while the UI is alive. It is
-          START_NOT_STICKY and stopped explicitly by MainActivity / ExitCompleted:
-          no silent restart, no background battery drain.
-        -->
-        <service
-            android:name=".server.PmcBridgeService"
-            android:enabled="true"
-            android:exported="false">
-        </service>
-
     </application>
 
 </manifest>

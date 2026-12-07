@@ -4,10 +4,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.net.NetworkInfo;
-import android.net.wifi.SupplicantState;
-import android.net.wifi.WifiInfo;
-import android.net.wifi.WifiManager;
 
 import com.sony.wifi.direct.DirectConfiguration;
 import com.sony.wifi.direct.DirectManager;
@@ -19,51 +15,46 @@ import io.github.fotlab.pmca.lifecycle.Resource;
 import io.github.fotlab.pmca.server.ServerLog;
 
 /**
- * Centralizes all Sony DirectManager + WifiManager broadcast listening.
- * Replaces the six ad-hoc BroadcastReceivers PMCADemo registers in each
- * Activity with one well-documented, multi-caster object.
+ * DirectManager broadcast listener — PMCA-compatible WiFi state monitor.
  *
- * <p>All Sony API calls are strong-typed against the compileOnly stub:
- *   - DirectManager.* action/extra/state constants
- *   - DirectConfiguration cast from broadcast parcelable extras
+ * <p>All Android WifiManager / SupplicantState / NetworkInfo listening is
+ * INTENTIONALLY REMOVED. PMCA is a stripped-down Android 2.3.7 that does
+ * NOT expose those Android WiFi APIs. PMCA apps manage WiFi SOLELY via the
+ * Sony DirectManager stub (see OPENMEMORIES-API-WIFI.md).
  *
- * Four event categories:
+ * <p>Only 5 DirectManager broadcast actions are registered:
  * <ul>
- *   <li>WifiManager state changes — enabling/enabled/disabling/disabled</li>
- *   <li>DirectManager state changes — DIRECT_STATE_ENABLING → DIRECT_STATE_ENABLED
- *       triggers {@link Listener#onDirectEnabled()} (caller then invokes
- *       WifiModeController.startGroupOwner())</li>
- *   <li>Group lifecycle — SUCCESS carries DirectConfiguration (ssid/psk); FAILURE is terminal</li>
- *   <li>Station (client) connect/disconnect — we know an STA MAC when it joins</li>
+ *   <li>{@code DIRECT_STATE_CHANGED} — Direct subsystem enable/disable</li>
+ *   <li>{@code GROUP_CREATE_SUCCESS} — Group Owner created (carries DirectConfiguration)</li>
+ *   <li>{@code GROUP_CREATE_FAILURE} — Permanent failure</li>
+ *   <li>{@code STA_CONNECTED} — Client joined AP (MAC address)</li>
+ *   <li>{@code STA_DISCONNECTED} — Client left AP</li>
  * </ul>
  *
- * <p>Thread safety: Listener callbacks fire on the Android main looper thread
- * (BroadcastReceiver dispatches there). Callers should not block inside callbacks.
+ * <p>Thread safety: Listener callbacks fire on Android main looper (BroadcastReceiver
+ * dispatches there). Callers should not block inside callbacks.
  */
 public class WifiStateMonitor implements Resource {
 
     // ========================================================================
     // DirectManager constants — all from stub, no local duplication
     // ========================================================================
-    private static final String DIRECT_STATE_CHANGED   = DirectManager.DIRECT_STATE_CHANGED_ACTION;
-    private static final String GROUP_CREATE_SUCCESS   = DirectManager.GROUP_CREATE_SUCCESS_ACTION;
-    private static final String GROUP_CREATE_FAILURE   = DirectManager.GROUP_CREATE_FAILURE_ACTION;
-    private static final String STA_CONNECTED          = DirectManager.STA_CONNECTED_ACTION;
-    private static final String STA_DISCONNECTED       = DirectManager.STA_DISCONNECTED_ACTION;
+    private static final String DIRECT_STATE_CHANGED = DirectManager.DIRECT_STATE_CHANGED_ACTION;
+    private static final String GROUP_CREATE_SUCCESS = DirectManager.GROUP_CREATE_SUCCESS_ACTION;
+    private static final String GROUP_CREATE_FAILURE = DirectManager.GROUP_CREATE_FAILURE_ACTION;
+    private static final String STA_CONNECTED        = DirectManager.STA_CONNECTED_ACTION;
+    private static final String STA_DISCONNECTED     = DirectManager.STA_DISCONNECTED_ACTION;
 
-    private static final String EXTRA_DIRECT_STATE    = DirectManager.EXTRA_DIRECT_STATE;
-    private static final String EXTRA_DIRECT_CONFIG   = DirectManager.EXTRA_DIRECT_CONFIG;
-    private static final String EXTRA_STA_ADDR         = DirectManager.EXTRA_STA_ADDR;
+    private static final String EXTRA_DIRECT_CONFIG  = DirectManager.EXTRA_DIRECT_CONFIG;
+    private static final String EXTRA_STA_ADDR       = DirectManager.EXTRA_STA_ADDR;
 
-    private static final int DIRECT_STATE_ENABLED     = DirectManager.DIRECT_STATE_ENABLED;
+    private static final int DIRECT_STATE_ENABLED    = DirectManager.DIRECT_STATE_ENABLED;
 
     // ========================================================================
-    // Listener interface — consumer of events
+    // Listener — consumer of DirectManager events only
     // ========================================================================
 
     public interface Listener {
-        void onWifiStateChanged(int state);
-        void onNetworkStateChanged(NetworkInfo.DetailedState state);
         void onDirectStateChanged(int state);
         /** Direct subsystem is enabled — caller should now invoke startGroupOwner(). */
         void onDirectEnabled();
@@ -85,34 +76,10 @@ public class WifiStateMonitor implements Resource {
 
     private boolean started = false;
 
-    // Receivers — all registered in start()
-    private final BroadcastReceiver wifiStateReceiver   = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) {
-            int state = i.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN);
-            if (log != null) log.info("WiFi", "WifiManager state → " + wifiStateName(state));
-            for (Listener l : listeners) l.onWifiStateChanged(state);
-        }
-    };
-    private final BroadcastReceiver supplicantReceiver  = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) {
-            SupplicantState s = (SupplicantState) i.getParcelableExtra(WifiManager.EXTRA_NEW_STATE);
-            NetworkInfo.DetailedState ds = WifiInfo.getDetailedStateOf(s);
-            if (log != null) log.info("WiFi", "Supplicant → " + ds);
-            for (Listener l : listeners) l.onNetworkStateChanged(ds);
-        }
-    };
-    private final BroadcastReceiver networkStateReceiver = new BroadcastReceiver() {
-        @Override public void onReceive(Context c, Intent i) {
-            NetworkInfo ni = (NetworkInfo) i.getParcelableExtra(WifiManager.EXTRA_NETWORK_INFO);
-            if (ni != null) {
-                if (log != null) log.info("WiFi", "Network → " + ni.getDetailedState());
-                for (Listener l : listeners) l.onNetworkStateChanged(ni.getDetailedState());
-            }
-        }
-    };
+    // DirectManager-only receivers — all registered in start()
     private final BroadcastReceiver directStateReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
-            int state = i.getIntExtra(EXTRA_DIRECT_STATE, -1);
+            int state = i.getIntExtra(DirectManager.EXTRA_DIRECT_STATE, -1);
             if (log != null) log.info("WiFi", "DirectManager state → " + directStateName(state));
             for (Listener l : listeners) l.onDirectStateChanged(state);
             if (state == DIRECT_STATE_ENABLED) {
@@ -126,8 +93,7 @@ public class WifiStateMonitor implements Resource {
             DirectConfiguration cfg = (DirectConfiguration) i.getParcelableExtra(EXTRA_DIRECT_CONFIG);
             String ssid = cfg != null ? cfg.getSsid() : null;
             String psk  = cfg != null ? cfg.getPreSharedKey() : null;
-            // Sony GO hard-codes 192.168.122.1 — confirmed by PMCADemo MY_IP_ADDRESS
-            // and actual Sony ILCE-7 dumps where no custom IP config is possible.
+            // Sony GO hard-codes 192.168.122.1 — confirmed by stubs + PMCADemo.
             String goIp = WifiModeController.GO_IP_ADDRESS;
             if (log != null) log.info("WiFi", "Group created SSID=" + ssid + " PSK=" + psk + " IP=" + goIp);
             for (Listener l : listeners) l.onGroupCreated(ssid, psk, goIp);
@@ -174,18 +140,6 @@ public class WifiStateMonitor implements Resource {
         IntentFilter f;
 
         f = new IntentFilter();
-        f.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
-        context.registerReceiver(wifiStateReceiver, f);
-
-        f = new IntentFilter();
-        f.addAction(WifiManager.SUPPLICANT_STATE_CHANGED_ACTION);
-        context.registerReceiver(supplicantReceiver, f);
-
-        f = new IntentFilter();
-        f.addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION);
-        context.registerReceiver(networkStateReceiver, f);
-
-        f = new IntentFilter();
         f.addAction(DIRECT_STATE_CHANGED);
         context.registerReceiver(directStateReceiver, f);
 
@@ -206,16 +160,13 @@ public class WifiStateMonitor implements Resource {
         context.registerReceiver(staDisconnectedReceiver, f);
 
         started = true;
-        if (log != null) log.info("WiFi", "WifiStateMonitor started (8 receivers registered)");
+        if (log != null) log.info("WiFi", "WifiStateMonitor started (5 DirectManager receivers)");
     }
 
     public synchronized void stop() {
         if (!started) return;
-        try { context.unregisterReceiver(wifiStateReceiver); }     catch (Throwable ignored) {}
-        try { context.unregisterReceiver(supplicantReceiver); }    catch (Throwable ignored) {}
-        try { context.unregisterReceiver(networkStateReceiver); }  catch (Throwable ignored) {}
         try { context.unregisterReceiver(directStateReceiver); }   catch (Throwable ignored) {}
-        try { context.unregisterReceiver(groupSuccessReceiver); }  catch (Throwable ignored) {}
+        try { context.unregisterReceiver(groupSuccessReceiver); }   catch (Throwable ignored) {}
         try { context.unregisterReceiver(groupFailReceiver); }     catch (Throwable ignored) {}
         try { context.unregisterReceiver(staConnectedReceiver); }  catch (Throwable ignored) {}
         try { context.unregisterReceiver(staDisconnectedReceiver); } catch (Throwable ignored) {}
@@ -224,7 +175,7 @@ public class WifiStateMonitor implements Resource {
     }
 
     // ========================================================================
-    // Resource contract — explicit lifecycle
+    // Resource contract
     // ========================================================================
 
     @Override public void acquire() { start(); }
@@ -237,15 +188,6 @@ public class WifiStateMonitor implements Resource {
     // Helpers
     // ========================================================================
 
-    private static String wifiStateName(int s) {
-        switch (s) {
-            case WifiManager.WIFI_STATE_ENABLING:  return "ENABLING";
-            case WifiManager.WIFI_STATE_ENABLED:   return "ENABLED";
-            case WifiManager.WIFI_STATE_DISABLING: return "DISABLING";
-            case WifiManager.WIFI_STATE_DISABLED:  return "DISABLED";
-            default: return "UNKNOWN(" + s + ")";
-        }
-    }
     private static String directStateName(int s) {
         switch (s) {
             case DirectManager.DIRECT_STATE_DISABLING: return "DISABLING";

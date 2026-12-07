@@ -1,8 +1,6 @@
 package io.github.fotlab.pmca.wifi;
 
 import android.content.Context;
-import android.net.NetworkInfo;
-import android.net.wifi.WifiManager;
 
 import com.sony.wifi.direct.DirectConfiguration;
 import com.sony.wifi.direct.DirectManager;
@@ -15,40 +13,45 @@ import io.github.fotlab.pmca.state.BridgeState;
 import io.github.fotlab.pmca.state.StateStore;
 
 /**
- * Top-level WiFi controller combining mode state (OFF/AP/STA) with
- * Sony DirectManager async broadcast callbacks.
+ * PMCA-compatible WiFi controller — DirectManager (Sony stub) only.
  *
- * <p>All Sony API calls are strong-typed against the compileOnly stub.
- * Real DirectManager + DirectConfiguration come from /system/framework/wifi-direct.jar
- * on the camera bootclasspath — same mechanism as Gpelibrary and DisplayManager.
+ * <p>All Android WifiManager / SupplicantState / NetworkInfo calls are
+ * intentionally removed. PMCA is a stripped-down Android 2.3.7 that does
+ * NOT expose those Android WiFi APIs — PMCA apps manage WiFi SOLELY via
+ * the Sony DirectManager stub (see OPENMEMORIES-API-WIFI.md).
  *
- * <p>AP enable sequence — parity with PMCADemo WifiDirectActivity:
+ * <p>Sequence — parity with PMCADemo WifiDirectActivity:
  * <pre>
- *   startAp() → WiFi on → DirectManager.setDirectEnabled(true)
- *   → DIRECT_STATE_ENABLED broadcast → DirectManager.getConfigurations()
- *   → lastConfig.getNetworkId() → DirectManager.startGo(id)
- *   → GROUP_CREATE_SUCCESS broadcast → SSID/PSK known
+ *   startAp() → emit UI_AP_REQUEST → WIFI_DIRECT_ENABLED (from DirectManager broadcast)
+ *   → DirectManager.getConfigurations() → lastConfig.getNetworkId()
+ *   → DirectManager.startGo(id) → GROUP_CREATE_SUCCESS broadcast
+ *   → SSID / PSK known; GO IP is always 192.168.122.1 (Sony hard-coded)
  * </pre>
  *
- * <p>Thread safety: startAp/startStaOpen/stopAll called from UI thread;
- * Listener callbacks fire on main looper. All state mutations are
- * synchronized on {@code this} for cross-thread safety.
+ * <p>No STA mode — PMCA WiFi is AP-only via DirectManager.
+ *
+ * <p>Thread safety: startAp/stopAp called from UI thread via StateStore dispatch;
+ * Listener callbacks fire on main looper (BroadcastReceiver). All DirectManager
+ * access is serialized on {@code this}.
  */
 public class WifiModeController {
 
-    /** Sony DirectManager GO (Group Owner) default IP address — PTP protocol constant, not Sony API. */
+    /** Sony DirectManager GO default IP — Sony firmware hard-codes this, per stubs + PMCADemo. */
     public static final String GO_IP_ADDRESS = "192.168.122.1";
 
-    public enum Mode { OFF, AP, STA }
+    public enum Mode { OFF, AP }
 
     private final Context context;
     private StateStore store;
-    private StaManager staManager;
     private WifiStateMonitor monitor;
     private DirectManager directManager;
     private ServerLog log;
 
     public void setStore(StateStore s) { this.store = s; }
+    public void setLog(ServerLog log) {
+        this.log = log;
+        monitor.setLog(log);
+    }
 
     private BridgeState snap() {
         return store != null ? store.snapshot() : BridgeState.initial();
@@ -57,9 +60,10 @@ public class WifiModeController {
         if (store != null) store.dispatch(e);
     }
 
-    public void setLog(ServerLog log) {
-        this.log = log;
-        monitor.setLog(log);
+    public WifiModeController(Context ctx) {
+        this.context = ctx.getApplicationContext();
+        this.monitor = new WifiStateMonitor(this.context);
+        monitor.addListener(listener);
     }
 
     /** Resolves DirectManager once via context.getSystemService. */
@@ -78,9 +82,8 @@ public class WifiModeController {
         }
     }
 
-    /** Internal Listener implementation — bridges broadcasts to mode state. */
+    /** Internal Listener — bridges DirectManager broadcasts to StateStore events. */
     private final WifiStateMonitor.Listener listener = new WifiStateMonitor.Listener() {
-        @Override public void onWifiStateChanged(int state) { }
         @Override public void onDirectStateChanged(int state) { }
         @Override public void onDirectEnabled() {
             emit(BridgeEvent.of(BridgeEvent.Kind.WIFI_DIRECT_ENABLED));
@@ -93,16 +96,6 @@ public class WifiModeController {
             emit(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
             if (log != null) log.error("WiFi", "AP mode FAILED — Group create failed");
         }
-        @Override public void onNetworkStateChanged(NetworkInfo.DetailedState state) {
-            if (state != NetworkInfo.DetailedState.CONNECTED) return;
-            if (snap().wifi() != BridgeState.WifiPhase.STA_CONNECTING) return;
-            String ssid = IpAddressProvider.getCurrentSsid(context);
-            String ip = IpAddressProvider.getCurrentWifiIp(context);
-            if (ip != null) {
-                emit(BridgeEvent.staIp(ssid, ip));
-                if (log != null) log.info("WiFi", "STA connected SSID=" + ssid + " IP=" + ip);
-            }
-        }
         @Override public void onStationConnected(String mac) {
             if (log != null) log.info("WiFi", "Client joined AP: " + mac + " (PTP server at " + GO_IP_ADDRESS + ":15740)");
         }
@@ -111,26 +104,15 @@ public class WifiModeController {
         }
     };
 
-    public WifiModeController(Context ctx) {
-        this.context = ctx.getApplicationContext();
-        this.staManager = new StaManager(this.context);
-        this.monitor = new WifiStateMonitor(this.context);
-        monitor.addListener(listener);
-    }
-
     // ========================================================================
-    // Public API — direct strong-type Sony calls (no wrapper)
+    // Public API — strong-type Sony DirectManager stub only (no Android WiFi APIs)
     // ========================================================================
 
     /** enableAp — enable or disable Sony Direct subsystem. */
     public synchronized boolean enableAp(boolean enable) {
         if (!initDirect()) return false;
         try {
-            WifiManager wm = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
-            if (wm == null) return false;
-
             if (enable) {
-                if (!wm.isWifiEnabled()) { wm.setWifiEnabled(true); }
                 boolean r = directManager.setDirectEnabled(true);
                 if (log != null) log.info("WiFi", "DirectManager.setDirectEnabled(true) → " + r);
                 return r;
@@ -146,7 +128,7 @@ public class WifiModeController {
         }
     }
 
-    /** startGroupOwner — pick last configuration and bring up the GO. */
+    /** startGroupOwner — pick last DirectConfiguration and bring up the GO. */
     public synchronized boolean startGroupOwner() {
         if (!initDirect()) return false;
         try {
@@ -166,7 +148,7 @@ public class WifiModeController {
         }
     }
 
-    /** Convenience: last DirectConfiguration.getSsid() for UI display. */
+    /** Convenience — last DirectConfiguration.getSsid() for UI display. */
     public String readSsid() {
         if (!initDirect() || directManager == null) return null;
         try {
@@ -177,45 +159,18 @@ public class WifiModeController {
     }
 
     // ========================================================================
-    // State transitions — read from StateStore
+    // State transitions
     // ========================================================================
 
     public Mode getMode() {
         BridgeState.WifiPhase w = snap().wifi();
         if (w == BridgeState.WifiPhase.AP_READY) return Mode.AP;
-        if (w == BridgeState.WifiPhase.STA_CONNECTING || w == BridgeState.WifiPhase.STA_READY) return Mode.STA;
         return Mode.OFF;
     }
 
     public boolean startAp() {
-        BridgeState next = snap();
-        if (next.wifi() == BridgeState.WifiPhase.STA_READY
-                || next.wifi() == BridgeState.WifiPhase.STA_CONNECTING) {
-            if (log != null) log.info("WiFi", "tearing down STA to start AP");
-            staManager.disconnect();
-        }
         emit(BridgeEvent.of(BridgeEvent.Kind.UI_AP_REQUEST));
         return snap().wifi() == BridgeState.WifiPhase.ENABLE_PENDING;
-    }
-
-    public boolean startStaOpen(String ssid) {
-        boolean ok = staManager.connectOpen(ssid);
-        if (ok) recordStaConnect(ssid);
-        else if (log != null) log.error("WiFi", "STA connect FAILED ssid=" + ssid);
-        return ok;
-    }
-
-    public boolean startStaWpa(String ssid, String psk) {
-        boolean ok = staManager.connectWpa(ssid, psk);
-        if (ok) recordStaConnect(ssid);
-        else if (log != null) log.error("WiFi", "STA WPA connect FAILED ssid=" + ssid);
-        return ok;
-    }
-
-    private void recordStaConnect(String ssid) {
-        String ip = IpAddressProvider.getCurrentWifiIp(context);
-        if (ip != null) emit(BridgeEvent.staIp(ssid, ip));
-        if (log != null) log.info("WiFi", "STA connected SSID='" + ssid + "' IP=" + ip);
     }
 
     public void stopAll() {
@@ -224,9 +179,6 @@ public class WifiModeController {
                 || prev == BridgeState.WifiPhase.GROUP_PENDING
                 || prev == BridgeState.WifiPhase.ENABLE_PENDING) {
             enableAp(false);
-        } else if (prev == BridgeState.WifiPhase.STA_READY
-                || prev == BridgeState.WifiPhase.STA_CONNECTING) {
-            staManager.disconnect();
         }
         emit(BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
         if (log != null) log.info("WiFi", prev + " → STOPPING");
@@ -242,7 +194,6 @@ public class WifiModeController {
     public String currentIp() {
         BridgeState s = snap();
         if (s.wifi() == BridgeState.WifiPhase.AP_READY) return GO_IP_ADDRESS;
-        if (s.wifi() == BridgeState.WifiPhase.STA_READY) return s.ip();
         return null;
     }
 
@@ -250,12 +201,10 @@ public class WifiModeController {
         BridgeState s = snap();
         if (s.ssid() != null) return s.ssid();
         if (s.wifi() == BridgeState.WifiPhase.AP_READY) return readSsid();
-        if (s.wifi() == BridgeState.WifiPhase.STA_READY) return IpAddressProvider.getCurrentSsid(context);
         return null;
     }
 
-    // Package-access for EffectExecutor — these are the same 3 calls that
-    // ApManager used to wrap, now direct on DirectManager.
+    // EffectExecutor hooks — same 3 calls that StateStore.execute() routes here.
     boolean effectEnableAp()   { return enableAp(true); }
     void    effectDisableAp()  { enableAp(false); }
     boolean effectStartGo()    { return startGroupOwner(); }
