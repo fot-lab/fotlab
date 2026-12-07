@@ -1,15 +1,10 @@
 package io.github.fotlab.pmca.iptp;
 
 import android.app.Activity;
-import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.os.Bundle;
 import android.view.KeyEvent;
-import android.view.View;
-import android.widget.Button;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.sony.jp.androidsystemstateservice.AndroidSystemStateService;
@@ -19,12 +14,12 @@ import com.sony.scalar.sysutil.didep.Gpelibrary;
 import io.github.fotlab.pmca.dcim.DcimProvider;
 import io.github.fotlab.pmca.dcim.FileSystemDcimProvider;
 import io.github.fotlab.pmca.dcim.PtpObjectCatalog;
-import io.github.fotlab.pmca.iptp.command.PtpCommandHandler;
 import io.github.fotlab.pmca.keymap.CameraKeyDispatcher;
 import io.github.fotlab.pmca.keymap.KeymapAction;
 import io.github.fotlab.pmca.lifecycle.LifecycleScope;
 import io.github.fotlab.pmca.lifecycle.Resource;
 import io.github.fotlab.pmca.mdns.MdnsAnnouncer;
+import io.github.fotlab.pmca.server.ServerEvent;
 import io.github.fotlab.pmca.server.ServerLog;
 import io.github.fotlab.pmca.state.BridgeEvent;
 import io.github.fotlab.pmca.state.BridgeState;
@@ -34,83 +29,77 @@ import io.github.fotlab.pmca.util.StateText;
 import io.github.fotlab.pmca.wifi.WifiModeController;
 
 /**
- * PMCA Dashboard Activity — Activity-only architecture (no Service).
+ * PMCA Dashboard Activity — Activity-only + PMCADemo-verified widgets only.
  *
- * <p>All subsystems are owned directly by this Activity, acquired in onResume
- * and released in onPause. This mirrors PMCADemo's pure-Activity architecture
- * (no Service, no Binder, no startService/bindService).
- *
- * <p>Design rules (strict PMCA compliance):
+ * <p>WIDGET RULES (strict PMCA compliance):
  * <ul>
- *   <li>NO android.app.Service / Binder / IBinder / startService / bindService / stopService</li>
- *   <li>NO android.net.wifi.WifiManager / WifiConfiguration / SupplicantState / NetworkInfo</li>
- *   <li>Only Sony stub API from external/OpenMemories-Framework/stubs/</li>
- *   <li>Android API used only if PMCADemo uses it too (Activity, Context, Intent, BroadcastReceiver, Bundle, KeyEvent, View, widgets)</li>
+ *   <li>ONLY {@code android.widget.TextView} — PMCADemo uses it everywhere (log.xml,
+ *       activity_wifi.xml, camera.xml). Zero other widget types.</li>
+ *   <li>Layout root: {@code RelativeLayout} — PMCADemo 6/6 layouts use it.</li>
+ *   <li>NO {@code Button}, NO {@code ScrollView}, NO {@code LinearLayout} — PMCADemo
+ *       has ZERO imports of those. Interaction is menu-driven via physical keys.</li>
  * </ul>
  *
- * <p>Lifecycle (parity with PMCADemo BaseActivity):
+ * <p>LIFECYCLE RULES — full parity with PMCADemo BaseActivity:
  * <pre>
- *   onResume → DisplayManager.create + Gpelibrary.changeFrameBufferPixel(ABGR8888)
- *             → AndroidSystemStateService.resume (Sony stub, replaces Android foreground service)
- *             → PtpIpServer.acquire + MdnsAnnouncer.acquire
- *             → WifiModeController.startMonitoring
- *             → notifyPmcaAppInfo (AppInfoReceive broadcast to DAConnectionManagerService)
- *             → sendApo(false)  (APO suppress while bridge is up)
+ *   onResume → DisplayManager.create + Gpelibrary.setColorDepth(HIGH)
+ *             → AndroidSystemStateService.resume (Sony stub)
+ *             → LifecycleScope.acquire: wifiMonitor → ptp → mdns → displayHold → apo
+ *             → notifyPmcaAppInfo → sendApo(false)
  *
- *   onPause  → Gpelibrary.changeFrameBufferPixel(RGBA4444)
- *             → DisplayManager.releaseDisplayStatusListener + finish
- *             → LifecycleScope.release (reverse order)
- *             → sendApo(true)   (restore camera auto power-off)
+ *   onPause  → Gpelibrary.setColorDepth(LOW) + DisplayManager.release
+ *             → LifecycleScope.release (reverse order) → sendApo(true)
+ * </pre>
  *
- *   onDestroy → defensive cleanup (in case system killed us without onPause)
+ * <p>ALL Android WiFi API calls (WifiManager, WifiInfo, SupplicantState,
+ * NetworkInfo) are removed. ALL Sony WiFi is via DirectManager stub only.
+ * NO Service / Binder / startService / bindService.
+ *
+ * <p>Physical-key mapping (CameraKeyDispatcher):
+ * <pre>
+ *   SELECT   → toggle AP mode (start/stop)
+ *   NAV_UP   → scroll log up
+ *   NAV_DOWN → scroll log down
+ *   BACK     → stopAll + finish
  * </pre>
  */
 public class MainActivity extends Activity implements StateStore.EffectExecutor {
 
     // ========================================================================
-    // Subsystems — Activity owns them directly (no Service indirection)
+    // Sony hardware — stub-verified, no reflection
     // ========================================================================
     private DisplayManager displayManager;
-    private CameraKeyDispatcher dispatcher;
+    private AndroidSystemStateService displayHold;
 
-    // State machine
+    // ========================================================================
+    // Subsystems — Activity owns them directly (no Service)
+    // ========================================================================
     private final StateStore store = StateStore.getInstance();
     private final LifecycleScope scope = new LifecycleScope();
     private ServerLog log;
+    private CameraKeyDispatcher dispatcher;
 
-    // Bridge subsystems — created once, reused across onResume cycles
     private DcimProvider dcimProvider;
     private PtpObjectCatalog catalog;
     private PtpIpServer ptpServer;
     private MdnsAnnouncer mdnsAnnouncer;
     private WifiModeController wifiController;
-    private AndroidSystemStateService displayHold;
 
     private Resource displayHoldResource;
     private Resource apoResource;
 
-    // =========================================
-    // UI widgets
-    // =========================================
-    private TextView statusPtpDot;
-    private TextView statusMdnsDot;
-    private TextView statusWifiDot;
-    private TextView statusDcimDot;
-    private TextView statusIpSsid;
-    private Button btnTogglePtp;
-    private Button btnStartAp;
-    private Button btnStopAll;
-    private ScrollView logScroll;
+    // ========================================================================
+    // UI — PMCADemo-verified widgets only (TextView only)
+    // ========================================================================
+    private TextView statusLine;
     private TextView logView;
 
-    // =========================================
-    // Thread safety guard
-    // =========================================
+    // ========================================================================
+    // Thread safety
+    // ========================================================================
     private volatile boolean destroyed = false;
     private boolean logSubscribed = false;
-    private boolean stateSubscribed = false;
     private ServerLog.ServerLogListener logListener;
-    private StateStore.StateListener stateListener;
 
     // ========================================================================
     // Lifecycle
@@ -137,13 +126,17 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
                     sb.append(sw.toString());
                     ServerLog.getInstance().error("FATAL", sb.toString());
                 } catch (Throwable ignored) {}
-                System.exit(0); // PMCADemo uses 0 — clean exit, camera sees normal lifecycle end
+                System.exit(0); // PMCADemo uses 0 — clean exit
             }
         });
 
         setContentView(R.layout.activity_home);
 
-        // Initialize subsystems once — they'll be acquired/released in onResume/onPause
+        // UI widgets — only TextView (PMCADemo-verified)
+        statusLine = (TextView) findViewById(R.id.status_line);
+        logView    = (TextView) findViewById(R.id.log_view);
+
+        // Bridge subsystems
         dcimProvider = new FileSystemDcimProvider();
         catalog = new PtpObjectCatalog(dcimProvider);
         ptpServer = new PtpIpServer(dcimProvider, catalog, log);
@@ -159,14 +152,13 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             @Override public void onStopped()   { store.dispatch(BridgeEvent.of(BridgeEvent.Kind.PTP_STOPPED)); }
         });
         mdnsAnnouncer.setCallback(new MdnsAnnouncer.MdnsCallback() {
-            @Override public void onStarted() { store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_STARTED)); }
-            @Override public void onStopped() { store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_STOPPED)); }
+            @Override public void onStarted()  { store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_STARTED)); }
+            @Override public void onStopped()  { store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_STOPPED)); }
         });
 
-        try {
-            displayHold = new AndroidSystemStateService(this);
-        } catch (Throwable t) {
-            log.warn("PMCA", "AndroidSystemStateService unavailable (non-Sony device)");
+        // Sony hardware — optional (may fail on non-Sony devices)
+        try { displayHold = new AndroidSystemStateService(this); } catch (Throwable t) {
+            log.warn("PMCA", "AndroidSystemStateService unavailable");
             displayHold = null;
         }
 
@@ -174,7 +166,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         store.setEffectExecutor(this);
         store.addListener(uiStateListener);
 
-        // A8: self-heal APO — previous process may have died while APO was suppressed
+        // A8: self-heal APO
         sendApo(true);
 
         dispatcher = new CameraKeyDispatcher();
@@ -185,30 +177,8 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             }
         });
 
-        statusPtpDot  = (TextView) findViewById(R.id.status_ptp_dot);
-        statusMdnsDot = (TextView) findViewById(R.id.status_mdns_dot);
-        statusWifiDot = (TextView) findViewById(R.id.status_wifi_dot);
-        statusDcimDot = (TextView) findViewById(R.id.status_dcim_dot);
-        statusIpSsid  = (TextView) findViewById(R.id.status_ip_ssid);
-        btnTogglePtp  = (Button)   findViewById(R.id.btn_toggle_ptp);
-        btnStartAp    = (Button)   findViewById(R.id.btn_start_ap);
-        btnStopAll    = (Button)   findViewById(R.id.btn_stop_all);
-        logScroll     = (ScrollView) findViewById(R.id.log_scroll);
-        logView       = (TextView)  findViewById(R.id.log_view);
-
-        btnTogglePtp.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { refreshStatus(); }
-        });
-        btnStartAp.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { startAp(); }
-        });
-        btnStopAll.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { stopAll(); }
-        });
-
-        // Subscribe UI to log + state
         subscribeLog();
-        subscribeState();
+        render(store.snapshot());
     }
 
     /** Registration order = acquisition order; release is automatic reverse. */
@@ -216,16 +186,14 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         displayHoldResource = new Resource() {
             private boolean on;
             @Override public void acquire() {
-                if (on) return;
-                on = true;
+                if (on) return; on = true;
                 if (displayHold != null) {
                     boolean r = displayHold.resume();
                     if (log != null) log.info("PMCA", "AndroidSystemStateService.resume() → " + r);
                 }
             }
             @Override public void release() {
-                if (!on) return;
-                on = false;
+                if (!on) return; on = false;
                 if (displayHold != null) {
                     boolean r = displayHold.suspend();
                     if (log != null) log.info("PMCA", "AndroidSystemStateService.suspend() → " + r);
@@ -237,8 +205,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             private boolean on;
             @Override public void acquire() { on = true; }
             @Override public void release() {
-                if (!on) return;
-                on = false;
+                if (!on) return; on = false;
                 sendApo(true);
             }
             @Override public boolean isAcquired() { return on; }
@@ -247,7 +214,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         scope.add(wifiController.monitor);     // 1 — 5 DirectManager broadcast receivers
         scope.add(ptpServer);                  // 2 — TCP/15740
         scope.add(mdnsAnnouncer);              // 3 — UDP/5353
-        scope.add(displayHoldResource);        // 4 — Sony display subsystem (AndroidSystemStateService)
+        scope.add(displayHoldResource);        // 4 — Sony display subsystem
         scope.add(apoResource);                // 5 — camera auto-power-off
     }
 
@@ -268,22 +235,15 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         // Acquire all resources (reverse-order release on pause)
         scope.acquire();
 
-        // PTP/IP starts listening, mDNS advertises after WiFi Direct is up
         ptpServer.acquire();
-        log.info("PMCA", "PTP/IP server acquired (port " + PtpIpServer.PTP_PORT + ")");
+        log.info("PMCA", "PTP/IP server listening on port " + PtpIpServer.PTP_PORT);
 
-        // AndroidSystemStateService.resume() + APO suppress happened inside scope.acquire()
-        // via displayHoldResource and apoResource respectively.
-
-        refreshStatus();
+        render(store.snapshot());
     }
 
     @Override
     protected void onPause() {
-        //
-        // Restore camera default framebuffer (RGBA4444) and release DisplayManager.
-        // Parity with PMCADemo BaseActivity.onPause().
-        //
+        // Restore camera default framebuffer + release DisplayManager
         try { Gpelibrary.changeFrameBufferPixel(Gpelibrary.GS_FRAMEBUFFER_TYPE.RGBA4444); } catch (Throwable ignored) {}
         if (displayManager != null) {
             try { displayManager.releaseDisplayStatusListener(); } catch (Throwable ignored) {}
@@ -291,10 +251,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             displayManager = null;
         }
 
-        // PTP server release (stops listener thread, closes client sockets)
         ptpServer.release();
-
-        // Reverse-order release of all resources
         scope.release();
         for (Throwable t : scope.drainFailures()) {
             if (log != null) log.error("PMCA", "resource release failed: " + t.getMessage());
@@ -307,7 +264,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
     protected void onDestroy() {
         destroyed = true;
 
-        // Defensive — onPause already released everything
+        // Defensive cleanup (in case system killed us without onPause)
         try { Gpelibrary.changeFrameBufferPixel(Gpelibrary.GS_FRAMEBUFFER_TYPE.RGBA4444); } catch (Throwable ignored) {}
         if (displayManager != null) {
             try { displayManager.releaseDisplayStatusListener(); } catch (Throwable ignored) {}
@@ -317,13 +274,14 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
 
         store.setEffectExecutor(null);
         store.removeListener(uiStateListener);
-        releaseSubscriptions();
-        sendApo(true); // final safety restore
+        if (logSubscribed && logListener != null) log.removeListener(logListener);
+        logSubscribed = false;
+        sendApo(true);
 
         super.onDestroy();
     }
 
-    /** PMCA lifecycle parity with PMCADemo BaseActivity.notifyAppInfo(). */
+    /** PMCA lifecycle — parity with PMCADemo BaseActivity.notifyAppInfo(). */
     private void notifyPmcaAppInfo() {
         try {
             Intent intent = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
@@ -334,7 +292,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         } catch (Throwable ignored) {}
     }
 
-    /** APO protocol from PMCADemo — exact action and extra key. */
+    /** Parity with PMCADemo APO protocol — exact action + extra key. */
     private void sendApo(boolean enable) {
         try {
             Intent intent = new Intent("com.android.server.DAConnectionManagerService.apo");
@@ -351,101 +309,66 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
     @Override
     public void execute(Effect effect, BridgeState state) {
         switch (effect.kind()) {
-            case DISPLAY_HOLD_START:
-                displayHoldResource.acquire();
-                break;
-            case DISPLAY_HOLD_STOP:
-                displayHoldResource.release();
-                break;
-            case WIFI_MONITOR_ACQUIRE:
-                wifiController.monitor.acquire();
-                break;
-            case WIFI_MONITOR_RELEASE:
-                wifiController.monitor.release();
-                break;
+            case DISPLAY_HOLD_START: displayHoldResource.acquire(); break;
+            case DISPLAY_HOLD_STOP:  displayHoldResource.release(); break;
+            case WIFI_MONITOR_ACQUIRE: wifiController.monitor.acquire(); break;
+            case WIFI_MONITOR_RELEASE: wifiController.monitor.release(); break;
             case WIFI_ENABLE_AP:
-                if (!wifiController.effectEnableAp()) {
-                    if (log != null) log.error("WiFi", "WIFI_ENABLE_AP effect failed");
-                }
+                if (!wifiController.effectEnableAp()) log.error("WiFi", "WIFI_ENABLE_AP effect failed");
                 break;
             case WIFI_DISABLE_AP:
                 wifiController.effectDisableAp();
                 break;
             case WIFI_START_GO:
                 if (!wifiController.effectStartGo()) {
-                    if (log != null) log.error("WiFi", "WIFI_START_GO effect failed");
+                    log.error("WiFi", "WIFI_START_GO effect failed");
                     store.dispatch(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
                 }
                 break;
-            case PTP_START:
-                ptpServer.acquire();
-                break;
-            case PTP_STOP:
-                ptpServer.release();
-                break;
+            case PTP_START: ptpServer.acquire(); break;
+            case PTP_STOP: ptpServer.release(); break;
             case MDNS_START:
-                String ip = effect.arg();
-                if (ip == null) ip = "192.168.122.1";
+                String ip = effect.arg() != null ? effect.arg() : WifiModeController.GO_IP_ADDRESS;
                 mdnsAnnouncer.configure("FotLab", "fotlab-pmca", PtpIpServer.PTP_PORT, ip);
                 mdnsAnnouncer.acquire();
                 break;
-            case MDNS_STOP:
-                mdnsAnnouncer.release();
-                break;
-            case APO_SUPPRESS:
-                sendApo(false);
-                break;
-            case APO_RESTORE:
-                sendApo(true);
-                break;
-            case ACTIVITY_EXIT:
-                finish();
-                break;
-            case UI_RENDER:
-            case NONE:
-            default:
-                break;
+            case MDNS_STOP: mdnsAnnouncer.release(); break;
+            case APO_SUPPRESS: sendApo(false); break;
+            case APO_RESTORE: sendApo(true); break;
+            case ACTIVITY_EXIT: finish(); break;
+            case UI_RENDER: case NONE: default: break;
         }
     }
 
     // ========================================================================
-    // StateStore.StateListener — UI render
+    // StateListener + LogListener — UI updates on main thread only
     // ========================================================================
 
     private final StateStore.StateListener uiStateListener = new StateStore.StateListener() {
         @Override public void onStateChanged(final BridgeState snapshot) {
             if (destroyed) return;
             runOnUiThread(new Runnable() {
-                @Override public void run() {
-                    if (destroyed) return;
-                    render(snapshot);
-                }
+                @Override public void run() { if (!destroyed) render(snapshot); }
             });
         }
     };
 
-    // ========================================================================
-    // Subscription management — exactly once
-    // ========================================================================
-
     private void subscribeLog() {
         if (logSubscribed) return;
-        java.util.List<io.github.fotlab.pmca.server.ServerEvent> history =
-                log.getRecent(log.currentSize());
+        java.util.List<ServerEvent> history = log.getRecent(log.currentSize());
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < history.size(); i++) {
-            sb.append(history.get(i).format()).append('\n');
-        }
+        for (int i = 0; i < history.size(); i++) sb.append(history.get(i).format()).append('\n');
         logView.setText(sb.toString());
 
         logListener = new ServerLog.ServerLogListener() {
-            @Override public void onServerEvent(final io.github.fotlab.pmca.server.ServerEvent event) {
+            @Override public void onServerEvent(final ServerEvent event) {
                 if (destroyed) return;
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         if (destroyed) return;
-                        appendLogLine(event.format());
-                        scrollLogToBottom();
+                        StringBuilder sb2 = new StringBuilder();
+                        sb2.append(logView.getText()).append(event.format()).append('\n');
+                        logView.setText(StateText.truncateTail(sb2.toString(), 300));
                     }
                 });
             }
@@ -454,81 +377,12 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         logSubscribed = true;
     }
 
-    private void subscribeState() {
-        if (stateSubscribed) return;
-        // uiStateListener is registered in onCreate, not here
-        stateSubscribed = true;
-    }
-
-    private void releaseSubscriptions() {
-        if (logSubscribed && logListener != null) {
-            log.removeListener(logListener);
-        }
-        logSubscribed = false;
-        stateSubscribed = false;
-        logListener = null;
-    }
-
-    // ========================================================================
-    // Rendering — pure formatting, no state mutations
-    // ========================================================================
-
-    private void appendLogLine(String line) {
-        if (line == null) return;
-        StringBuilder sb = new StringBuilder();
-        sb.append(logView.getText());
-        sb.append(line).append('\n');
-        logView.setText(StateText.truncateTail(sb.toString(), 300));
-    }
-
-    private void scrollLogToBottom() {
-        logScroll.post(new Runnable() {
-            @Override public void run() {
-                if (!destroyed) logScroll.fullScroll(View.FOCUS_DOWN);
-            }
-        });
-    }
-
-    private void refreshStatus() {
-        render(store.snapshot());
-    }
-
     private void render(BridgeState s) {
-        boolean ptpUp = s.ptp() == BridgeState.PtpPhase.LISTENING;
-        boolean mdnsUp = s.mdns() == BridgeState.MdnsPhase.ANNOUNCING;
-        boolean wifiUp = s.wifi() != BridgeState.WifiPhase.OFF;
-        boolean dcimUp = dcimProvider != null;
-
-        setDot(statusPtpDot, ptpUp, "PTP");
-        setDot(statusMdnsDot, mdnsUp, "mDNS");
-        setDot(statusWifiDot, wifiUp, "WiFi");
-        setDot(statusDcimDot, dcimUp, "DCIM");
-        statusIpSsid.setText(StateText.statusLine(s));
-        btnTogglePtp.setText(StateText.ptpButton(ptpUp));
-        btnStartAp.setText(StateText.apButton(s.wifi() == BridgeState.WifiPhase.AP_READY));
-    }
-
-    private void setDot(TextView tv, boolean up, String label) {
-        tv.setTextColor(android.graphics.Color.parseColor(StateText.dotColor(up)));
-        tv.setText(StateText.dotText(label));
+        statusLine.setText(StateText.statusLine(s));
     }
 
     // ========================================================================
-    // Actions — dispatch to StateStore (EffectExecutor routes side effects)
-    // ========================================================================
-
-    private void startAp() {
-        wifiController.startAp();
-        refreshStatus();
-    }
-
-    private void stopAll() {
-        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
-        finish(); // triggers onPause → scope.release() → cleanup
-    }
-
-    // ========================================================================
-    // Key dispatch
+    // Key dispatch — physical keys for all interactions
     // ========================================================================
 
     @Override
@@ -545,16 +399,31 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
 
     private void handleSemanticAction(KeymapAction action) {
         switch (action) {
-            case NAV_UP: case NAV_DOWN: case NAV_LEFT: case NAV_RIGHT:
+            case NAV_UP:
+                // Scroll log up
+                logView.scrollBy(0, -40);
+                break;
+            case NAV_DOWN:
+                // Scroll log down
+                logView.scrollBy(0, 40);
+                break;
             case SELECT:
+                // Toggle AP mode (primary action)
+                BridgeState.WifiPhase w = store.snapshot().wifi();
+                if (w == BridgeState.WifiPhase.AP_READY || w == BridgeState.WifiPhase.GROUP_PENDING) {
+                    wifiController.stopAll();
+                } else {
+                    wifiController.startAp();
+                }
                 break;
             case BACK:
-                finish();
+                stopAll();
                 break;
-            case TOGGLE_PTP_SERVER: refreshStatus(); break;
-            case TOGGLE_WIFI_MODE:  startAp(); break;
+            case TOGGLE_PTP_SERVER:
+                // PTP server auto-starts with WiFi AP — no manual toggle needed
+                break;
             case SHOW_LOG:
-                scrollLogToBottom();
+                // Already visible
                 break;
             default:
                 break;
@@ -562,10 +431,15 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
     }
 
     // ========================================================================
-    // Public accessors (for UI)
+    // Public
     // ========================================================================
+
+    private void stopAll() {
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
+        finish(); // triggers onPause → scope.release() → full cleanup
+    }
 
     public StateStore getStore() { return store; }
     public ServerLog getLog() { return log; }
-    public WifiModeController getWifiController() { return wifiController; }
+    public Context getPmcaContext() { return this; }
 }
