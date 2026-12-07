@@ -43,7 +43,7 @@ public class WifiModeController {
 
     private final Context context;
     private StateStore store;
-    private WifiStateMonitor monitor;
+    public final WifiStateMonitor monitor;
     private DirectManager directManager;
     private ServerLog log;
 
@@ -204,8 +204,8 @@ public class WifiModeController {
         return null;
     }
 
-    // EffectExecutor hooks — same 3 calls that StateStore.execute() routes here.
-    boolean effectEnableAp()   { return enableAp(true); }
-    void    effectDisableAp()  { enableAp(false); }
-    boolean effectStartGo()    { return startGroupOwner(); }
+    // EffectExecutor hooks — called by StateStore.execute() from MainActivity (different package).
+    public boolean effectEnableAp()   { return enableAp(true); }
+    public void    effectDisableAp()  { enableAp(false); }
+    public boolean effectStartGo()    { return startGroupOwner(); }
 }
