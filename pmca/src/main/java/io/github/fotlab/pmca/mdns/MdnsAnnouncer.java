@@ -153,11 +153,12 @@ public class MdnsAnnouncer {
         while (running) {
             try {
                 DatagramPacket dp = new DatagramPacket(buf, buf.length);
-                dp.setSoTimeout(1000); // loop check every 1s for shutdown
+                if (socket != null) {
+                    socket.setSoTimeout(1000); // loop check every 1s for shutdown
+                }
 
-                int n = socket != null ? 0 : 0;
                 synchronized (this) { if (socket != null) socket.receive(dp); }
-                n = dp.getLength();
+                int n = dp.getLength();
                 if (n < 12) continue; // too short for DNS header
 
                 byte[] received = new byte[n];

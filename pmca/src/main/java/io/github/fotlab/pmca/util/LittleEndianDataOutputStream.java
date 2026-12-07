@@ -67,9 +67,9 @@ public class LittleEndianDataOutputStream extends DataOutputStream {
             raw[fixedBytes - 2] = 0;
             raw[fixedBytes - 1] = 0;
         }
-        byte[] out = new byte[fixedBytes];
-        System.arraycopy(raw, 0, out, 0, raw.length);
-        out.write(out);
+        byte[] outBuf = new byte[fixedBytes];
+        System.arraycopy(raw, 0, outBuf, 0, raw.length);
+        write(outBuf);
         written += fixedBytes;
     }
 
@@ -85,9 +85,9 @@ public class LittleEndianDataOutputStream extends DataOutputStream {
             System.arraycopy(s.getBytes("US-ASCII"), 0, raw, 0, fixedBytes - 1);
             raw[fixedBytes - 1] = 0;
         }
-        byte[] out = new byte[fixedBytes];
-        System.arraycopy(raw, 0, out, 0, raw.length);
-        out.write(out);
+        byte[] outBuf = new byte[fixedBytes];
+        System.arraycopy(raw, 0, outBuf, 0, raw.length);
+        write(outBuf);
         written += fixedBytes;
     }
 }

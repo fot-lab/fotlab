@@ -173,7 +173,21 @@ public class PmcBridgeService extends Service {
         // FLAG_FOREGROUND_SERVICE keeps the notification pinned even when the
         // user swipes it away — we also use it to satisfy startForeground.
         n.flags |= Notification.FLAG_FOREGROUND_SERVICE | Notification.FLAG_NO_CLEAR;
-        n.setLatestEventInfo(this, "FotLab PMCA Bridge", text, null);
+        // setLatestEventInfo() is the only way to fill the expanded view on
+        // API 10, but the method was removed from the public stubs in API 23
+        // (so compiling against compileSdk 25 cannot see it). Call it through
+        // reflection: present on the device we target, absent on new platforms
+        // where the ticker text alone is enough.
+        try {
+            Notification.class
+                .getMethod("setLatestEventInfo",
+                        android.content.Context.class,
+                        CharSequence.class, CharSequence.class,
+                        android.app.PendingIntent.class)
+                .invoke(n, this, "FotLab PMCA Bridge", text, null);
+        } catch (Throwable ignored) {
+            // API 23+ / absent method — nothing to do.
+        }
         return n;
     }
 

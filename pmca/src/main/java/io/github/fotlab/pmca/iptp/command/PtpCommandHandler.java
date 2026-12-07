@@ -466,7 +466,7 @@ public class PtpCommandHandler {
         activeDataSender = sender;
         activeTid = tid;
         try {
-            boolean ok = sender.stream(tid, new java.io.FileInputStreamFD(raf.getFD(), raf), realLen);
+            boolean ok = sender.stream(tid, new FileInputStreamFD(raf.getFD(), raf), realLen);
             activeDataSender = null; activeTid = -1;
             // FileInputStreamFD is a private helper below. Cleanest way to
             // adapt RandomAccessFile's shared FD into an InputStream.

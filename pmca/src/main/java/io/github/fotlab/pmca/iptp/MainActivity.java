@@ -18,6 +18,7 @@ import io.github.fotlab.pmca.keymap.KeymapAction;
 import io.github.fotlab.pmca.server.PmcBridgeService;
 import io.github.fotlab.pmca.server.ServerEvent;
 import io.github.fotlab.pmca.server.ServerLog;
+import io.github.fotlab.pmca.wifi.WifiModeController;
 
 /**
  * Main Activity — binds {@link PmcBridgeService}, observes

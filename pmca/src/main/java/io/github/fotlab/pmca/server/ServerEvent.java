@@ -14,7 +14,7 @@ package io.github.fotlab.pmca.server;
  * pulling enums into every caller — but the public {@link ServerLog} API uses
  * the named constants here.
  */
-public static final class ServerEvent {
+public final class ServerEvent {
 
     public static final int LEVEL_DEBUG = 1;
     public static final int LEVEL_INFO  = 2;
