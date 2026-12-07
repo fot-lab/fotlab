@@ -64,3 +64,18 @@
 	path = external/sony_camera_api
 	url = ../sony_camera_api.git
 	branch = develop
+[submodule "external/Sony-PMCA-RE"]
+	path = external/Sony-PMCA-RE
+	url = ../Sony-PMCA-RE.git
+	branch = master
+	shallow = true
+[submodule "external/PMCADemo"]
+	path = external/PMCADemo
+	url = ../PMCADemo.git
+	branch = master
+	shallow = true
+[submodule "external/OpenMemories-Framework"]
+	path = external/OpenMemories-Framework
+	url = ../OpenMemories-Framework.git
+	branch = master
+	shallow = true
