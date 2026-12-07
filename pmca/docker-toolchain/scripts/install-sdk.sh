@@ -1,9 +1,9 @@
 #!/bin/bash
-# Installs Android SDK Platform 25 + Build Tools 25.0.2 + platform-tools
-# + cmdline-tools via direct wget + unzip.
+# Installs Android SDK Platform 25 + Build Tools 30.0.3 (AGP 7.4 minimum)
+# + platform-tools + cmdline-tools via direct wget + unzip.
 #
-# Only one build-tools version (25.0.2) — matches compileSdk 25. It ships
-# both aapt, aapt2 and dx, so AGP 7.4.2 is fully functional on it.
+# Only build-tools 30.0.3. AGP 7.x enforces this minimum — older versions
+# (e.g. 25.0.2) are silently ignored even if build.gradle declares them.
 set -euo pipefail
 
 die() { echo "FATAL: $*" >&2; exit 1; }
@@ -46,22 +46,22 @@ Layoutlib.Revision=1
 Platform.Version=7.1.1
 EOF
 
-# --- build-tools;25.0.2 (matches compileSdk 25) ---
-echo "[3/4] build-tools;25.0.2 ..."
-$WGET "https://dl.google.com/android/repository/build-tools_r25.0.2-linux.zip" -O /tmp/bt.zip \
-    || die "build-tools 25.0.2 download failed"
-unzip -q -d "$ANDROID_SDK_ROOT/build-tools" /tmp/bt.zip
-rm /tmp/bt.zip
-if [ -d "$ANDROID_SDK_ROOT/build-tools/android-7.1.1" ]; then
-    mv "$ANDROID_SDK_ROOT/build-tools/android-7.1.1" "$ANDROID_SDK_ROOT/build-tools/25.0.2"
+# --- build-tools;30.0.3 (AGP 7.4 enforced minimum) ---
+echo "[3/4] build-tools;30.0.3 ..."
+$WGET "https://dl.google.com/android/repository/build-tools_r30.0.3-linux.zip" -O /tmp/bt30.zip \
+    || die "build-tools 30.0.3 download failed"
+unzip -q -d "$ANDROID_SDK_ROOT/build-tools" /tmp/bt30.zip
+rm /tmp/bt30.zip
+if [ -d "$ANDROID_SDK_ROOT/build-tools/android-11" ]; then
+    mv "$ANDROID_SDK_ROOT/build-tools/android-11" "$ANDROID_SDK_ROOT/build-tools/30.0.3"
+elif [ -d "$ANDROID_SDK_ROOT/build-tools/android-11.0.0" ]; then
+    mv "$ANDROID_SDK_ROOT/build-tools/android-11.0.0" "$ANDROID_SDK_ROOT/build-tools/30.0.3"
 fi
-test -x "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt" \
-    || die "FAIL: build-tools 25.0.2 aapt missing"
-test -x "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt2" \
-    || die "FAIL: build-tools 25.0.2 aapt2 missing"
-cat > "$ANDROID_SDK_ROOT/build-tools/25.0.2/source.properties" <<'EOF'
-Pkg.Desc=Android SDK Build-Tools 25.0.2
-Pkg.Revision=25.0.2
+test -x "$ANDROID_SDK_ROOT/build-tools/30.0.3/aapt2" \
+    || die "FAIL: build-tools 30.0.3 aapt2 missing"
+cat > "$ANDROID_SDK_ROOT/build-tools/30.0.3/source.properties" <<'EOF'
+Pkg.Desc=Android SDK Build-Tools 30.0.3
+Pkg.Revision=30.0.3
 EOF
 
 # --- cmdline-tools (optional, installs nothing) ---

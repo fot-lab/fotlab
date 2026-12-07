@@ -10,7 +10,7 @@
 # This workflow runs INSIDE the dedicated image built by
 # `.github/workflows/docker-pmca-toolchain.yaml`
 # (ghcr.io/<owner>/android-pmca-toolchain:api-10): JDK 17 + Android SDK Platform
-# 25 + Build Tools 30.0.3/25.0.2 + Gradle 7.6.4. Nothing from the runner's own
+# 25 + Build Tools 30.0.3 + Gradle 7.6.4. Nothing from the runner's own
 # Android SDK / JDK is used, so the two toolchains can never mix.
 #
 # Job graph:
@@ -94,8 +94,7 @@ jobs:
           gradle --version | grep -E 'Gradle |JVM ' | head -2
           echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT}"
           test -f "$ANDROID_SDK_ROOT/platforms/android-25/android.jar"
-          test -x "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt2"
-          test -x "$ANDROID_SDK_ROOT/build-tools/25.0.2/aapt"
+          test -x "$ANDROID_SDK_ROOT/build-tools/30.0.3/aapt2"
           echo "toolchain OK"
 
       # Gradle is preinstalled in the image (7.6.4). Run from pmca/, never root.

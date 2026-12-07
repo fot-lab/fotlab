@@ -3,14 +3,18 @@
 // =============================================================================
 //
 // Toolchain contract (must match pmca/docker-toolchain/Dockerfile):
-//   AGP         7.4.2   (requires Gradle 7.5+, JDK 11+)
+//   AGP         7.4.2   (requires Gradle 7.5+, JDK 11+, build-tools >= 30.0.3)
 //   Gradle      7.6.4   (provided by the android-pmca-toolchain image)
-//   JDK         17      (image default; only compiling, target bytecode is Java 6)
+//   JDK         17      (image default; source/target 6 is no longer supported
+//                        by javac 17, so bytecode minimum is 7 — AGP D8 then
+//                        desugars the class major 51 down to Dalvik-native 50)
 //   compileSdk  25      (platforms/android-25, present in the image)
-//   buildTools  25.0.2  (matches compileSdk 25; aapt + aapt2 + dx all present)
+//   buildTools  30.0.3  (AGP 7.4 enforces this minimum; 25.0.2 is also present
+//                        in the image but AGP ignores it if declared)
 //   minSdk      10      (Sony ILCE-7 runs Android 2.3.7 Gingerbread, Dalvik VM)
-//   bytecode    1.6     (Dalvik API 10 only natively supports Java 6 class major 50;
-//                        pmca code uses no try-with-resources, lambdas or streams anyway)
+//   bytecode    1.7     (source/target. pmca code uses no Java-8 language
+//                        features — no lambdas, try-with-resources or streams —
+//                        so D8 desugaring is a straight major-version downgrade)
 //
 // Never build this from the repository root: pmca/ is its own Gradle root and
 // the fotlab root project (AGP 8.x / JDK 17 / compileSdk 36) cannot coexist
@@ -41,7 +45,7 @@ android {
 
     // --- SDK ---
     compileSdkVersion 25
-    buildToolsVersion "25.0.2"
+    buildToolsVersion "30.0.3"
 
     // --- App identity ---
     defaultConfig {
@@ -52,10 +56,12 @@ android {
         versionName "0.1.0"
     }
 
-    // --- Java compatibility (Java 6 bytecode — Dalvik API 10 native class major 50) ---
+    // --- Java compatibility (Java 7 bytecode — Dalvik native class major 50 via D8 desugaring) ---
+    // JDK 17 javac no longer accepts -source 6, so 7 is the minimum compile target.
+    // AGP D8 will downgrade the resulting class major 51 down to 50 for Dalvik.
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_6
-        targetCompatibility JavaVersion.VERSION_1_6
+        sourceCompatibility JavaVersion.VERSION_1_7
+        targetCompatibility JavaVersion.VERSION_1_7
     }
 
     // --- Product flavors: one per Sony camera model ---
