@@ -23,13 +23,19 @@ rm /tmp/pt.zip
 test -x "$ANDROID_SDK_ROOT/platform-tools/adb" || die "FAIL: adb missing"
 
 # --- platforms;android-25 ---
+# platform-25_r01 has no android.jar (only stubs-src); use r03 which has it (33MB, verified locally).
+# All Google platform zips unpack to an android-X.Y.Z/ directory — rename to android-25 for SDK layout.
 echo "[2/4] platforms;android-25 ..."
-$WGET "https://dl.google.com/android/repository/platform-25_r01.zip" -O /tmp/plat25.zip \
+$WGET "https://dl.google.com/android/repository/platform-25_r03.zip" -O /tmp/plat25.zip \
     || die "platform-25 download failed"
 mkdir -p "$ANDROID_SDK_ROOT/platforms"
 unzip -q -d "$ANDROID_SDK_ROOT/platforms" /tmp/plat25.zip
 rm /tmp/plat25.zip
-test -f "$ANDROID_SDK_ROOT/platforms/android-25/android.jar" || die "FAIL: android-25.jar missing"
+if [ -d "$ANDROID_SDK_ROOT/platforms/android-7.1.1" ]; then
+    mv "$ANDROID_SDK_ROOT/platforms/android-7.1.1" "$ANDROID_SDK_ROOT/platforms/android-25"
+fi
+test -f "$ANDROID_SDK_ROOT/platforms/android-25/android.jar" \
+    || die "FAIL: android-25.jar missing after rename"
 
 # --- build-tools;25.0.2 ---
 echo "[3/4] build-tools;25.0.2 ..."
