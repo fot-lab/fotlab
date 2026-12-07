@@ -167,18 +167,22 @@ public class ServerLog {
     public synchronized void add(ServerEvent e) { emit(e); }
 
     private void emit(ServerEvent e) {
-        events.add(e);
-        totalEvents++;
-        // Drop oldest if over capacity
-        while (events.size() > capacity) {
-            events.remove(0);
+        ArrayList<ServerLogListener> currentListeners;
+        synchronized (this) {
+            events.add(e);
+            totalEvents++;
+            while (events.size() > capacity) {
+                events.remove(0);
+            }
+            // Snapshot under lock, then release BEFORE disk IO and callbacks.
+            currentListeners = new ArrayList<ServerLogListener>(listeners);
         }
-        // SD card append — line format matches ServerEvent.format()
+        // writeSd() is itself synchronized and may block on slow external
+        // storage. Doing it outside emit's monitor prevents a slow SD card
+        // from stalling every log producer thread (audit A11).
         writeSd(e.format());
-        // Notify observers on whoever calls emit — if emit came from a network
-        // thread the Activity's Observer must marshal to main before touching views.
-        for (ServerLogListener l : listeners) {
-            l.onServerEvent(e);
+        for (int i = 0; i < currentListeners.size(); i++) {
+            currentListeners.get(i).onServerEvent(e);
         }
     }
 

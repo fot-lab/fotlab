@@ -1,0 +1,133 @@
+package io.github.fotlab.pmca.state;
+
+/**
+ * PURE state transition function. No IO, no Android APIs, no clock, no
+ * randomness. Given the same (state, event) it always returns the same
+ * Transition — this is what makes the state graph statically checkable.
+ *
+ * <p>Rules encoded here:
+ *  - late/duplicate broadcasts are dropped by phase guards (A9);
+ *  - mDNS is started only after AP/STA IP is actually known (A3);
+ *  - SERVICE_STOP always emits ACTIVITY_EXIT so the Activity unbinds first (A7);
+ *  - terminal state forces all axes to their stopped value.
+ */
+public final class Reducer {
+
+    private Reducer() { /* non-instantiable */ }
+
+    public static Transition apply(BridgeState s, BridgeEvent e) {
+        switch (e.kind()) {
+            case SERVICE_CREATE:
+                if (s.service() != BridgeState.ServicePhase.NEW) return Transition.unchanged(s);
+                return Transition.to(s.withService(BridgeState.ServicePhase.CREATED));
+
+            case SERVICE_START:
+                if (s.service() != BridgeState.ServicePhase.CREATED) return Transition.unchanged(s);
+                return Transition.to(
+                        s.withService(BridgeState.ServicePhase.RUNNING)
+                                .withPtp(BridgeState.PtpPhase.STARTING),
+                        Effect.of(Effect.Kind.FOREGROUND_START),
+                        Effect.of(Effect.Kind.WIFI_MONITOR_ACQUIRE),
+                        Effect.of(Effect.Kind.PTP_START),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case UI_AP_REQUEST:
+                // AP request is meaningful only on a running service, and only
+                // from OFF / FAILED. Re-requests while pending/ready are no-ops.
+                if (s.service() != BridgeState.ServicePhase.RUNNING) return Transition.unchanged(s);
+                if (s.wifi() != BridgeState.WifiPhase.OFF
+                        && s.wifi() != BridgeState.WifiPhase.FAILED) return Transition.unchanged(s);
+                return Transition.to(
+                        s.withWifi(BridgeState.WifiPhase.ENABLE_PENDING).withNetwork(null, null),
+                        Effect.of(Effect.Kind.WIFI_ENABLE_AP),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case WIFI_DIRECT_ENABLED:
+                // One-shot guard: only ENABLE_PENDING may start the GO.
+                if (s.wifi() != BridgeState.WifiPhase.ENABLE_PENDING) return Transition.unchanged(s);
+                return Transition.to(
+                        s.withWifi(BridgeState.WifiPhase.GROUP_PENDING),
+                        Effect.of(Effect.Kind.WIFI_START_GO),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case WIFI_GROUP_OK:
+                if (s.wifi() != BridgeState.WifiPhase.GROUP_PENDING) return Transition.unchanged(s);
+                // IP is a REQUIRED input — never synthesize it inside the reducer.
+                if (e.ip() == null) return Transition.unchanged(s);
+                return Transition.to(
+                        s.withWifi(BridgeState.WifiPhase.AP_READY).withNetwork(e.ssid(), e.ip())
+                                .withApo(BridgeState.ApoPhase.SUPPRESSED),
+                        Effect.of(Effect.Kind.APO_SUPPRESS),
+                        Effect.withArg(Effect.Kind.MDNS_START, e.ip()),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case WIFI_GROUP_FAIL:
+                if (s.wifi() != BridgeState.WifiPhase.GROUP_PENDING) return Transition.unchanged(s);
+                return Transition.to(
+                        s.withWifi(BridgeState.WifiPhase.FAILED).withNetwork(null, null)
+                                .withApo(BridgeState.ApoPhase.NORMAL),
+                        Effect.of(Effect.Kind.APO_RESTORE),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case WIFI_STA_IP:
+                if (s.wifi() != BridgeState.WifiPhase.STA_CONNECTING) return Transition.unchanged(s);
+                if (e.ip() == null) return Transition.unchanged(s);
+                return Transition.to(
+                        s.withWifi(BridgeState.WifiPhase.STA_READY).withNetwork(e.ssid(), e.ip()),
+                        Effect.withArg(Effect.Kind.MDNS_START, e.ip()),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case PTP_STARTING:
+                if (s.ptp() != BridgeState.PtpPhase.STOPPED) return Transition.unchanged(s);
+                return Transition.to(s.withPtp(BridgeState.PtpPhase.STARTING));
+
+            case PTP_LISTENING:
+                if (s.ptp() != BridgeState.PtpPhase.STARTING) return Transition.unchanged(s);
+                return Transition.to(s.withPtp(BridgeState.PtpPhase.LISTENING),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case PTP_STOPPED:
+                if (s.ptp() == BridgeState.PtpPhase.STOPPED) return Transition.unchanged(s);
+                return Transition.to(s.withPtp(BridgeState.PtpPhase.STOPPED));
+
+            case MDNS_STARTING:
+                if (s.mdns() != BridgeState.MdnsPhase.STOPPED) return Transition.unchanged(s);
+                return Transition.to(s.withMdns(BridgeState.MdnsPhase.STARTING));
+
+            case MDNS_STARTED:
+                if (s.mdns() != BridgeState.MdnsPhase.STARTING) return Transition.unchanged(s);
+                return Transition.to(s.withMdns(BridgeState.MdnsPhase.ANNOUNCING),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case MDNS_STOPPED:
+                if (s.mdns() == BridgeState.MdnsPhase.STOPPED) return Transition.unchanged(s);
+                return Transition.to(s.withMdns(BridgeState.MdnsPhase.STOPPED));
+
+            case SERVICE_STOP:
+                if (s.service() == BridgeState.ServicePhase.DESTROYED
+                        || s.service() == BridgeState.ServicePhase.STOPPING) return Transition.unchanged(s);
+                // Idempotent from any other phase. ACTIVITY_EXIT makes the
+                // Activity unbind BEFORE the Service is torn down (A7).
+                return Transition.to(
+                        s.withService(BridgeState.ServicePhase.STOPPING)
+                                .withPtp(BridgeState.PtpPhase.STOPPING)
+                                .withMdns(BridgeState.MdnsPhase.STOPPING),
+                        Effect.of(Effect.Kind.ACTIVITY_EXIT),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            case UI_STOP_ALL:
+                return apply(s, BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
+
+            case SERVICE_DESTROYED:
+                if (s.service() != BridgeState.ServicePhase.STOPPING) return Transition.unchanged(s);
+                return Transition.to(
+                        s.with(BridgeState.ServicePhase.DESTROYED, BridgeState.WifiPhase.OFF,
+                                BridgeState.PtpPhase.STOPPED, BridgeState.MdnsPhase.STOPPED,
+                                BridgeState.ApoPhase.NORMAL, null, null),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
+            default:
+                return Transition.unchanged(s);
+        }
+    }
+}

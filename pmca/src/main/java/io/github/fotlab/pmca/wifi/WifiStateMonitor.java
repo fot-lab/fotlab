@@ -13,6 +13,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 
+import io.github.fotlab.pmca.lifecycle.Resource;
 import io.github.fotlab.pmca.server.ServerLog;
 
 /**
@@ -46,7 +47,7 @@ import io.github.fotlab.pmca.server.ServerLog;
  * this monitor should not block inside callbacks — spawn a thread or use
  * Handler if you need to do heavy work (none of our callbacks are heavy).
  */
-public class WifiStateMonitor {
+public class WifiStateMonitor implements Resource {
 
     // ========================================================================
     // DirectManager broadcast actions — all from DirectManager static fields
@@ -236,6 +237,16 @@ public class WifiStateMonitor {
         started = false;
         if (log != null) log.info("WiFi", "WifiStateMonitor stopped");
     }
+
+    // ========================================================================
+    // Resource contract — explicit lifecycle (delegates to idempotent start/stop)
+    // ========================================================================
+
+    @Override public void acquire() { start(); }
+    @Override public void release() { stop(); }
+    @Override public boolean isAcquired() { return isStarted(); }
+
+    public synchronized boolean isStarted() { return started; }
 
     // ========================================================================
     // Helpers

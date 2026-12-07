@@ -4,6 +4,9 @@ import android.content.Context;
 import android.net.NetworkInfo;
 
 import io.github.fotlab.pmca.server.ServerLog;
+import io.github.fotlab.pmca.state.BridgeEvent;
+import io.github.fotlab.pmca.state.BridgeState;
+import io.github.fotlab.pmca.state.StateStore;
 
 /**
  * Top-level WiFi controller combining mode state (OFF/AP/STA) with
@@ -36,33 +39,36 @@ public class WifiModeController {
 
     public enum Mode { OFF, AP, STA }
 
-    private Mode mode = Mode.OFF;
-    /** True from startAp() until GROUP_CREATE_SUCCESS/FAILED — GO is being started. */
-    private boolean apRequested = false;
+    /**
+     * No local `mode` / `apRequested` copy: the StateStore snapshot is the
+     * single source of truth (audit A9). A late broadcast cannot resurrect
+     * AP state because the reducer guards on phase.
+     */
     private final Context context;
+    private StateStore store;
 
     public final ApManager apManager;
     public final StaManager staManager;
     public final WifiStateMonitor monitor;
 
-    /** Cached values from successful broadcast events. */
-    private String currentSsid;
-    private String currentIp;
-
     /** Optional log — set by PmcBridgeService. */
     private ServerLog log;
 
-    /** Mode transition sink — PmcBridgeService uses it to manage APO. */
-    public interface ModeListener {
-        void onModeChanged(Mode mode);
-    }
-    private ModeListener modeListener;
-    public void setModeListener(ModeListener l) { this.modeListener = l; }
+    public void setStore(StateStore s) { this.store = s; }
 
-    private void notifyModeChanged() {
-        if (modeListener != null) modeListener.onModeChanged(mode);
+    private BridgeState snap() {
+        return store != null ? store.snapshot() : BridgeState.initial();
     }
 
+    private void emit(BridgeEvent e) {
+        if (store != null) store.dispatch(e);
+    }
+
+    /**
+     * APO is no longer driven by a mode listener. It is an Effect of the
+     * WIFI_GROUP_OK / WIFI_GROUP_FAIL / SERVICE_STOP transitions, executed
+     * once by PmcBridgeService's EffectExecutor (single writer).
+     */
     public void setLog(ServerLog log) {
         this.log = log;
         apManager.setLog(log);
@@ -74,44 +80,26 @@ public class WifiModeController {
         @Override public void onWifiStateChanged(int state) { /* log only, Monitor handles */ }
         @Override public void onDirectStateChanged(int state) { /* log only */ }
         @Override public void onDirectEnabled() {
-            // DIRECT_STATE_ENABLED → now safe to start GO. mode stays OFF
-            // until onGroupCreated, so it cannot be used as "we asked for AP"
-            // here — apRequested is the guard instead.
-            synchronized (WifiModeController.this) {
-                if (!apRequested || mode == Mode.AP) return;
-                apRequested = false; // one-shot — never start GO twice
-            }
-            boolean ok = apManager.startGroupOwner();
-            if (!ok && log != null) log.error("WiFi", "startGroupOwner() failed after DIRECT_STATE_ENABLED");
+            // Phase guard lives in the reducer: only ENABLE_PENDING may start GO.
+            // Duplicate DIRECT_STATE_ENABLED broadcasts are naturally ignored.
+            emit(BridgeEvent.of(BridgeEvent.Kind.WIFI_DIRECT_ENABLED));
         }
         @Override public void onGroupCreated(String ssid, String psk, String goIp) {
-            synchronized (WifiModeController.this) {
-                mode = Mode.AP;
-                currentSsid = ssid;
-                currentIp   = goIp;
-            }
+            emit(BridgeEvent.groupOk(ssid, goIp));
             if (log != null) log.info("WiFi", "AP mode ready SSID=" + ssid + " IP=" + goIp);
-            notifyModeChanged();
         }
         @Override public void onGroupCreateFailed() {
-            synchronized (WifiModeController.this) {
-                mode = Mode.OFF;
-                currentSsid = null;
-                currentIp = null;
-            }
+            emit(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
             if (log != null) log.error("WiFi", "AP mode FAILED — Group create failed");
-            notifyModeChanged();
         }
         @Override public void onNetworkStateChanged(NetworkInfo.DetailedState state) {
-            if (state == NetworkInfo.DetailedState.CONNECTED) {
-                // Only claim STA mode if we requested it — if we know we're in AP, ignore
-                synchronized (WifiModeController.this) {
-                    if (mode == Mode.STA) {
-                        currentSsid = IpAddressProvider.getCurrentSsid(context);
-                        currentIp   = IpAddressProvider.getCurrentWifiIp(context);
-                        if (log != null) log.info("WiFi", "STA connected SSID=" + currentSsid + " IP=" + currentIp);
-                    }
-                }
+            if (state != NetworkInfo.DetailedState.CONNECTED) return;
+            if (snap().wifi() != BridgeState.WifiPhase.STA_CONNECTING) return;
+            String ssid = IpAddressProvider.getCurrentSsid(context);
+            String ip = IpAddressProvider.getCurrentWifiIp(context);
+            if (ip != null) {
+                emit(BridgeEvent.staIp(ssid, ip));
+                if (log != null) log.info("WiFi", "STA connected SSID=" + ssid + " IP=" + ip);
             }
         }
         @Override public void onStationConnected(String mac) {
@@ -131,87 +119,70 @@ public class WifiModeController {
     }
 
     // ========================================================================
-    // Public API — called from Service or Activity
+    // Public API — all state read from / written to the StateStore
     // ========================================================================
 
-    public synchronized Mode getMode() { return mode; }
-
-    /**
-     * Switches AP mode on. Triggers the async sequence documented above.
-     * Returns true if the sequence started; actual AP-ready status comes
-     * later via {@code onGroupCreated} broadcast.
-     */
-    public synchronized boolean startAp() {
-        switch (mode) {
-            case AP:
-                return true;
-            case STA:
-                if (log != null) log.info("WiFi", "tearing down STA to start AP");
-                staManager.disconnect();
-                break;
-        }
-        currentSsid = null;
-        currentIp   = null;
-        boolean ok = apManager.enableAp(true);
-        if (ok) {
-            // We don't know AP is up yet — wait for GROUP_CREATE_SUCCESS.
-            // mode stays OFF so UI never claims AP-ready prematurely, but
-            // apRequested lets onDirectEnabled() know this GO is ours.
-            apRequested = true;
-            if (log != null) log.info("WiFi", "AP enable sequence started — waiting for DIRECT_STATE_ENABLED → startGo");
-        } else {
-            if (log != null) log.error("WiFi", "AP enable sequence FAILED (DirectManager unavailable or Wifi off)");
-        }
-        return ok;
+    /** Derived from the single source of truth — no cached copy. */
+    public Mode getMode() {
+        BridgeState.WifiPhase w = snap().wifi();
+        if (w == BridgeState.WifiPhase.AP_READY) return Mode.AP;
+        if (w == BridgeState.WifiPhase.STA_CONNECTING || w == BridgeState.WifiPhase.STA_READY) return Mode.STA;
+        return Mode.OFF;
     }
 
-    /** Switches STA mode on with given open SSID (sync enough for our use). */
-    public synchronized boolean startStaOpen(String ssid) {
-        boolean ok = staManager.connectOpen(ssid);
-        if (ok) {
-            mode = Mode.STA;
-            currentSsid = ssid;
-            currentIp   = IpAddressProvider.getCurrentWifiIp(context);
-            if (log != null) log.info("WiFi", "STA connected SSID='" + ssid + "' IP=" + currentIp);
-            notifyModeChanged();
-        } else {
-            if (log != null) log.error("WiFi", "STA connect FAILED ssid=" + ssid);
+    /**
+     * Requests AP mode. The reducer decides whether the request is legal;
+     * the actual AP-ready state arrives later via WIFI_GROUP_OK.
+     */
+    public boolean startAp() {
+        BridgeState next = snap();
+        // Tear down STA first if needed (side effect, not state mutation).
+        if (next.wifi() == BridgeState.WifiPhase.STA_READY
+                || next.wifi() == BridgeState.WifiPhase.STA_CONNECTING) {
+            if (log != null) log.info("WiFi", "tearing down STA to start AP");
+            staManager.disconnect();
         }
+        emit(BridgeEvent.of(BridgeEvent.Kind.UI_AP_REQUEST));
+        return snap().wifi() == BridgeState.WifiPhase.ENABLE_PENDING;
+    }
+
+    /** Switches STA mode on with given open SSID. */
+    public boolean startStaOpen(String ssid) {
+        boolean ok = staManager.connectOpen(ssid);
+        if (ok) recordStaConnect(ssid);
+        else if (log != null) log.error("WiFi", "STA connect FAILED ssid=" + ssid);
         return ok;
     }
 
     /** Switches STA mode on with WPA/WPA2. */
-    public synchronized boolean startStaWpa(String ssid, String psk) {
+    public boolean startStaWpa(String ssid, String psk) {
         boolean ok = staManager.connectWpa(ssid, psk);
-        if (ok) {
-            mode = Mode.STA;
-            currentSsid = ssid;
-            currentIp   = IpAddressProvider.getCurrentWifiIp(context);
-            if (log != null) log.info("WiFi", "STA WPA connected SSID='" + ssid + "' IP=" + currentIp);
-            notifyModeChanged();
-        } else {
-            if (log != null) log.error("WiFi", "STA WPA connect FAILED ssid=" + ssid);
-        }
+        if (ok) recordStaConnect(ssid);
+        else if (log != null) log.error("WiFi", "STA WPA connect FAILED ssid=" + ssid);
         return ok;
     }
 
-    /** Tear down whatever mode is running. Idempotent. */
-    public synchronized void stopAll() {
-        String prevMode = mode.name();
-        switch (mode) {
-            case AP:
-                apManager.enableAp(false);
-                break;
-            case STA:
-                staManager.disconnect();
-                break;
+    private void recordStaConnect(String ssid) {
+        String ip = IpAddressProvider.getCurrentWifiIp(context);
+        if (ip != null) emit(BridgeEvent.staIp(ssid, ip));
+        if (log != null) log.info("WiFi", "STA connected SSID='" + ssid + "' IP=" + ip);
+    }
+
+    /** Tear down whatever mode is running. Idempotent — no local state to clear. */
+    public void stopAll() {
+        BridgeState.WifiPhase prev = snap().wifi();
+        if (prev == BridgeState.WifiPhase.AP_READY
+                || prev == BridgeState.WifiPhase.GROUP_PENDING
+                || prev == BridgeState.WifiPhase.ENABLE_PENDING) {
+            apManager.enableAp(false);
+        } else if (prev == BridgeState.WifiPhase.STA_READY
+                || prev == BridgeState.WifiPhase.STA_CONNECTING) {
+            staManager.disconnect();
         }
-        mode = Mode.OFF;
-        apRequested = false;
-        currentSsid = null;
-        currentIp   = null;
-        if (log != null) log.info("WiFi", prevMode + " → OFF");
-        notifyModeChanged();
+        // SERVICE_STOP drives the reducer to STOPPING; the final state is
+        // committed by SERVICE_DESTROYED after all resources are released.
+        emit(BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
+        if (log != null) log.info("WiFi", prev + " → STOPPING");
     }
 
     /** Start the broadcast monitor — call from Service.onCreate or Activity.onResume. */
@@ -230,17 +201,19 @@ public class WifiModeController {
      * In STA mode we read from WifiManager.getConnectionInfo().
      * Returns null if neither mode is up.
      */
-    public synchronized String currentIp() {
-        if (mode == Mode.AP) return ApManager.GO_IP_ADDRESS;
-        if (mode == Mode.STA) return currentIp;
+    public String currentIp() {
+        BridgeState s = snap();
+        if (s.wifi() == BridgeState.WifiPhase.AP_READY) return ApManager.GO_IP_ADDRESS;
+        if (s.wifi() == BridgeState.WifiPhase.STA_READY) return s.ip();
         return null;
     }
 
     /** Returns the current SSID or GO pre-shared SSID, or null. */
-    public synchronized String currentSsid() {
-        if (currentSsid != null) return currentSsid;
-        if (mode == Mode.AP) return apManager.readSsid();
-        if (mode == Mode.STA) return IpAddressProvider.getCurrentSsid(context);
+    public String currentSsid() {
+        BridgeState s = snap();
+        if (s.ssid() != null) return s.ssid();
+        if (s.wifi() == BridgeState.WifiPhase.AP_READY) return apManager.readSsid();
+        if (s.wifi() == BridgeState.WifiPhase.STA_READY) return IpAddressProvider.getCurrentSsid(context);
         return null;
     }
 }

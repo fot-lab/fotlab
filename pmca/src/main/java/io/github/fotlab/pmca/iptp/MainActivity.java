@@ -1,9 +1,11 @@
 package io.github.fotlab.pmca.iptp;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -16,33 +18,39 @@ import android.widget.TextView;
 import io.github.fotlab.pmca.keymap.CameraKeyDispatcher;
 import io.github.fotlab.pmca.keymap.KeymapAction;
 import io.github.fotlab.pmca.server.PmcBridgeService;
-import io.github.fotlab.pmca.server.ServerEvent;
 import io.github.fotlab.pmca.server.ServerLog;
-import io.github.fotlab.pmca.wifi.WifiModeController;
+import io.github.fotlab.pmca.state.BridgeState;
+import io.github.fotlab.pmca.state.StateStore;
+import io.github.fotlab.pmca.util.StateText;
 
 /**
- * Main Activity — binds {@link PmcBridgeService}, observes
- * {@link ServerLog}, and renders status + log UI.
+ * Dashboard Activity. It never owns runtime state — it observes the single
+ * {@link StateStore} and renders immutable snapshots via pure helpers.
  *
- * <p>Lifecycle vs Service — fully explicit, no background drain:
- *   - onCreate → setContentView + startService + bindService
- *   - onResume → PMCA AppInfo broadcast + refresh status dots
- *   - onDestroy / STOP ALL / back key → unbind + stopService, which drives
- *     PmcBridgeService.onDestroy() to release PTP/mDNS/WiFi/APO/notification
- *
- * <p>The Service is START_NOT_STICKY: it runs only while this Activity is
- * alive. Activity = dashboard, Service = bridge, both end together.
+ * <p>Lifecycle parity + explicit release:
+ * <ul>
+ *   <li>onCreate → startService + bindService + register ACTION_EXIT receiver</li>
+ *   <li>onServiceConnected → subscribe log listener AND state listener</li>
+ *   <li>onDestroy / STOP ALL / BACK / ACTION_EXIT → unsubscribe, unbind, stopService</li>
+ * </ul>
+ * Fixes A4 / A6 / A10: every subscription is removed exactly once, and a
+ * destroyed guard rejects late callbacks from bindService or log emitters.
  */
 public class MainActivity extends Activity {
 
-    // --- Keymap ---
     private CameraKeyDispatcher dispatcher;
 
-    // --- Service binding ---
     private PmcBridgeService service;
     private boolean bound = false;
+    private volatile boolean destroyed = false;
 
-    // --- UI widgets ---
+    private ServerLog.ServerLogListener logListener;
+    private StateStore.StateListener stateListener;
+    private boolean logSubscribed = false;
+    private boolean stateSubscribed = false;
+
+    private BroadcastReceiver exitReceiver;
+
     private TextView statusPtpDot;
     private TextView statusMdnsDot;
     private TextView statusWifiDot;
@@ -54,11 +62,6 @@ public class MainActivity extends Activity {
     private ScrollView logScroll;
     private TextView logView;
 
-    // --- Log observer ---
-    private ServerLog.ServerLogListener logListener;
-    /** Track last line count so we know when to re-render whole history on first bind. */
-    private long lastRenderedEventCount = 0;
-
     // ========================================================================
     // Lifecycle
     // ========================================================================
@@ -66,14 +69,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        destroyed = false;
         setContentView(R.layout.activity_home);
 
-        // --- Bind to Service ---
         Intent intent = new Intent(this, PmcBridgeService.class);
-        startService(intent); // ensure foreground pinning even before bind
+        startService(intent);
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE);
 
-        // --- Keymap ---
+        // A7: the Service broadcasts ACTION_EXIT so the Activity unbinds
+        // BEFORE the Service is destroyed. Without this, a bound client keeps
+        // the Service alive after ExitCompleted.
+        exitReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent i) {
+                if (destroyed) return;
+                releaseBridge();
+                finish();
+            }
+        };
+        registerReceiver(exitReceiver, new IntentFilter(PmcBridgeService.ACTION_EXIT));
+
         dispatcher = new CameraKeyDispatcher();
         dispatcher.addListener(new CameraKeyDispatcher.KeyActionListener() {
             @Override public boolean onAction(KeymapAction action) {
@@ -82,7 +96,6 @@ public class MainActivity extends Activity {
             }
         });
 
-        // --- Wire up UI ---
         statusPtpDot   = (TextView) findViewById(R.id.status_ptp_dot);
         statusMdnsDot  = (TextView) findViewById(R.id.status_mdns_dot);
         statusWifiDot  = (TextView) findViewById(R.id.status_wifi_dot);
@@ -95,7 +108,7 @@ public class MainActivity extends Activity {
         logView        = (TextView)  findViewById(R.id.log_view);
 
         btnTogglePtp.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { togglePtp(); }
+            @Override public void onClick(View v) { refreshStatus(); }
         });
         btnStartAp.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { startAp(); }
@@ -108,20 +121,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        // PMCA lifecycle parity — every PMCADemo Activity calls
-        // BaseActivity.notifyAppInfo() on resume. Announce our package and
-        // Activity to DAConnectionManagerService the same way.
         notifyPmcaAppInfo();
         refreshStatus();
     }
 
-    /**
-     * PMCA lifecycle parity with PMCADemo BaseActivity.notifyAppInfo().
-     *
-     * <p>Broadcasts the running package and Activity class on resume so
-     * DAConnectionManagerService sees the same AppInfoReceive signal it gets
-     * from PMCADemo. Best-effort: non-PMCA devices simply ignore the intent.
-     */
+    /** PMCA lifecycle parity with PMCADemo BaseActivity.notifyAppInfo(). */
     private void notifyPmcaAppInfo() {
         try {
             Intent intent = new Intent("com.android.server.DAConnectionManagerService.AppInfoReceive");
@@ -129,23 +133,45 @@ public class MainActivity extends Activity {
             intent.putExtra("class_name", getComponentName().getClassName());
             sendBroadcast(intent);
         } catch (Throwable ignored) {
-            // Non-fatal — only Sony PMCA devices have this framework.
+            // Non-PMCA devices simply have no such framework.
         }
     }
 
     @Override
     protected void onDestroy() {
-        // Explicit release: unbind first, then stop the Service so its
-        // onDestroy() tears down PTP/mDNS/WiFi/APO/log/foreground notification.
-        if (service != null && logListener != null) {
+        destroyed = true;
+        releaseSubscriptions();
+        releaseBridge();
+        if (exitReceiver != null) {
+            try { unregisterReceiver(exitReceiver); }
+            catch (Throwable ignored) {}
+            exitReceiver = null;
+        }
+        super.onDestroy();
+    }
+
+    /** All subscriptions removed exactly once (A4). */
+    private void releaseSubscriptions() {
+        if (logSubscribed && service != null && logListener != null) {
             service.getLog().removeListener(logListener);
         }
+        logSubscribed = false;
+        if (stateSubscribed && service != null && stateListener != null) {
+            service.getStore().removeListener(stateListener);
+        }
+        stateSubscribed = false;
+        logListener = null;
+        stateListener = null;
+    }
+
+    /** Unbind first, then stop — the Service only dies when both are done. */
+    private void releaseBridge() {
         if (bound) {
-            unbindService(serviceConnection);
+            try { unbindService(serviceConnection); }
+            catch (Throwable ignored) {}
             bound = false;
         }
         stopService(new Intent(this, PmcBridgeService.class));
-        super.onDestroy();
     }
 
     // ========================================================================
@@ -154,59 +180,75 @@ public class MainActivity extends Activity {
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override
-        public void onServiceConnected(ComponentName name, IBinder service) {
-            PmcBridgeService.BridgeBinder binder = (PmcBridgeService.BridgeBinder) service;
-            MainActivity.this.service = binder.getService();
+        public void onServiceConnected(ComponentName name, IBinder ibinder) {
+            // A10: bindService is async — onDestroy may have run already.
+            if (destroyed) {
+                try { unbindService(MainActivity.this.serviceConnection); } catch (Throwable ignored) {}
+                return;
+            }
+            PmcBridgeService.BridgeBinder binder = (PmcBridgeService.BridgeBinder) ibinder;
+            service = binder.getService();
             bound = true;
-            setupLogListener();
+            subscribeLog();
+            subscribeState();
             refreshStatus();
         }
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
-            MainActivity.this.service = null;
+            // A4: losing the binder must not leave subscriptions behind.
+            releaseSubscriptions();
+            service = null;
             bound = false;
         }
     };
 
-    private void setupLogListener() {
-        if (service == null) return;
+    private void subscribeLog() {
+        if (service == null || logSubscribed) return;
+        final ServerLog log = service.getLog();
+        java.util.List<io.github.fotlab.pmca.server.ServerEvent> history =
+                log.getRecent(log.currentSize());
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < history.size(); i++) {
+            sb.append(history.get(i).format()).append('\n');
+        }
+        logView.setText(sb.toString());
 
         logListener = new ServerLog.ServerLogListener() {
-            @Override public void onServerEvent(final ServerEvent event) {
-                // Called from whichever thread emitted (network/service).
-                // Must marshal to main before touching views.
+            @Override public void onServerEvent(final io.github.fotlab.pmca.server.ServerEvent event) {
+                if (destroyed) return;
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
+                        if (destroyed) return;
                         appendLogLine(event.format());
-                        lastRenderedEventCount++;
-                        logScroll.post(new Runnable() {
-                            @Override public void run() {
-                                logScroll.fullScroll(View.FOCUS_DOWN);
-                            }
-                        });
-                        // Update status dots on INFO/WARN/ERROR events
-                        refreshStatus();
+                        scrollLogToBottom();
                     }
                 });
             }
         };
-        ServerLog log = service.getLog();
-        // First: back-populate with ALL retained events (so user sees history
-        // even if they just attached to a long-running bridge).
-        java.util.List<ServerEvent> history = log.getRecent(log.currentSize());
-        StringBuilder sb = new StringBuilder();
-        for (ServerEvent e : history) {
-            sb.append(e.format()).append('\n');
-        }
-        logView.setText(sb.toString());
-        lastRenderedEventCount = log.totalEventCount();
-        // Then subscribe to new events.
         log.addListener(logListener);
+        logSubscribed = true;
+    }
+
+    private void subscribeState() {
+        if (service == null || stateSubscribed) return;
+        stateListener = new StateStore.StateListener() {
+            @Override public void onStateChanged(final BridgeState snapshot) {
+                if (destroyed) return;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (destroyed) return;
+                        render(snapshot);
+                    }
+                });
+            }
+        };
+        service.getStore().addListener(stateListener);
+        stateSubscribed = true;
     }
 
     // ========================================================================
-    // Log rendering
+    // Pure rendering — no state is computed here, only formatted
     // ========================================================================
 
     private void appendLogLine(String line) {
@@ -214,98 +256,60 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         sb.append(logView.getText());
         sb.append(line).append('\n');
-        // Truncate to last 300 lines to keep TextView memory bounded
-        String text = sb.toString();
-        String[] lines = text.split("\n");
-        if (lines.length > 300) {
-            text = text.substring(lines[0].length());
-        }
-        logView.setText(text);
+        logView.setText(StateText.truncateTail(sb.toString(), 300));
     }
 
-    // ========================================================================
-    // Status dots — refresh from live Service state
-    // ========================================================================
+    private void scrollLogToBottom() {
+        logScroll.post(new Runnable() {
+            @Override public void run() {
+                if (!destroyed) logScroll.fullScroll(View.FOCUS_DOWN);
+            }
+        });
+    }
 
     private void refreshStatus() {
         if (service == null) return;
-
-        // PTP dot — Service itself being alive means server is listening on 15740
-        boolean ptpUp = service.isRunning();
-        setDot(statusPtpDot, ptpUp ? "#00FF88" : "#888888", "PTP");
-
-        // mDNS dot — check MdnsAnnouncer internal running state via our wrapper
-        boolean mdnsUp = isMdnsRunning();
-        setDot(statusMdnsDot, mdnsUp ? "#00FF88" : "#888888", "mDNS");
-
-        // WiFi dot — check WifiModeController mode
-        WifiModeController.Mode mode = service.getWifiController().getMode();
-        boolean wifiUp = mode != WifiModeController.Mode.OFF;
-        setDot(statusWifiDot, wifiUp ? "#00FF88" : "#888888", "WiFi");
-
-        // DCIM dot — check if DCIM provider says root is available
-        boolean dcimUp = service.isRunning(); // PmcBridgeService doesn't expose provider yet
-        // We'll add a provider.isAvailable() getter later; placeholder for now.
-        setDot(statusDcimDot, dcimUp ? "#00FF88" : "#888888", "DCIM");
-
-        // IP + SSID line
-        String ssid = service.getWifiController().currentSsid();
-        String ip   = service.getWifiController().currentIp();
-        String wifiLabel = (mode == WifiModeController.Mode.OFF) ? "OFF"
-                : (mode == WifiModeController.Mode.AP ? "AP" : "STA");
-        String ssidLabel = (ssid == null) ? "" : ssid;
-        String ipLabel   = (ip   == null) ? "--" : ip;
-        statusIpSsid.setText("WiFi: " + wifiLabel + (ssidLabel.isEmpty() ? "" : "(" + ssidLabel + ")") +
-                "  |  IP: " + ipLabel);
-
-        // Button label
-        btnTogglePtp.setText(ptpUp ? "PTP ON" : "PTP OFF");
-        btnStartAp.setText(mode == WifiModeController.Mode.AP ? "AP ON" : "AP MODE");
+        render(service.getStore().snapshot());
     }
 
-    private boolean isMdnsRunning() {
-        // MdnsAnnouncer doesn't expose isRunning() — add later if needed.
-        // For now check if last 10 events include mDNS activity.
-        if (service == null) return false;
-        java.util.List<ServerEvent> recent = service.getLog().getRecent(10);
-        for (ServerEvent e : recent) {
-            if ("mDNS".equals(e.source)) return true;
-        }
-        return false;
+    private void render(BridgeState s) {
+        boolean ptpUp = s.ptp() == BridgeState.PtpPhase.LISTENING;
+        boolean mdnsUp = s.mdns() == BridgeState.MdnsPhase.ANNOUNCING;
+        boolean wifiUp = s.wifi() != BridgeState.WifiPhase.OFF;
+        boolean dcimUp = service != null && service.isRunning();
+
+        setDot(statusPtpDot, ptpUp, "PTP");
+        setDot(statusMdnsDot, mdnsUp, "mDNS");
+        setDot(statusWifiDot, wifiUp, "WiFi");
+        setDot(statusDcimDot, dcimUp, "DCIM");
+        statusIpSsid.setText(StateText.statusLine(s));
+        btnTogglePtp.setText(StateText.ptpButton(ptpUp));
+        btnStartAp.setText(StateText.apButton(s.wifi() == BridgeState.WifiPhase.AP_READY));
     }
 
-    private void setDot(TextView tv, String color, String label) {
-        tv.setTextColor(android.graphics.Color.parseColor(color));
-        tv.setText("● " + label);
+    private void setDot(TextView tv, boolean up, String label) {
+        tv.setTextColor(android.graphics.Color.parseColor(StateText.dotColor(up)));
+        tv.setText(StateText.dotText(label));
     }
 
     // ========================================================================
-    // Action buttons
+    // Actions
     // ========================================================================
-
-    private void togglePtp() {
-        if (service == null) return;
-        // PTP server is started by PmcBridgeService.onStartCommand and never
-        // stopped until Service is destroyed. This button is informative;
-        // we can add start/stop capability via Service.stopPtpThread() later.
-        refreshStatus();
-    }
 
     private void startAp() {
         if (service == null) return;
-        boolean ok = service.getWifiController().startAp();
+        service.getWifiController().startAp();
         refreshStatus();
-        // Auto-start mDNS once AP is up (gives us the IP we need).
-        String ip = service.getWifiController().currentIp();
-        if (ip != null) {
-            service.startMdns("FotLab", "fotlab-pmca", 15740, ip);
-        }
     }
 
     private void stopAll() {
-        // STOP ALL means all: stopService() drives PmcBridgeService.onDestroy()
-        // which tears down PTP, mDNS, WiFi, APO override, log and notification.
-        stopService(new Intent(this, PmcBridgeService.class));
+        // STORE is the single exit path: SERVICE_STOP → ACTIVITY_EXIT,
+        // then releaseBridge() from the receiver / onDestroy.
+        if (service != null) {
+            service.getStore().dispatch(io.github.fotlab.pmca.state.BridgeEvent.of(
+                    io.github.fotlab.pmca.state.BridgeEvent.Kind.SERVICE_STOP));
+        }
+        releaseBridge();
         finish();
     }
 
@@ -315,42 +319,31 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (dispatcher.dispatchKeyDown(event)) return true;
+        if (dispatcher != null && dispatcher.dispatchKeyDown(event)) return true;
         return super.onKeyDown(keyCode, event);
     }
 
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (dispatcher.dispatchKeyUp(event)) return true;
+        if (dispatcher != null && dispatcher.dispatchKeyUp(event)) return true;
         return super.onKeyUp(keyCode, event);
     }
 
-    // ========================================================================
-    // Semantic action handler
-    // ========================================================================
-
     private void handleSemanticAction(KeymapAction action) {
         switch (action) {
-            case NAV_UP:    case NAV_DOWN:
-            case NAV_LEFT:  case NAV_RIGHT:
-                // UI navigation — rely on View focus system once we have real layout
-                break;
+            case NAV_UP: case NAV_DOWN: case NAV_LEFT: case NAV_RIGHT:
             case SELECT:
                 break;
             case BACK:
-                // Camera trash/back key exits the app, as in PMCADemo.
-                // finish() drives onDestroy() → explicit Service release.
                 finish();
                 break;
-            case TOGGLE_PTP_SERVER: togglePtp(); break;
+            case TOGGLE_PTP_SERVER: refreshStatus(); break;
             case TOGGLE_WIFI_MODE:  startAp(); break;
             case SHOW_LOG:
-                // Scroll log to bottom
-                logScroll.post(new Runnable() {
-                    @Override public void run() { logScroll.fullScroll(View.FOCUS_DOWN); }
-                });
+                scrollLogToBottom();
                 break;
-            default: break;
+            default:
+                break;
         }
     }
 }
