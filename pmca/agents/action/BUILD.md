@@ -200,17 +200,32 @@ PMCA-RE (`external/Sony-PMCA-RE`) 是一个独立的 Python 工具链，通过 g
 
 ### 5.3 CI 集成
 
-当前主仓库的 CI 不包含 PMCA 打包步骤。PMCA SPK 打包和安装主要是**开发者本地流程**，因为：
-- Sony 相机与开发机通过 USB 连接，无法在 CI runner 上自动化
-- SPK 加密使用固定密钥，无签名过程，打包本身不产生 release artifact
+`.github/workflows/pmca_build.yaml` 有两个 job，**打包是链路的最后一个节点**：
 
-如需在 CI 中自动打包，可新增一个 job 执行：
+| Job | 职责 | 产物 |
+|-----|------|------|
+| `apk` | JDK 8 / API 10 / Gradle 2.14.1 → `assembleIlce7m1Debug` | `pmca-debug-apks`（APK，保留 1 天） |
+| `spk` | `needs: apk`；**不跑 Gradle / 不装 JDK 与 SDK**，只下载 APK 产物并调用 pmca-re 打包 | `pmca-spk`（`.1.spk`，保留 7 天） |
+
+设计约束：
+
+- **必须是独立 job，不能并入 Gradle step。** pmca-re 是 Python 工具链，与 AGP 2.2.3 的 JDK 8 工具链没有任何关系；混在同一个 step 里会让打包失败看起来像构建失败，也会让两种工具链的版本互相污染。
+- `spk` job 消费的是 **artifact**，不是同一台 runner 上的 `pmca/build/` 目录，因此打包的一定就是 `apk` job 实际产出的那个 APK。
+- 该 job 只 checkout `external/Sony-PMCA-RE` 这一个 submodule（`git submodule update --init --depth 1`）；`apk` job 保持 `submodules: false`。
+
+打包入口是 `pmca/tools/pack_spk.py`，它调用 pmca-re 的 `pmca.spk.dump()`（与 `pmca-console.py apk2spk` 完全等价），但**只 import SPK 编解码模块**：
+
 ```bash
-python external/Sony-PMCA-RE/pmca-console.py apk2spk \
-    pmca/build/outputs/apk/release/<flavor>-release.apk \
-    pmca-<flavor>.1.spk
+python3 -m venv .spk-venv
+.spk-venv/bin/pip install pycryptodomex          # pmca.spk 唯一的第三方依赖
+.spk-venv/bin/python pmca/tools/pack_spk.py \
+    pmca-ilce7m1-debug.apk \
+    pmca-ilce7m1-debug.1.spk
 ```
-并将 `.1.spk` 作为 artifact 上传。
+
+之所以不走 `pmca-console.py apk2spk`：控制台入口 `import` 了 USB / market / installer 整棵命令树（`pyusb`、`tlslite-ng`、`axmlparserpy`），而 `apk2spk` 实际只执行一行 `spk.dump(inFile.read())`。CI 里安装这些无关依赖既是浪费也是失败源。
+
+CI 能做的事到此为止：**安装**仍必须由开发者在本地完成（相机通过 USB 连接 runner 无法自动化），见第 4 节。
 
 ---
 
