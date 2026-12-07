@@ -235,7 +235,12 @@ public class PtpIpServer {
                 return false;
             }
 
-            writer.writeInitCommandAck(1, OUR_GUID, "FotLab PMCA Bridge");
+            try {
+                writer.writeInitCommandAck(1, OUR_GUID, "FotLab PMCA Bridge");
+            } catch (IOException ioe) {
+                if (log != null) log.warn("PTP", "init handshake: failed to send ack: " + ioe.getMessage());
+                return false;
+            }
             return true;
         }
 
