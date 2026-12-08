@@ -17,7 +17,7 @@ public final class BridgeState {
     public enum PtpPhase { STOPPED, STARTING, LISTENING, STOPPING }
     /** PIMA 15740 session axis — CLOSED until OpenSession, OPEN until CloseSession/cleanup. */
     public enum PtpSessionPhase { CLOSED, OPEN }
-    public enum MdnsPhase { STOPPED, STARTING, ANNOUNCING, STOPPING }
+    public enum MdnsPhase { STOPPED, STARTING, ANNOUNCING, STOPPING, FAILED }
     public enum ApoPhase { NORMAL, SUPPRESSED }
 
     private final ServicePhase service;

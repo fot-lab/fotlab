@@ -89,8 +89,11 @@ public final class Reducer {
                 // IP is a REQUIRED input — never synthesize it inside the reducer.
                 if (e.ip() == null) return Transition.unchanged(s);
                 return Transition.to(
-                        s.withWifi(BridgeState.WifiPhase.AP_READY).withNetwork(e.ssid(), e.ip())
-                                .withMdns(BridgeState.MdnsPhase.STARTING)
+                        // mdns is keyed off the ENDPOINT, not the WiFi mode: if it
+                        // is already announcing, an endpoint refresh must not push
+                        // the axis back to STARTING (no onStarted would follow).
+                        withMdnsStarting(s.withWifi(BridgeState.WifiPhase.AP_READY)
+                                .withNetwork(e.ssid(), e.ip()))
                                 .withApo(BridgeState.ApoPhase.SUPPRESSED),
                         Effect.of(Effect.Kind.APO_SUPPRESS),
                         Effect.withArg(Effect.Kind.MDNS_START, e.ip()),
@@ -111,7 +114,8 @@ public final class Reducer {
                 if (s.wifi() != BridgeState.WifiPhase.STA_CONNECTING) return Transition.unchanged(s);
                 if (e.ip() == null) return Transition.unchanged(s);
                 return Transition.to(
-                        s.withWifi(BridgeState.WifiPhase.STA_READY).withNetwork(e.ssid(), e.ip()),
+                        withMdnsStarting(s.withWifi(BridgeState.WifiPhase.STA_READY)
+                                .withNetwork(e.ssid(), e.ip())),
                         Effect.withArg(Effect.Kind.MDNS_START, e.ip()),
                         Effect.of(Effect.Kind.UI_RENDER));
 
@@ -174,6 +178,16 @@ public final class Reducer {
                 return Transition.to(s.withMdns(BridgeState.MdnsPhase.ANNOUNCING),
                         Effect.of(Effect.Kind.UI_RENDER));
 
+            case MDNS_FAILED:
+                // Only a pending/active responder can fail. A failure that lands
+                // during teardown (STOPPING) must not resurrect the axis.
+                if (s.mdns() != BridgeState.MdnsPhase.STARTING
+                        && s.mdns() != BridgeState.MdnsPhase.ANNOUNCING) {
+                    return Transition.unchanged(s);
+                }
+                return Transition.to(s.withMdns(BridgeState.MdnsPhase.FAILED),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
             case MDNS_STOPPED:
                 if (s.mdns() == BridgeState.MdnsPhase.STOPPED) return Transition.unchanged(s);
                 return Transition.to(s.withMdns(BridgeState.MdnsPhase.STOPPED));
@@ -212,5 +226,19 @@ public final class Reducer {
             default:
                 return Transition.unchanged(s);
         }
+    }
+
+    /**
+     * Endpoint-driven mDNS arm. A new/updated AP or STA endpoint only moves the
+     * axis to STARTING when the responder is genuinely idle; if it is already
+     * ANNOUNCING (IP changed, second mode came up) the axis stays there and the
+     * MDNS_START effect just re-announces on the new address.
+     */
+    private static BridgeState withMdnsStarting(BridgeState s) {
+        BridgeState.MdnsPhase m = s.mdns();
+        if (m == BridgeState.MdnsPhase.STOPPED || m == BridgeState.MdnsPhase.FAILED) {
+            return s.withMdns(BridgeState.MdnsPhase.STARTING);
+        }
+        return s;
     }
 }

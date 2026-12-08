@@ -12,15 +12,15 @@ import java.net.UnknownHostException;
  * <p>mDNS PTP discovery (per CIPA DC-X005 §2.3.1) uses:
  *
  * <pre>
- * PTR   _ptp._tcp.local. → pmca-bridge.local.       (TTL 3600s)
- * SRV   pmca-bridge.local. → port 15740 target       (TTL 3600s)
- * A     pmca-bridge.local. → 192.168.x.x            (TTL 3600s)
+ * PTR   _ptp._tcp.local. → FotLab._ptp._tcp.local.   (TTL 120s, shared: no cache-flush)
+ * SRV   FotLab._ptp._tcp.local. → fotlab-pmca.local.:15740 (TTL 120s, cache-flush)
+ * A     fotlab-pmca.local. → 192.168.x.x             (TTL 120s, cache-flush)
  * </pre>
  *
- * <p>Each record has a Type (PTR=12, SRV=33, A=1), Class (IN=1 + cache-flush
- * bit), TTL (3600), and the record-specific RDATA. The RFC 6762 cache-flush
- * bit (0x8000) is set in the CLASS field to make caches know this is the
- * authoritative address for that name.
+ * <p>Each record has a Type (PTR=12, SRV=33, A=1), Class (IN=1, plus the
+ * RFC 6762 cache-flush bit on the UNIQUE records only), TTL (120s), and the
+ * record-specific RDATA. The TTL is short because the advertised address moves
+ * between AP (192.168.122.1) and STA (whatever DHCP assigned).
  *
  * <p>Static methods — no state, all parameters passed in. Thread safe.
  * Compatibility: Java 6.
@@ -36,9 +36,14 @@ public final class MdnsRecords {
     /**
      * Encodes a PTR record pointing {@code serviceName} → {@code target}.
      *
+     * <p>PTR is a SHARED record: RFC 6762 §10.2 forbids the cache-flush bit on
+     * it, and setting it (as an earlier revision did) makes conforming caches
+     * discard every other instance of the same service. SRV/A are unique to
+     * this host and keep the bit.
+     *
      * @param serviceName e.g. "_ptp._tcp.local."
      * @param target      e.g. "pmca-bridge.local."
-     * @param ttl         seconds (use 3600 for stable addresses)
+     * @param ttl         seconds (use 120 for addresses that can change)
      */
     public static byte[] encodePtr(String serviceName, String target, int ttl) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(256);
@@ -46,8 +51,8 @@ public final class MdnsRecords {
         out.write(DnsCodec.encodeName(serviceName));
         // TYPE (PTR = 12, big-endian uint16)
         writeBEUShort(out, DnsCodec.TYPE_PTR);
-        // CLASS (IN with cache-flush)
-        writeBEUShort(out, DnsCodec.CLASS_IN_FLUSH);
+        // CLASS (IN — deliberately NO cache-flush on a shared record)
+        writeBEUShort(out, DnsCodec.CLASS_IN);
         // TTL (uint32)
         writeBEUInt(out, ttl);
 
@@ -122,37 +127,53 @@ public final class MdnsRecords {
 
     /**
      * Builds one mDNS announcement packet containing our PTR → SRV → A chain.
-     * This is what we send out on UDP 5353 when the bridge comes up.
+     * This is what we send out on UDP 5353 when the bridge comes up, and it is
+     * ALSO the answer to every query that names one of our records.
      *
      * @param instanceName instance name for the service (e.g. "FotLab")
-     * @param hostname     A-record target (e.g. "fotlab-1.local.")
+     * @param hostname     A-record target, with or without the ".local." suffix
      * @param port         PTP/IP port (always 15740 for CIPA standard)
      * @param ip           current IPv4 address of this device on the link
      */
     public static byte[] buildAnnouncement(String instanceName, String hostname,
                                            int port, String ip) throws IOException {
+        return buildAnnouncement(instanceName, hostname, port, ip, 120);
+    }
+
+    public static byte[] buildAnnouncement(String instanceName, String hostname,
+                                           int port, String ip, int ttl) throws IOException {
         String ptrService = "_ptp._tcp.local.";
-        // instance + "_ptp._tcp.local." for full PTR target; just hostname
-        // for SRV target name (per Bonjour convention).
+        // PTR target is the service instance; SRV target must be a fully
+        // qualified host name — a bare label is not resolvable by a real mDNS
+        // client, even though a lenient parser may accept it.
         String fullPtrTarget = instanceName + "._ptp._tcp.local.";
+        String host = qualify(hostname);
 
         ByteArrayOutputStream out = new ByteArrayOutputStream(512);
 
-        // 12-byte header: response bit set, NO ZRCODE, one answer of each type
-        // (we put all 3 records in ANCOUNT).
-        // mDNS flags: top 2 bits = QR (response=1) + OPCODE (0) + AA (authoritative=1)
-        // + TC=0 + RD=0 + RA=0 + Z=0 + RCODE=0 → 0x8400
-        byte[] header = DnsCodec.encodeHeader(0xDEAD, 0x8400, 0, 3, 0, 0);
+        // 12-byte header: QR=1 + AA=1, and ID MUST be 0 in mDNS. A fixed
+        // non-zero ID (0xDEAD in an earlier revision) makes strict resolvers
+        // drop the packet as an unrelated DNS response.
+        byte[] header = DnsCodec.encodeHeader(0, 0x8400, 0, 3, 0, 0);
         out.write(header);
 
         // Record 1: PTR
-        out.write(encodePtr(ptrService, fullPtrTarget, 3600));
+        out.write(encodePtr(ptrService, fullPtrTarget, ttl));
         // Record 2: SRV — uses full instance name + service as owner
-        out.write(encodeSrv(fullPtrTarget, 0, 0, port, hostname, 3600));
+        out.write(encodeSrv(fullPtrTarget, 0, 0, port, host, ttl));
         // Record 3: A
-        out.write(encodeA(hostname, ip, 3600));
+        out.write(encodeA(host, ip, ttl));
 
         return out.toByteArray();
+    }
+
+    /** {@code fotlab-pmca} → {@code fotlab-pmca.local.} (idempotent). */
+    private static String qualify(String hostname) {
+        if (hostname == null || hostname.length() == 0) return "fotlab-pmca.local.";
+        String n = hostname;
+        if (n.endsWith(".")) n = n.substring(0, n.length() - 1);
+        if (!n.toLowerCase(java.util.Locale.US).endsWith(".local")) n = n + ".local";
+        return n + ".";
     }
 
     // ========================================================================

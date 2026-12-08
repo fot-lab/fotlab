@@ -246,6 +246,12 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         mdnsAnnouncer.setCallback(new MdnsAnnouncer.MdnsCallback() {
             @Override public void onStarted()  { store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_STARTED)); }
             @Override public void onStopped()  { store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_STOPPED)); }
+            @Override public void onFailed(String reason) {
+                // Silent STARTING forever was the old behaviour; a refused socket
+                // or a dead multicast lock must be visible on screen and in the log.
+                log.error("mDNS", "responder failed: " + reason);
+                store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_FAILED));
+            }
         });
 
         // Sony hardware — optional (may fail on non-Sony devices)
@@ -499,8 +505,15 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             case PTP_START: ptpServer.acquire(); break;
             case PTP_STOP: ptpServer.release(); break;
             case MDNS_START:
-                String ip = effect.arg() != null ? effect.arg() : WifiModeController.GO_IP_ADDRESS;
-                mdnsAnnouncer.configure("FotLab", "fotlab-pmca", PtpIpServer.PTP_PORT, ip);
+                // The endpoint comes from the state machine (AP or STA), never
+                // from a hard-coded GO address: STA later reuses this exact path.
+                String ip = effect.arg();
+                if (ip == null) {
+                    log.error("mDNS", "MDNS_START without an endpoint — refusing to advertise");
+                    store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_FAILED));
+                    break;
+                }
+                mdnsAnnouncer.configure("FotLab", "fotlab-pmca.local.", PtpIpServer.PTP_PORT, ip);
                 mdnsAnnouncer.acquire();
                 break;
             case MDNS_STOP: mdnsAnnouncer.release(); break;

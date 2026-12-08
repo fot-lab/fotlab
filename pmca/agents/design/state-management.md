@@ -41,6 +41,7 @@ wifi    : OFF ─▶ ENABLE_PENDING ─▶ GROUP_PENDING ─▶ AP_READY
              └─(任意)─▶ OFF
 ptp     : STOPPED ─▶ STARTING ─▶ LISTENING ─▶ STOPPING ─▶ STOPPED
 mdns    : STOPPED ─▶ STARTING ─▶ ANNOUNCING ─▶ STOPPING ─▶ STOPPED
+                     └─(socket/组播/锁失败)─▶ FAILED ─(新端点)─▶ STARTING
 apo     : NORMAL ◀─▶ SUPPRESSED
 ```
 
@@ -86,6 +87,7 @@ BridgeState (all final)
 | `PTP_LISTENING` | PtpIpServer 回调 | STARTING | LISTENING |
 | `PTP_STOPPED` | PtpIpServer 回调 | STOPPING | STOPPED |
 | `MDNS_STARTED` | MdnsAnnouncer 回调 | STARTING | ANNOUNCING |
+| `MDNS_FAILED` | MdnsAnnouncer 回调（绑定/组播/锁失败） | STARTING / ANNOUNCING | FAILED（STOPPING 下忽略） |
 | `MDNS_STOPPED` | MdnsAnnouncer 回调 | STOPPING | STOPPED |
 
 **关键决策 D3**：事件携带必要数据（ssid/ip），Reducer 不调用 `IpAddressProvider` 等外部读取函数。这样归约可复现、可静态推导。
@@ -114,7 +116,7 @@ Effect 由 `EffectExecutor.execute(Effect[], BridgeState)` 按数组顺序执行
 (CREATED,       SERVICE_START)       → RUNNING   + [DISPLAY_HOLD_START, WIFI_MONITOR_ACQUIRE, PTP_START, UI_RENDER]
 (RUNNING,       UI_AP_REQUEST)       → ENABLE_PENDING + [WIFI_ENABLE_AP, UI_RENDER]
 (ENABLE_PENDING,WIFI_DIRECT_ENABLED) → GROUP_PENDING + [WIFI_START_GO, UI_RENDER]
-(GROUP_PENDING, WIFI_GROUP_OK)       → AP_READY    + [APO_SUPPRESS, MDNS_START(ip), UI_RENDER]   // mdns → STARTING
+(GROUP_PENDING, WIFI_GROUP_OK)       → AP_READY    + [APO_SUPPRESS, MDNS_START(ip), UI_RENDER]   // mdns → STARTING（已 ANNOUNCING 则保持）
 (ENABLE_PENDING|GROUP_PENDING, WIFI_GROUP_FAIL) → FAILED + [APO_RESTORE, UI_RENDER]
 (AP_READY,      WIFI_STA_IP)         → STA_READY   + [MDNS_START(ip), UI_RENDER]   // 预留，无生产触发
 (AP_READY|…,    UI_AP_STOP)          → OFF         + [MDNS_STOP, WIFI_DISABLE_AP, APO_RESTORE, UI_RENDER]
@@ -223,7 +225,7 @@ Store 的 `dispatch` 在 synchronized 内完成归约与提交，在锁外执行
 | --- | --- |
 | A1 端口不释放 | §4.4 PtpServerResource.release() 关闭 ServerSocket + 所有 client socket |
 | A2 CANCEL 死路 | §5 reader/worker 双线程，CANCEL 由 reader 直接处理 |
-| A3 mDNS 永不启动 | §3 `WIFI_GROUP_OK` 归约出 `MDNS_START(ip)`，在 AP 真正 ready 后执行 |
+| A3 mDNS 永不启动 | §3 `WIFI_GROUP_OK` 归约出 `MDNS_START(ip)`，在 AP 真正 ready 后执行；STA 走 `WIFI_STA_IP` 的同一 effect。启动实现按端点而非模式，且失败上报 `MDNS_FAILED` |
 | A4 listener 泄漏 | §7 `StateObserver` 显式 add/remove；Activity 持有 observer 引用并配 `destroyed` 标志 |
 | A5 mDNS 锁竞态 | §4.4 局部 socket 快照 + close 唤醒 receive，receive 不持锁 |
 | A6 UI 无门禁 | §7 观察者 post 前检查 `destroyed` |
@@ -278,3 +280,4 @@ Store 的 `dispatch` 在 synchronized 内完成归约与提交，在锁外执行
 - 2026-12-07: 初版。从第一性原理定义单一事实源、不可变快照、纯归约、Effect 分离、显式资源域；给出五轴状态机、事件/Effect 目录、核心转换表、PTP 双线程模型、函数化规范，并逐条映射审计 A1–A12。
 - 2026-12-07: 落地实现。新增 `state/`(6) + `lifecycle/`(2) + `util/StateText.java` 共 9 个文件；改造 Service / Activity / PTP / mDNS / WiFi / ServerLog / ExitReceiver 共 8 个文件；状态写入点收敛到 StateStore，PTP 端口可显式释放，CANCEL 改由独立 reader 线程处理，mDNS 改由 AP-ready 事件触发，退出改为 Store 单一入口。静态核对全通过，未本地编译、未提交。
 - 2026-12-07: R3 落地（PTP 会话/事务轴显式化，见 `../review/PTP-RESPONDER-STATE-BENCHMARK.md`）。`BridgeState` 新增 `PtpSessionPhase{CLOSED,OPEN}` + `sessionId` + `activeTid`；`BridgeEvent` 新增 `PTP_SESSION_OPENED/PTP_SESSION_CLOSED/PTP_TXN_BEGIN/PTP_TXN_END`（value 载荷）；`Reducer` 新增四个 case + `SERVICE_STOP/PTP_STOPPED/SERVICE_DESTROYED` 强制会话与事务归零；`PtpCommandHandler` 删除隐式 `sessionOpen/currentSessionId`，会话门禁改快照判定（pre-session opcodes 白名单不变）、OpenSession 已开时回 `SESSION_ALREADY_OPEN`（新增 PtpStd 常量 0x201E/0x2019）、CloseSession 未开时回 `SESSION_NOT_OPEN`；流式事务经 `beginTransaction/endTransaction` 进出状态机，并发第二事务回 `DEVICE_BUSY`；新增 `releaseSessionIfOwner()`——连接意外断开时由 `PtpIpServer` 释放全局会话槽，防卡死重连。修改文件：BridgeState/BridgeEvent/Reducer/PtpCommandHandler/PtpIpServer/PtpStd/PmcBridgeService。静态核对（括号差值 vs HEAD、残留引用、Reducer 零 import）全过，未本地编译、未提交。
+- 2026-12-08: mDNS 轴改为端点驱动并补失败相位。`MdnsPhase` 新增 `FAILED`，`BridgeEvent` 新增 `MDNS_FAILED`；`Reducer` 在 `WIFI_GROUP_OK` / `WIFI_STA_IP` 上通过 `withMdnsStarting()` 只在轴空闲时置 `STARTING`（已 `ANNOUNCING` 时保持，避免重复 `MDNS_START` 把相位卡在 `STARTING`）；新增 `MDNS_FAILED` case（`STARTING/ANNOUNCING → FAILED`，`STOPPING` 下忽略）。审计结论：`MDNS_START(ip)` 确实在 `AP_READY` 的同一次迁移中发出，即进入 hotap 即启用；问题在启动实现（未 joinGroup、无 multicast lock、报文 ID/cache-flush/FQDN 缺陷、一次性发送过早、失败静默）。详见 `mdns-announcer.md` §5–§7。

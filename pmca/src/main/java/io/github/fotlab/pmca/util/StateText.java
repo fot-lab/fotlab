@@ -44,6 +44,7 @@ public final class StateText {
         if (phase == BridgeState.MdnsPhase.ANNOUNCING) return "ON";
         if (phase == BridgeState.MdnsPhase.STARTING) return "START";
         if (phase == BridgeState.MdnsPhase.STOPPING) return "STOP";
+        if (phase == BridgeState.MdnsPhase.FAILED) return "FAIL";
         return "OFF";
     }
 

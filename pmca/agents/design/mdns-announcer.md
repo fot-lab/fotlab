@@ -23,7 +23,7 @@
 | Port | `5353` |
 | Protocol | UDP |
 | Service Name | `_ptp._tcp.local.` |
-| Instance Name | 设备名 (例: `"FotLab PMCA"`) |
+| Instance Name | 固定 `"FotLab"`（见 `MainActivity` 的 `configure(...)`） |
 | Instance FQDN | `<instance>. _ptp._tcp.local.` |
 | Host FQDN | `<hostname>.local.` |
 | Host Address | 设备当前 IP |
@@ -39,13 +39,13 @@
 Name:      _ptp._tcp.local.
 Type:      PTR (12)
 TTL:       120 秒
-RData:     FotLab\032PMCA._ptp._tcp.local.
+RData:     FotLab._ptp._tcp.local.
 ```
 
 ### 3.2 SRV Record (服务地址 + 端口)
 
 ```
-Name:      FotLab\032PMCA._ptp._tcp.local.
+Name:      FotLab._ptp._tcp.local.
 Type:      SRV (33)
 TTL:       120 秒
 RData:
@@ -73,7 +73,7 @@ RData:     <设备当前 IP, 如 192.168.122.1>
 每个 UDP packet 是一个完整的 DNS message，最多 9000 字节 (mDNS 限制)。
 
 ```
-+0  : ID (2)           ← 响应查询时填入查询包的 ID
++0  : ID (2)           ← 必须为 0（mDNS 规范；不要复制查询 ID，也不要填魔数）
 +2  : FLAGS (2)        ← Response flag + Opcode=0 + Rcode=0
 +4  : QDCOUNT (2)      ← 通常 0 (我们主动发 announcement, 无 questions)
 +6  : ANCOUNT (2)      ← 回答区记录数
@@ -83,49 +83,107 @@ RData:     <设备当前 IP, 如 192.168.122.1>
 ```
 
 响应查询时:
-- 复制查询包的 ID 到响应包
+- ID 填 `0`（mDNS 的 response ID 必须为 0；旧实现复制/魔数都会让严格解析器丢弃）
 - FLAGS: `0x8400` (QR=1 Response, AA=1 Authoritative, RD=0, RA=0, Opcode=0, Rcode=0)
 
 ---
 
-## 5. 主动 Announcement (Gratuitous mDNS)
+## 5. 启动时机与模式无关性（实现契约）
 
-启动时，在 UDP socket 上主动发送一个包含全部 3 条记录的 announcement packet。
-这让新连接的设备立刻能发现我们，而不用等查询超时。
+mDNS 的输入只有一个：**当前链路的 IPv4 端点**。Reducer 在 WiFi 进入 ready 的同一次
+迁移里给出 `MDNS_START(ip)`：
 
-间隔:
-- 启动时: 立即发 1 次
-- 首次 announcement 后: 1s → 2s → 4s → 8s 指数退避到 1 分钟重复
+| 迁移 | 端点来源 | mDNS 轴 |
+|------|----------|---------|
+| `GROUP_PENDING → AP_READY`（`WIFI_GROUP_OK`） | `192.168.122.1`（Sony 固定 GO 地址） | `STARTING`（若已在 `ANNOUNCING` 则保持） |
+| `STA_CONNECTING → STA_READY`（`WIFI_STA_IP`，预留） | DHCP 租约 | 同上 |
+
+因此 **mDNS 不是在“进入 hotap 之后”才被动打开，而是在 AP_READY 的同一次状态迁移中
+就被 `MDNS_START(ip)` 拉起**；STA 接通后走同一条 effect，不需要改 `MdnsAnnouncer`。
+`MdnsAnnouncer` 不读 `WifiPhase`，只按 IP 解析出接口。
+
+### 5.1 为什么启动要延迟重播
+
+`GROUP_CREATE_SUCCESS` 只说明 group 建好了，**不保证接口已经拿到 192.168.122.1**。
+此时 `send()` 常因 “Network is unreachable” 失败，一次性 announcement 就此丢失。
+因此实现按 RFC 6762 §8.3 重播：1s → 2s → 4s → 8s → 16s → 32s → 60s，之后每 60s，
+并且每次发送前惰性解析出口接口（`ensureInterface`），地址一就绪立刻发得出去。
+
+### 5.2 为什么必须 joinGroup（并且**不要**引入 Android 框架组件）
+
+只 bind UDP/5353 的普通 `DatagramSocket` 不会订阅 `224.0.0.251`，组播查询根本进不到这个
+socket。加入组播组才是必要且充分的那一步——这正是"mDNS 不通、但屏幕上的 IP 能连"的成因。
+
+早期草稿曾引入 `WifiManager.MulticastLock` + `CHANGE_WIFI_MULTICAST_STATE`，现已全部移除：
+
+| 组件 | `agents/struct/PMCADEMO-API-INVENTORY.md` 证据 | 结论 |
+|------|-----------------------------------------------|------|
+| `android.net.wifi.WifiManager` | §四 4.1，`WifiActivity.java:34` `getSystemService` | 类本身有先例 |
+| `WifiManager.MulticastLock` / `createMulticastLock()` | 无（§六 负证据也没有，属"无先例"） | **不引入** |
+| `android.permission.CHANGE_WIFI_MULTICAST_STATE` | 无（§五 只有 5 条权限） | **不引入** |
+
+实现层面的理由同样成立：本仓 AP 模式下**相机就是热点**，组播/省电过滤是 STA 侧的驱动行为；
+`MdnsAnnouncer` 因此只依赖 JDK 的 `java.net.MulticastSocket`，同一份代码在 STA 接通后无需
+再加锁或加权限。若未来 STA 实测确有过滤，再按 struct 核实过的组件单独评审，而不是在这里预埋。
+
+### 5.3 失败必须可见
+
+绑定/组播/announcement 失败时回调 `onFailed` → `MDNS_FAILED` → `MdnsPhase.FAILED`。
+旧实现 `acquire()` 直接 return，状态永远停在 `STARTING`，屏幕上没有任何线索。
+若 5353 被系统 dnsmasq 占用，则退化为临时源端口继续 announcement（日志明确标注 degraded）。
 
 ---
 
 ## 6. 被动响应查询
 
-监听 UDP socket，解析收到的 DNS query，判断是否包含 `_ptp._tcp.local.` 的 PTR question。
-如果是，构造包含 PTR + SRV + A 的 response packet 回发。
+监听 UDP socket，解析收到的 DNS query，**只回答点名了本机记录的查询**
+（`_ptp._tcp.local` / `<instance>._ptp._tcp.local` / `<host>.local`），
+回复内容就是 PTR + SRV + A 的组合包。
+
+回包目的地按查询源端口区分：
+
+| 查询源端口 | 回复方式 | 典型来源 |
+|-----------|---------|---------|
+| `5353` | 组播到 `224.0.0.251:5353` | 标准 mDNS 解析器（Bonjour / NsdManager） |
+| 其他（临时端口） | 单播回源地址:源端口 | 一次性 probe（fotlab 主 app 的 `MdnsProbe`） |
 
 ---
 
 ## 7. Socket 配置
 
-```kotlin
-class MdnsAnnouncer {
-    private var socket: DatagramSocket? = null
-    
-    private fun openSocket() {
-        // 绑定到 5353，不加入 multicast group (发送单播响应足够)
-        socket = DatagramSocket(5353)
-        socket!!.soTimeout = 1000L
-    }
-}
+```java
+// 只用 JDK：绑定 5353，并真正加入组播组；出口接口由“当前端点 IP”反查得到，
+// 因此 AP（192.168.122.1）与 STA（DHCP）走完全相同的代码。
+// 不引入 WifiManager / MulticastLock / CHANGE_WIFI_MULTICAST_STATE（见 5.2）。
+MulticastSocket socket = new MulticastSocket(null);
+socket.setReuseAddress(true);                 // 必须在 bind 之前
+socket.bind(new InetSocketAddress(5353));
+socket.setTimeToLive(255);
+
+NetworkInterface nif = NetworkInterface.getByInetAddress(advertisedAddress);
+socket.setNetworkInterface(nif);
+socket.joinGroup(new InetSocketAddress(InetAddress.getByName("224.0.0.251"), 5353), nif);
 ```
 
 **注意**: Android PMCA 环境下端口 5353 可能被系统 dnsmasq 占用。
 如果绑定失败:
-- 尝试换一个 source port (由系统分配)，响应发往查询的源地址
-- 或者检查是否可以杀掉系统 dnsmasq
+- 退化为临时源端口继续 announcement，并在日志里标注 `(degraded)`；
+- 不要静默停在 `STARTING` —— 要么 `ANNOUNCING`，要么 `MDNS_FAILED`。
 
 **测试**: 在设备上执行 `netstat -ulnp | grep 5353` 查看占用情况。
+
+### 7.1 报文细节（曾经导致互通失败）
+
+| 字段 | 正确值 | 说明 |
+|------|--------|------|
+| Header ID | `0` | mDNS 响应 ID 必须为 0；旧实现的 `0xDEAD` 会被严格解析器丢弃 |
+| PTR CLASS | `0x0001` | PTR 是共享记录，**不能**带 cache-flush 位 |
+| SRV/A CLASS | `0x8001` | 唯一记录，带 cache-flush 位 |
+| SRV target | `fotlab-pmca.local.` | 必须是 FQDN；裸标签 `fotlab-pmca` 无法被真实 mDNS 客户端解析 |
+| TTL | 120s | 地址会在 AP ↔ STA 之间变化 |
+
+客户端侧 `MdnsProbe` 必须用 `clazz & 0x7FFF == 1` 判断，否则 `0x8001` 的 SRV/A 会被整条丢掉
+（此前主 app 正是这样把本机广播全部忽略的）。
 
 ---
 
@@ -256,29 +314,24 @@ object MdnsRecords {
 
 ## 11. IP 地址变化处理
 
-WiFi 模式切换时 IP 会变化。`MdnsAnnouncer` 需要监听这个变化:
+`configure(instance, host, port, ip)` 是唯一入口。运行中再次调用且 IP 变化时：
 
-```kotlin
-class MdnsAnnouncer {
-    private var currentIp: String? = null
-    
-    fun updateIp(newIp: String) {
-        if (newIp != currentIp) {
-            currentIp = newIp
-            sendAnnouncement(newIp) // 用新 IP 重新发 announcement
-        }
-    }
-}
-```
+1. 重建 announcement packet（新 A 记录）；
+2. 离开旧接口的组播组，按新 IP 反查接口并重新 join；
+3. 立即重播一次 —— **不重建 socket、不停 listener**，所以状态机不会看到
+   一对虚假的 `STOPPED/STARTED`。
+
+对照 Reducer：新端点只在 mDNS 轴空闲（`STOPPED`/`FAILED`）时才置 `STARTING`；
+已经 `ANNOUNCING` 时保持原相位，`MDNS_START` 仅触发重播。
 
 ---
 
 ## 12. 多接口情况
 
-设备上可能同时有多个网络接口 (WiFi + USB + 以太网)。mDNS 应该在所有可到达的接口上都发 announcement。
-
-简化策略: **只在 WiFi 接口上发**。WiFi AP 模式下设备只有一个接口；STA 模式下也是。
-PMCA 设备通常不会同时有多个活跃网络接口。
+设备上可能同时有多个网络接口 (WiFi + USB + 以太网)。策略：**只在实际持有
+公告 IP 的那个接口上发送**。`NetworkInterface.getByInetAddress(ip)` 直接给出答案；
+若地址尚未分配（刚建组），退化为第一个 up 且非 loopback 的接口，并在后续重播时重试。
+AP 与 STA 都只有 WiFi 一个相关接口，因此该策略对两种模式一致。
 
 ---
 
@@ -313,3 +366,5 @@ PMCA 设备通常不会同时有多个活跃网络接口。
 | 日期 | 变更 |
 |------|------|
 | 2026-12-07 | 初版，覆盖 mDNS 记录类型、announcement + 响应、Socket 配置、与主 app 互操作性 |
+| 2026-12-08 | 阶段审计与修复：确认 `MDNS_START(ip)` 在 `AP_READY` 同一次迁移中发出（hotap 进入即启用）；启动改为端点驱动 + 延迟重播；socket 改为 `MulticastSocket` 并 joinGroup；修正 Header ID（0）、PTR cache-flush（去掉）、SRV target FQDN、TTL 120s；新增 `MDNS_FAILED` 可见失败；主 app `MdnsProbe` 解析按 `clazz & 0x7FFF` 判断 |
+| 2026-12-08 | 撤回 Android 框架依赖：删除 `Context`/`WifiManager.MulticastLock`/`CHANGE_WIFI_MULTICAST_STATE`，`MdnsAnnouncer()` 恢复无参构造。依据：`agents/struct` 中 `MulticastLock` 与该权限均无先例；AP 模式下组播过滤属 STA 侧行为。§5.2 / §7 同步改写 |

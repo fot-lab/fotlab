@@ -21,6 +21,14 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
+    <!--
+      NOTE: no CHANGE_WIFI_MULTICAST_STATE. The mDNS responder needs no
+      WifiManager.MulticastLock — it joins 224.0.0.251 itself, and in AP mode
+      this device is the access point (power-save multicast filtering is a
+      station-side behaviour). Both the permission and MulticastLock are absent
+      from the component evidence in pmca/agents/struct/, so neither is pulled in.
+    -->
+
     <!-- Network sockets for PTP/IP (TCP 15740) and mDNS (UDP 5353) — API 1+ -->
     <uses-permission android:name="android.permission.INTERNET" />
 

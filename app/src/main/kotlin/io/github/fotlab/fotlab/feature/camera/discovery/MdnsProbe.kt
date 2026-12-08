@@ -142,7 +142,10 @@ object MdnsProbe {
             val start = buffer.position()
             if (start + length > raw.size) return@repeat
 
-            if (clazz == CLASS_IN) {
+            // RFC 6762 §10.2: the top bit of CLASS is the cache-flush flag, not
+            // part of the class. A record whose class is 0x8001 is still IN and
+            // must be parsed — otherwise every unique (SRV/A) record is dropped.
+            if ((clazz and 0x7FFF) == CLASS_IN) {
                 when (type) {
                     TYPE_PTR -> {
                         val (instance, _) = decodeName(raw, start)

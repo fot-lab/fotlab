@@ -66,13 +66,20 @@ public final class DnsCodec {
      * to keep parsing from where we left off.
      */
     public static DecodedName decodeName(byte[] buf, int offset) throws IOException {
+        if (buf == null || offset < 0 || offset >= buf.length) {
+            throw new IOException("DNS name offset out of range: " + offset);
+        }
         StringBuilder sb = new StringBuilder(128);
         int pos = offset;
         boolean firstRead = true;
         boolean jumped = false;
         int origPosAfter = pos; // where we'd be if no compression pointer
+        int guard = 0;          // a pointer loop must not hang the listener
 
         while (pos < buf.length) {
+            if (++guard > 128) {
+                throw new IOException("DNS name compression loop at offset " + offset);
+            }
             int len = buf[pos] & 0xFF;
             if (len == 0) {
                 if (firstRead) {
@@ -83,6 +90,9 @@ public final class DnsCodec {
             }
             // Compression pointer?
             if ((len & 0xC0) == 0xC0) {
+                if (pos + 1 >= buf.length) {
+                    throw new IOException("Truncated compression pointer at offset " + pos);
+                }
                 if (!jumped) origPosAfter = pos + 2;
                 int pointer = ((len & 0x3F) << 8) | (buf[pos + 1] & 0xFF);
                 pos = pointer;

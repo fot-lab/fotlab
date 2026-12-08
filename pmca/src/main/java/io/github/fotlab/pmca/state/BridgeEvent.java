@@ -35,6 +35,8 @@ public final class BridgeEvent {
         PTP_TXN_END,
         MDNS_STARTING,
         MDNS_STARTED,
+        /** Socket / group-join / multicast-lock setup failed — goes to MdnsPhase.FAILED. */
+        MDNS_FAILED,
         MDNS_STOPPED
     }
 

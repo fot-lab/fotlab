@@ -444,7 +444,14 @@ public class WifiModeController {
 
     public String currentIp() {
         BridgeState s = snap();
-        if (s.wifi() == BridgeState.WifiPhase.AP_READY) return GO_IP_ADDRESS;
+        // Mode-agnostic on purpose: the IP is whatever the active link handed
+        // us — Sony's fixed GO address in AP, the DHCP lease in STA. The UI and
+        // mDNS both read this one value, so wiring STA changes nothing here.
+        if (s.ip() != null
+                && (s.wifi() == BridgeState.WifiPhase.AP_READY
+                    || s.wifi() == BridgeState.WifiPhase.STA_READY)) {
+            return s.ip();
+        }
         return null;
     }
 
