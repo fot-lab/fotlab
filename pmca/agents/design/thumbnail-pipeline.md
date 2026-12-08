@@ -154,6 +154,8 @@ JPG 文件 ──> 不生产缩略图，直接 0x2005（见 §4）
 
 同一条阶梯还服务 `GetObjectInfo`：`probe()` 走到"选中候选"为止就返回（每候选只读 ≤16 KB 头部），不取字节；`read()` 再补一次整段读。两个出口共用 `walk()` + `select()`，因此 ObjectInfo 声明的字节数与 `GetThumb` 实发字节数必然相等。
 
+ARW 走阶梯前先过一道快路：只看 IFD1 的 `0x0201/0x0202`，其 SOF 恰为 160×120 即命中并立即返回（不读 MakerNote、不探测其它候选）；只有缺失/无 SOF/尺寸不符时才落回完整阶梯。尾缀 `.jpg`/`.jpeg` 与其它格式在第 0 层就返回，不打开文件。详见 [`getthumb-ladder.md`](getthumb-ladder.md) §3。
+
 ### 6.3 与 PTP 对接
 
 | opcode | 行为 |
@@ -267,3 +269,4 @@ T1 是唯一能验证提取器正确性的手段，值得在调试分支保留�
 - 2026-12-08: **按"PTP 栈只走 java.io.File、不调用 avindex"重写**。新增 P2/P3 硬约束与 §2 三档边界裁定表（A 纯算法 / B 灰色 / C 排除）；据此推翻上一版的 JPG 主路——`AvindexContentInfo` 属 C 档、`getScreenNail` 属 B 档，JPG 与 ARW 因此合流到同一个自解析提取器，另以平台 `ExifInterface.getThumbnail()` 兜底（有 framework 非相机实现作先例）；新增 §7 元数据替代方案（含放弃 MakerNote 私有字段的代价）、§11 A 档纯算法的受控用法；实测清单调整为 T1–T7，新增"自解析 vs 官方结果"的交叉验证项。
 - 2026-12-08: **按实现的 GetThumb 策略再修正三处**。① JPG 不再兜底出缩略图：`GetThumb` 对 JPEG 一律返回 `0x2005`（§4），`ExifInterface` 职责收窄到元数据；② 删除"IFD0 缩略图 ≈160×120"这一无格式依据的前提（§3、§5.1、§5.3），尺寸改为运行时从 SOF 读取，长边 1920 只作日志分级；③ 旋转（§8）改为"不旋转"，以维持"不重新编码"（B4）的优先级。新增 §6.1 的实现文件清单与 §12 的验证项迁移说明，兜底层级细节全部移入 [`getthumb-ladder.md`](getthumb-ladder.md)。
 - 2026-12-08: **§6.3 的 ObjectInfo 行修正**。原文写"`ThumbFormat`/`ThumbPixWidth`/`ThumbPixHeight` 仍为 0（逐对象解析代价过高）"——代价可以用"只读候选头部 + facts 缓存"压下去，而报 0 的后果是客户端不发 `GetThumb`（PIMA 15740 §5.5.2/§10.4.8 与实测 gating 一致）。改为：非目录对象调 `facts()` 探测，ARW 有内嵌 JPEG 则如实声明 `0x3801` + 字节数 + SOF 尺寸，与 `GetThumb` 共用选择逻辑。
+- 2026-12-08: **加入第 0 层格式路由与 IFD1 快路（性能）**。① 尾缀优先判定，`.jpg`/`.jpeg` 与其它格式直接返回，不打开文件；② ARW 先只看 IFD1，SOF 恰为 160×120（DCF *preferred*，非强制）即命中并立即返回，不读 MakerNote、不探测其它候选；③ 缺失/无 SOF/尺寸不符才落回完整阶梯。§6.2 补一段说明，细节见 `getthumb-ladder.md` §3。

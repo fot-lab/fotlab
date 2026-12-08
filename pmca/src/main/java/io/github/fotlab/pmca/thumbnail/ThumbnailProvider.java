@@ -71,11 +71,12 @@ public final class ThumbnailProvider {
             return ThumbnailResult.fail(ThumbnailResult.UNSUPPORTED_FORMAT, "null path/name");
         }
 
-        // Extension is the primary discriminator (it is what the file system
-        // actually named), MIME is the cross-check. Either one saying "jpeg" is
-        // enough to refuse, because refusing a JPEG is the safe direction.
-        boolean jpeg = looksJpeg(mimeType) || hasExt(name, "jpg") || hasExt(name, "jpeg");
-        boolean arw = looksArw(mimeType) || hasExt(name, "arw") || hasExt(name, "sr2");
+        // Layer-1 router: the extension, which costs no IO at all. MIME is only a
+        // cross-check (either one saying "jpeg" is enough to refuse, because
+        // refusing a JPEG is the safe direction). No file is opened before this
+        // decision is made.
+        boolean jpeg = hasExt(name, "jpg") || hasExt(name, "jpeg") || looksJpeg(mimeType);
+        boolean arw = hasExt(name, "arw") || hasExt(name, "sr2") || looksArw(mimeType);
 
         if (jpeg) {
             info(name + ": JPEG — thumbnail request answered with 0x2005 by policy "
@@ -149,8 +150,10 @@ public final class ThumbnailProvider {
             return ThumbnailFacts.NONE;
         }
 
-        boolean jpeg = looksJpeg(mimeType) || hasExt(name, "jpg") || hasExt(name, "jpeg");
-        boolean arw = looksArw(mimeType) || hasExt(name, "arw") || hasExt(name, "sr2");
+        // Same layer-1 router as getThumbnail(): extension first, no IO, MIME as
+        // cross-check. JPEG and "other" are answered without touching the file.
+        boolean jpeg = hasExt(name, "jpg") || hasExt(name, "jpeg") || looksJpeg(mimeType);
+        boolean arw = hasExt(name, "arw") || hasExt(name, "sr2") || looksArw(mimeType);
 
         if (jpeg) {
             // Policy: a JPEG is served whole through GetObject; it offers no

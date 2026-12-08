@@ -79,6 +79,18 @@ public final class ArwThumbnailExtractor {
      */
     private static final int SOF_PROBE_BYTES = 16 * 1024;
 
+    /**
+     * The DCF-preferred thumbnail record: "160 x 120 pixel image record with a 4:3
+     * aspect ratio" (DCF v1.0, restated in PIMA 15740 §6.1.1). It is only a
+     * <em>preferred</em> size — plenty of bodies write something else, which is why
+     * a miss on this number falls through to the full ladder instead of failing.
+     *
+     * <p>When IFD1 does carry exactly this, it is the cheapest possible answer:
+     * the walk stops before the MakerNote is even read.
+     */
+    private static final int DCF_THUMB_WIDTH = 160;
+    private static final int DCF_THUMB_HEIGHT = 120;
+
     private static final int TYPE_SHORT = 3;
 
     private static final int TAG_JPEG_OFFSET = 0x0201;
@@ -110,6 +122,20 @@ public final class ArwThumbnailExtractor {
             if (walk.failed()) {
                 return ThumbnailResult.fail(walk.failStatus, walk.failDetail);
             }
+
+            // Fast path: IFD1 already matched the DCF 160×120 record, so this is
+            // the answer — no ranking, no MakerNote. A re-read failure falls
+            // through to the normal selection, which sees the same candidates.
+            if (walk.fastCand != null) {
+                byte[] fast = readAt(raf, walk.fastCand.offset, walk.fastCand.length, fileLen);
+                if (fast != null && JpegSofParser.looksLikeJpeg(fast)) {
+                    return ThumbnailResult.ok(fast, walk.fastW, walk.fastH, true,
+                            ThumbnailResult.SOURCE_IFD, "IFD1-fast");
+                }
+                info(log, name + ": IFD1 fast candidate unreadable on re-read — "
+                        + "falling back to selection");
+            }
+
             if (walk.cands.isEmpty()) {
                 return ThumbnailResult.fail(ThumbnailResult.NO_THUMBNAIL,
                         "no thumbnail pointer in IFD or MakerNote");
@@ -161,6 +187,14 @@ public final class ArwThumbnailExtractor {
             if (walk.failed()) {
                 return ThumbnailFacts.absent(statusName(walk.failStatus) + ": " + walk.failDetail);
             }
+
+            // Fast path: same short-circuit as read(), so the ObjectInfo size and
+            // the GetThumb payload still come from one and the same pointer.
+            if (walk.fastCand != null) {
+                return ThumbnailFacts.present(ThumbnailFacts.PTP_FORMAT_JPEG,
+                        walk.fastCand.length, walk.fastW, walk.fastH, "ifd/IFD1-fast");
+            }
+
             if (walk.cands.isEmpty()) {
                 return ThumbnailFacts.absent("no pointer in IFD or MakerNote");
             }
@@ -196,6 +230,15 @@ public final class ArwThumbnailExtractor {
         int failStatus = ThumbnailResult.OK;
         String failDetail;
         final List<Candidate> cands = new ArrayList<Candidate>();
+
+        /**
+         * Set when IFD1 already carried the DCF 160×120 record. The walk stopped
+         * there, so the payload at this pointer is the answer: no ranking, no
+         * MakerNote, no other candidates.
+         */
+        Candidate fastCand;
+        int fastW;
+        int fastH;
 
         boolean failed() { return failStatus != ThumbnailResult.OK; }
     }
@@ -255,9 +298,19 @@ public final class ArwThumbnailExtractor {
                 if (ifd1 == null) {
                     info(log, fileName + ": IFD1 chain pointer " + ifd0.next + " unreadable");
                 } else {
+                    int firstIfd1 = out.cands.size();
                     scanIfd(ifd1, le, "IFD1", out.cands, state);
                     debug(log, fileName + ": IFD1 " + ifd1.count + " entries, "
                             + out.cands.size() + " thumbnail pointer(s)");
+                    // Fast path: DCF's preferred record is 160×120, and on this
+                    // camera family IFD1 usually carries exactly that. A hit ends
+                    // the walk here — the MakerNote is never read and no other
+                    // candidate is probed. A miss (absent, unparsable SOF, or a
+                    // different size) just continues into the full ladder, which
+                    // still includes this same candidate in its ranking.
+                    if (tryFastIfd1(raf, out.cands, firstIfd1, fileLen, log, fileName, out)) {
+                        return out;
+                    }
                 }
             }
         }
@@ -281,6 +334,52 @@ public final class ArwThumbnailExtractor {
             info(log, fileName + ": MakerNote yielded no thumbnail pointer either");
         }
         return out;
+    }
+
+    /**
+     * Looks for the DCF 160×120 record among the candidates IFD1 just produced.
+     *
+     * <p>This is the cheap answer for the common case: it costs one ≤16 KB head
+     * read, and on a hit the caller skips everything else (MakerNote ≤64 KB, other
+     * candidates, the ranking pass). On a miss nothing is wasted either — the
+     * candidates stay in the list and the full ladder ranks them as before, so a
+     * 1616×1080 IFD1 thumbnail is still delivered, just after the deeper probe.
+     *
+     * @return true when the walk can stop here
+     */
+    private static boolean tryFastIfd1(RandomAccessFile raf, List<Candidate> cands, int from,
+                                       long fileLen, ServerLog log, String fileName, Walk out)
+            throws IOException {
+        for (int i = from; i < cands.size(); i++) {
+            Candidate c = cands.get(i);
+            if (c.length <= 0 || c.length > MAX_THUMB_BYTES) continue;
+            if (c.offset < 0 || c.offset + c.length > fileLen) continue;
+
+            int probeLen = Math.min(c.length, SOF_PROBE_BYTES);
+            byte[] head = readAt(raf, c.offset, probeLen, fileLen);
+            if (head == null || !JpegSofParser.looksLikeJpeg(head)) continue;
+
+            int[] wh = JpegSofParser.readSize(head);
+            if (wh == null || wh[0] <= 0 || wh[1] <= 0) {
+                debug(log, fileName + ": IFD1 candidate has no parsable SOF in the first "
+                        + probeLen + "B — falling through to the full ladder");
+                continue;
+            }
+            if (wh[0] != DCF_THUMB_WIDTH || wh[1] != DCF_THUMB_HEIGHT) {
+                debug(log, fileName + ": IFD1 thumb " + wh[0] + "x" + wh[1] + " is not "
+                        + DCF_THUMB_WIDTH + "x" + DCF_THUMB_HEIGHT
+                        + " — falling through to the full ladder");
+                continue;
+            }
+
+            out.fastCand = c;
+            out.fastW = wh[0];
+            out.fastH = wh[1];
+            debug(log, fileName + ": IFD1 fast hit " + wh[0] + "x" + wh[1]
+                    + " len=" + c.length + " — walk stops, MakerNote not read");
+            return true;
+        }
+        return false;
     }
 
     // ========================================================================

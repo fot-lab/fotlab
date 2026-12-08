@@ -40,14 +40,33 @@
 ## 3. 提取阶梯（ARW）
 
 ```
+第 0 层（格式路由，不做任何 IO）
+  尾缀 .jpg/.jpeg ────────────────> 不处理（0x2005）
+  尾缀 .arw/.sr2 ────────────────> 进入下面
+  其它 ─────────────────────────> 不处理（0x2005）
+
+第 1 层（快路，命中即停）
+  ② IFD1 的 0x0201/0x0202 ─> 读 ≤16KB 头 ─> SOF == 160×120 ?
+        ├─ 是 ──> 直接返回这一点，不读 MakerNote、不再探测其它候选
+        └─ 否（无 IFD1 / 无 SOF / 尺寸不是 160×120）──> 继续走完整阶梯 ↓
+
+第 2 层（完整阶梯）
 ① 标准 IFD：IFD0 的 0x0201/0x0202 ──┐
                                     ├─> 候选集合 ─> 校验 ─> 排序 ─> 一段 JPEG 原字节
 ② IFD1（IFD0 尾部的 next-IFD 指针）──┤
                                     │
 ③ Sony MakerNote：0x927C → 0xB028 → 0x0088/0x0089 ──┘
 
-① ② ③ 全部落空 ──> OPERATION_NOT_SUPPORTED (0x2005)
+①②③ 全部落空 ──> OPERATION_NOT_SUPPORTED (0x2005)
 ```
+
+**为什么要第 1 层**：`GetObjectInfo` 是逐对象调用，ARW 的完整阶梯要读 TIFF 头 + 两个 IFD + ExifIFD + MakerNote（≤64 KB）+ 每个候选的头部。而这一代机型上 IFD1 通常就挂 DCF 那块 160×120，所以先用"最便宜的、最常见的那一个"试探，命中即返回；miss 只是多花一次 ≤16 KB 读，候选仍留在集合里参与后续排序，不损失任何可用结果。
+
+**160×120 是"快路判据"，不是"缩略图规格"**：DCF v1.0 的 "160 x 120 pixel image record with a 4:3 aspect ratio" 是 *preferred*（PIMA 15740 §6.1.1 转述），不是强制。因此尺寸不匹配**绝不等于**没有缩略图——只是说明这条快路不适用，必须回到完整阶梯（§5 的"尺寸只读不假设"仍然成立；1616×1080 的 IFD1 缩略图照样会被排序选中并原样传输）。
+
+**快路的产出与慢路必须一致**：`probe()`（GetObjectInfo）与 `read()`（GetThumb）都先看同一个 `walk.fastCand`，命中时二者用的是同一个 offset/length，因此声明的 size 与实发字节数依旧相等。若 `read()` 阶段该点重读失败，会退回正常 `select()`——同一批候选，不会给出与 ObjectInfo 矛盾的结果。
+
+**日志分级**：快路命中记 DEBUG（P34），因为这是常态，不该刷屏；"IFD1 有缩略图但不是 160×120"也记 DEBUG（P35），因为它是正常分支，只是没走快路。真正的异常（取不到指针、无 SOF、读失败）才走 INFO。
 
 ### 3.1 ① 标准 IFD0
 
@@ -186,6 +205,8 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | P31 | ObjectInfo：ARW 无缩略图 | INFO | `<name>: ObjectInfo claims no thumbnail — <reason> (Tms)` | 与"客户端没问"区分开 |
 | P32 | ObjectInfo：JPG / 非 ARW | DEBUG | `<name>: jpeg — ObjectInfo claims no thumbnail (policy)` / `format not covered` | 策略性为 0，非异常 |
 | P33 | ObjectInfo：文件不可读 | INFO | `<name>: unreadable at <path> — ObjectInfo claims no thumbnail` | 权限/挂载问题 |
+| P34 | 快路命中 IFD1 160×120 | DEBUG | `<name>: IFD1 fast hit 160x120 len=N — walk stops, MakerNote not read` | 常态；出现即说明 MakerNote 没被读 |
+| P35 | IFD1 有缩略图但尺寸不符 | DEBUG | `<name>: IFD1 thumb WxH is not 160x120 — falling through to the full ladder` | 正常分支，非异常 |
 
 **两级可读性设计**：DEBUG 面向"我在调这个功能"，能看到每个候选与每次探测；INFO 面向"现场用户报了个问题"，只看异常路径和结果，不会刷屏。
 
@@ -255,6 +276,8 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 
 | 项 | 量级 | 说明 |
 |---|---|---|
+| 快路命中（IFD1 160×120） | 1 次 16 B 头读 + IFD0 + IFD1 + 1 次 ≤16 KB | **不读 MakerNote，不探测其它候选**；`probe` 与 `read` 共用此结果 |
+| 快路未命中 | 快路那些 + 完整阶梯 | 只多一次 ≤16 KB 读，候选不丢 |
 | 元数据读 | 每次 2–4 次 `readFully`，各 16 B–6 KB | TIFF 头、IFD0、IFD1、ExifIFD |
 | MakerNote 读 | 1 次，≤ 64 KB | 上限由 `MAX_MAKER_NOTE_BYTES` 截断 |
 | `probe()` 候选读 | 每候选 ≤ 16 KB（不读负载） | `SOF_PROBE_BYTES`；只取 magic + SOF |
@@ -309,3 +332,4 @@ G1–G4 可在 PC 上对样本目录离线跑（提取器只依赖 `java.io`）�
 
 - 2026-12-08: 首次创建。确立格式分支（JPEG/其它一律 `0x2005`，仅 ARW 走阶梯）、三段提取阶梯（IFD0 → IFD1 → MakerNote `0xB028/0x0088`）、候选校验四项、全局排序三条（有 SOF 优先 / 长边最短优先 / 同长边按阶梯顺序）、长边 1920 的"仅影响日志级别"定位、P01–P28 探针表，以及"尺寸只读不假设"的证据链（`Sony.pm:0xb02c`、`sony.cpp:1539-1546`、合成样本不可用于统计）。
 - 2026-12-08: 新增 §8.2，接通 ObjectInfo 链路。原 §8 断言"`ThumbFormat`/`ThumbPixWidth`/`ThumbPixHeight` 仍填 0，客户端按句柄直接问即可"——该断言与 PIMA 15740 §5.5.2/§10.4.8 冲突，且与实测客户端行为冲突（客户端读 offset 14 的 `ThumbCompressedSize`，为 0 就不发 `GetThumb`）。改为：`GetObjectHandles` 不探测，`GetObjectInfo` 对非目录对象调 `ThumbnailProvider.facts()`，按 jpg / arw-ifd / 其它分支；`ArwThumbnailExtractor` 拆成 `probe()`（≤16 KB 头部读）与 `read()`（取字节）共用同一套 `walk()`+`select()`，保证声明的 size 与实发字节数相等；新增按 `path + (mtime, length)` 失效的 512 条 facts 缓存；新增 P29–P33 探针。
+- 2026-12-08: **新增第 0 层格式路由与第 1 层 IFD1 快路（性能）**。原实现每次 ARW 都走完整阶梯：TIFF 头 + IFD0 + IFD1 + ExifIFD + MakerNote(≤64 KB) + 每候选头部读，对逐对象的 `GetObjectInfo` 偏重。改为：① 尾缀优先（`.jpg`/`.jpeg` 与其它格式直接返回，不开文件；`.arw`/`.sr2` 才进入）；② ARW 先只看 IFD1 的 `0x0201/0x0202`，读 ≤16 KB 头，SOF 恰为 160×120（DCF *preferred*，非强制）即命中并**立刻返回**——MakerNote 不读、其它候选不探测；③ 只有 IFD1 缺失、无 SOF、或尺寸不是 160×120 时才落回完整阶梯，且该候选仍在排序集合里。`probe()` 与 `read()` 共用同一个 `walk.fastCand`，size 一致性不变。新增 P34/P35 探针（均 DEBUG，避免刷屏）。
