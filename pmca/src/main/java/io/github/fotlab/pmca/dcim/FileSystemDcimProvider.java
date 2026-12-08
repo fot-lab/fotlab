@@ -10,12 +10,15 @@ import java.util.NoSuchElementException;
 /**
  * DcimProvider implementation backed by {@link java.io.File}.
  *
- * <p>Sony ILCE-7 / ILCE-7 II PMCA devices expose the DCIM folder at
- * {@code /mnt/sdcard/DCIM}. PMCA framework runs with the same filesystem
- * privileges as the camera itself, so {@code File.listFiles()} works
- * without any Android runtime permission dance. This is the reason we do NOT
- * use ContentResolver / MediaStore here — they would add complexity with no
- * benefit on a dedicated PMCA device.
+ * <p><b>📄 已读源码</b> PMCA runs our Activity with the camera's own filesystem
+ * privileges; PMCADemo reads and writes external storage directly through
+ * {@code java.io.File} ({@code Logger.java:14-15}: {@code mkdirs()} +
+ * {@code FileWriter}) and lists media through {@code MediaManager}, never through
+ * ContentResolver / MediaStore. Same approach here.
+ *
+ * <p><b>❔ 未验证</b> the absolute DCIM path on ILCE-7 firmware. The root is therefore
+ * resolved at runtime by {@link StoragePaths}, not hardcoded — see that class for the
+ * evidence trail and the last-resort fallback.
  *
  * <p>Two listing APIs:
  *   - {@link #listDirectory(String)} — full array, retains for backward compat
@@ -36,8 +39,9 @@ public class FileSystemDcimProvider implements DcimProvider {
         this.rootPath = rootPath;
     }
 
+    /** Root taken from {@link StoragePaths} — no literal in this class. */
     public FileSystemDcimProvider() {
-        this("/mnt/sdcard/DCIM");
+        this(StoragePaths.dcimRoot());
     }
 
     @Override

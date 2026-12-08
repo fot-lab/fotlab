@@ -107,5 +107,6 @@ The detail file name **must** equal its ID plus `.md`.
 - Write detail files in English to stay consistent with `rules/VERSION.md`; the UI-facing copy inside a requirement may be quoted in any language.
 - Every detail file **must** end with a `Change History` section whose entries are directly human-readable — no bare commit hashes.
 - Findings must be verifiable: observable behaviour, measurable threshold, or explicit exclusion.
+- **Evidence grading is mandatory** — every finding carries one of three labels: `✅ measured` (real-device behaviour), `📄 read from source` (stubs / reference app / build config), `❔ unverified` (inference, no direct evidence). Anything unverified must be written as "unverified": never phrased as a conclusion, never used as the sole justification for deleting code, and never allowed to harden into a "rule" without a measured item behind it.
 - If a finding conflicts with an existing rule, link both IDs in `Related` instead of silently overriding.
 - Changing a review item means appending to its `Change History`, not rewriting earlier entries.

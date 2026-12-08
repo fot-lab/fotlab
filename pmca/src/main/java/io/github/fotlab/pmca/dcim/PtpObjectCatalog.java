@@ -66,6 +66,8 @@ public class PtpObjectCatalog {
 
         String rootPath = provider.getRootPath();
 
+        // "DCIM" here is a PTP object label (ObjectFileName of the storage root),
+        // not a filesystem path — the filesystem root itself comes from the provider.
         DcimEntry.DirectoryEntry root = new DcimEntry.DirectoryEntry(
                 rootPath, "DCIM", "");
         handleToEntry.put(ROOT_HANDLE, root);

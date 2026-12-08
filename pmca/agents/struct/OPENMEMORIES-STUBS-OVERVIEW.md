@@ -28,6 +28,8 @@
 
 分类调研文档（同目录）：
 
+- [`PMCADEMO-API-INVENTORY.md`](PMCADEMO-API-INVENTORY.md) —— **PMCADemo 实际用过的组件逐条清单**：区分 🅐OpenMemories wrapper / 🅑直接调 stub / 🅒直接调 Android / 🅓Sony 协议字符串，每条附文件行号证据
+
 | 文档 | 领域 | 核心类 |
 |---|---|---|
 | [OPENMEMORIES-API-CAMERA-HARDWARE.md](OPENMEMORIES-API-CAMERA-HARDWARE.md) | 拍摄/传感器/DSP | `CameraEx`、`CameraSequence`、`DSP`、`DeviceBuffer`/`DeviceMemory`、`YUVPlaneExtractor`、`MemoryMapConfig` |
@@ -61,3 +63,4 @@ dependencies {
 ## Change History
 
 - 2026-12-07: 首次创建。基于对 `stubs` 322 个 `.j` 文件全量签名提取（`tmp/stubs_api_dump.txt`）的调研，梳理 stubs vs framework wrapper 的覆盖差与分类索引。
+- 2026-12-08: 新增同目录 [`PMCADEMO-API-INVENTORY.md`](PMCADEMO-API-INVENTORY.md) 并在 §3 置顶引用 —— 该表回答的是另一个问题：PMCADemo 到底调用过哪些组件、各自属于 wrapper / stub / Android 哪一层，每条附文件行号。本文件继续只负责"stubs 覆盖了什么"。

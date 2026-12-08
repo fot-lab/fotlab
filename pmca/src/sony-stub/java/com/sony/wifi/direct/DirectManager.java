@@ -3,9 +3,31 @@ package com.sony.wifi.direct;
 import java.util.List;
 
 /**
- * Stub only — the real class lives in /system/framework/wifi-direct.jar on Sony PMCA cameras.
+ * Stub only — the real class is provided by the camera's own Android framework at
+ * runtime; believed to live in /system/framework/wifi-direct.jar
+ * (❔ UNVERIFIED: path inferred, not confirmed against firmware).
  * We obtain instances via {@code context.getSystemService(WIFI_DIRECT_SERVICE)},
  * matching PMCADemo's BaseActivity pattern exactly.
+ *
+ * <p><b>Deliberate deviations from upstream, and why.</b>
+ * <ul>
+ *   <li><b>Constructor.</b> Upstream declares
+ *       {@code DirectManager(android.net.wifi.IWifiManager, android.os.Handler)}
+ *       (📄 {@code DirectManager.j}). {@code IWifiManager} is {@code @hide} and is not part of
+ *       the public {@code android.jar}, so this module (compileSdk 25, public SDK only) cannot
+ *       reference that signature. The instance is therefore never constructed here — it comes
+ *       from {@code getSystemService("wifi-direct")} — and the no-arg constructor below exists
+ *       only to keep the type instantiable in the stub; it is <b>not</b> an upstream member.</li>
+ *   <li><b>Subset of members.</b> Only the constants and calls PMCA actually uses are declared.
+ *       Upstream additionally carries ~35 broadcast/extra/state constants and ~30 methods
+ *       ({@code find/listen/connect/invite/cancel/getDeviceList/getCurrentConfiguration/
+ *       getDirectState*Str/getMyDevice/getStationList/removeNetwork/setDeviceName/
+ *       setModelName/setSsidPostfix/setUuid/saveConfiguration/startWpsPbc/startWpsPin/
+ *       createWpsPin/isValidWpsPin/...}); see {@code pmca/agents/struct/OPENMEMORIES-API-WIFI.md}.
+ *       Those are omitted rather than miscopied — add them from the {@code .j} when a caller
+ *       needs them. The {@code DirectConfiguration} stub, by contrast, is kept at full upstream
+ *       parity because it crosses a {@code Parcelable} boundary.</li>
+ * </ul>
  */
 public class DirectManager {
 

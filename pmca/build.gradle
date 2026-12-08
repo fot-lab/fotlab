@@ -45,6 +45,12 @@ android {
     namespace 'io.github.fotlab.pmca.iptp'
 
     // --- SDK ---
+    // compileSdkVersion 25 is a COMPILE-TIME superset only. The device runs API 10,
+    // so javac will happily accept API 11..25 symbols that do not exist at runtime.
+    // ❔ UNVERIFIED: this module has NOT been validated against an API-10 classpath.
+    // Aligning compileSdk with minSdk (or adding an android-10 javac check) would
+    // turn "does this class exist on the camera?" into a build error instead of a
+    // runtime NoSuchMethodError.
     compileSdkVersion 25
     buildToolsVersion "30.0.3"
 
@@ -156,9 +162,19 @@ android {
 
 dependencies {
     // compileOnly: Sony scalar API stubs live inside sourceSets.main.java above.
-    // They are NOT packaged into the APK — the real implementations come from
-    // /system/framework/*.jar on the Sony camera's bootclasspath. We never build
-    // a separate JAR; javac just needs the signatures to resolve at compile time.
+    // They are NOT packaged into the APK — at runtime the real implementations are
+    // resolved by the camera's own Android framework / bootclasspath.
+    //
+    // ❔ UNVERIFIED: the exact jar paths (described in the stub headers as
+    // /system/framework/{scalar,scalar-sysutil,wifi-direct}.jar) are inferred from
+    // AOSP conventions and have NOT been confirmed against camera firmware.
+    // Verify with: System.getProperty("java.boot.class.path") on-device, or by
+    // unpacking the firmware and listing system/framework/.
+    //
+    // Conversely: android.* classes are NOT stubs — they come from the platform
+    // (compile-time android.jar here, runtime device framework). "Absent from
+    // stubs" must never be read as "absent on the device".
+    // See pmca/agents/review/PMCA-API-COMPLIANCE.md §九.
 }
 
 // ---- Fork all JavaCompile tasks to JDK 8's javac ----

@@ -6,7 +6,7 @@
   everything must fit on screen):
 
     ┌───────────────────────────────────────────────┐
-    │ Press MENU to exit.  ● WiFi: OFF | IP: -- ... │  status bar
+    │ Press MENU to exit.  ● WiFi: OFF | IP: n/a   │  status bar
     ├───────────────────────────────────────────────┤
     │ log tail (last N lines)                       │  weight 1
     ├───────────────────────────────────────────────┤

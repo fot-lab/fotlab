@@ -1,8 +1,9 @@
 package com.sony.scalar.sysutil.didep;
 
 /**
- * Stub only — the real implementation lives in
- * /system/framework/scalar-sysutil.jar on Sony PMCA cameras.
+ * Stub only — the real implementation is provided by the camera's own Android
+ * framework at runtime. Believed to live in /system/framework/scalar-sysutil.jar
+ * (❔ UNVERIFIED: path inferred, not confirmed against firmware).
  * compileOnly scope, never packaged into APK.
  */
 public class Gpelibrary {

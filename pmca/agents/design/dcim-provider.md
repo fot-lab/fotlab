@@ -358,16 +358,16 @@ private fun LittleEndianDataOutputStream.writeUtf16le(s: String) {
 
 ## 8. DCIM 路径
 
-PMCA 设备上 DCIM 的标准位置:
+**不写死路径。** 运行期由 `dcim/StoragePaths` 解析，`FileSystemDcimProvider()` 默认构造器直接取解析结果，其余代码零路径字面量。
 
-| 设备 | 路径 |
-|------|------|
-| Sony ILCE-7 / ILCE-7 II | `/mnt/sdcard/DCIM/` |
-| (也可以) | `Environment.getExternalStoragePublicDirectory(DIRECTORY_DCIM)` |
+| 解析顺序 | 候选 | 证据 |
+|---|---|---|
+| 1 | `Environment.getExternalStorageDirectory()` + `/DCIM` | 📄 已读源码 — PMCADemo `Logger.java:3,9` 用它拼可写路径，`:14-15` `mkdirs()` + `FileWriter` 实际落盘 |
+| 2 | `/mnt/sdcard/DCIM` | ❔ 未验证 — 原硬编码值，仅作最后兜底，不作结论 |
 
-PMCA 设备通常只有 SD 卡存储，没有内部存储，所以 DCIM 就是单一目录。
-
-我们的 PTP server 只暴露一个 Storage，对应整个 DCIM 目录树。
+- ❔ **未验证**：ILCE-7 固件上 `Environment` 返回 `/mnt/sdcard` 还是 `/sdcard`，以及该卷是否就是相机写照片的那一卷。启动日志会打印 `[DCIM] root=… (source: …)`，一次真机运行即可定论。
+- 早期文档写的 "`/mnt/sdcard/DCIM` 是标准位置" 属推断，已降级为兜底项。
+- PMCA 设备通常只有一张 SD 卡、无内部存储，所以 PTP 侧仍只暴露一个 Storage，对应整个 DCIM 目录树——与路径如何解析无关。
 
 ---
 
@@ -414,3 +414,4 @@ dcim/
 | 日期 | 变更 |
 |------|------|
 | 2026-12-07 | 初版，覆盖 DcimProvider 接口、FileSystem 实现、PTP ObjectFormat 映射、Catalog 设计 |
+| 2026-12-08 | §8 改写：DCIM 根改为运行期由 `dcim/StoragePaths` 解析（📄 `Environment.getExternalStorageDirectory()` + `❔ 未验证` 兜底），不再声称 `/mnt/sdcard/DCIM` 是标准位置 |

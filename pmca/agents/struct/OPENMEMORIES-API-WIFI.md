@@ -43,7 +43,7 @@ dm.saveConfiguration();
 设备描述：`getP2PDevAddress/getP2PIfAddress/getGoDevAddress`（MAC）、`getSsid/getName`、`getRssi`、`getFrequency`、`getNetworkId`、`getOperatingMode`、`getDeviceCategory/getDeviceSubCategory`、`getOui`、能力位集 `getDeviceCapability(): BitSet`（`DeviceCapability.P2P_CLIENT_DISCOVERABILITY=1/CONCURRENT_OPERATION=2/…`）、`getGroupCapability(): BitSet`（`GroupCapability.P2P_GROUP_OWNER=0/PERSISTENT_P2P_GROUP=1/…`）、`getConfigMethod(): BitSet`（`ConfigurationMethod.PUSH_BUTTON=7/PHYSICAL_DISPLAY_PIN=12/…`）。Parcelable。
 
 ### DirectConfiguration（`wifi/direct/DirectConfiguration.j`）
-当前组配置：`getSsid / getPreSharedKey / getGoDevAddress / getP2PIfAddress / getIfName / getNetworkId / getFreq / getOperatingMode`（`OperatingMode.GO=3 / P2P_CLIENT=2`）。Parcelable。
+当前组配置：`getSsid / getPreSharedKey / getGoDevAddress / getP2PIfAddress / getIfName / getNetworkId / getFreq / getOperatingMode`（`OperatingMode.GO=3 / P2P_CLIENT=2`）。Parcelable（`CREATOR` + `describeContents` + `writeToParcel` + `toString`），并内嵌 `OperatingMode / GroupCapability / DeviceCapability / ConfigurationMethod` 四个常量类。本仓 stub 已按此全量对齐（parcel 字段布局 `.j` 未给出 → `writeToParcel` 为 no-op，标 `❔ 未验证`；真机加载的是 boot classpath 真类）。
 
 ### DirectError（`wifi/direct/DirectError.j`）
 错误码 + `getErrorStr(int)`：`SUCCESS=0 / USER_CANCELED=1001 / TARGET_DEVICE_BUSY=1002 / TIMEOUT=1003 / INTERNAL_ERROR=1000 / DHCP_FAILED=1007 / INVALID_STATE=1008 / NEED_PIN=1009 / BOTH_GO_INTENT_15=9 / REJECTED_BY_USER=11 / …`。

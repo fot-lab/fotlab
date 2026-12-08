@@ -1,7 +1,9 @@
 package com.sony.scalar.hardware.avio;
 
 /**
- * Stub only — real class lives in /system/framework/scalar.jar on Sony PMCA cameras.
+ * Stub only — the real class is provided by the camera's own Android framework at
+ * runtime. Believed to live in /system/framework/scalar.jar
+ * (❔ UNVERIFIED: path inferred from AOSP conventions, not confirmed against firmware).
  * compileOnly scope, never packaged into APK.
  *
  * <p>We instantiate via {@code new DisplayManager()} (public no-arg constructor
