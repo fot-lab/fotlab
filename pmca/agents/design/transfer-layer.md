@@ -393,55 +393,55 @@ CIPA DC-X005 §2.3.11 说: END_DATA payload 的**最后 2 字节**是 UINT16 Res
 COMMAND_REQUEST: opcode=0x1001, hasDataPhase=1, params=[]
 ```
 
-**服务端响应数据 (ObjectInfo-like device info)**:
+**服务端响应数据 (DeviceInfo dataset, PIMA 15740 §5.1.2)**: **变长**，没有任何字段是定宽的——五个数组各带一个 UINT32 计数，五个字符串全是 PTP 计数串。
 
 | Offset | Size | Field | Value |
 |--------|------|-------|-------|
-| 0 | 2 | StandardVersion | 0x0102 (PTP v1.2) |
-| 2 | 4 | VendorExtensionID | 0x00000000 (无) |
-| 6 | 2 | VendorExtensionVersion | 0x0000 |
-| 8 | 64 | VendorExtensionDesc | UTF-16LE + null term, 全 0 |
-| 72 | 2 | FunctionalMode | 0x0000 (标准模式) |
-| 74 | 2 | OperationsSupportedCount | N |
-| 76 | N×2 | OperationsSupported[] | 我们实现的 opcode 列表 |
-| 76+2N | 2 | EventsSupportedCount | M |
-| 76+2N+2 | M×2 | EventsSupported[] | 空数组或 CAP_COMPLETE (0x400D) |
-| 76+2N+2+2M | 2 | DevicePropertiesSupportedCount | P |
-| ... | P×2 | DevicePropertiesSupported[] | 空数组 (只读, 不支持任何属性) |
-| ... | 2 | CaptureFormatsCount | 0 |
-| ... | 2 | ImageFormatsCount | F |
-| ... | F×2 | ImageFormats[] | 支持的标准图像格式码列表 |
-| ... | 40 | Manufacturer | UTF-16LE + null |
-| ... | 40 | Model | UTF-16LE + null |
-| ... | 2 | DeviceVersion | UTF-16LE + null (0x0001 bytes) |
-| ... | 40 | SerialNumber | UTF-16LE + null |
+| 0 | 2 | StandardVersion | UINT16 = 0x0102 (PTP v1.2) |
+| 2 | 4 | VendorExtensionID | UINT32 = 0 |
+| 6 | 2 | VendorExtensionVersion | UINT16 = 0 |
+| 8 | 3 | VendorExtensionDesc | PTP 串，空 → `01 00 00` |
+| 11 | 2 | FunctionalMode | UINT16 = 0 |
+| 13 | 4 | OperationsSupported 计数 | UINT32 = N |
+| 17 | N×2 | OperationsSupported[] | UINT16 码 |
+| … | 4 | EventsSupported 计数 | UINT32 = 0 |
+| … | 0 | EventsSupported[] | 空 |
+| … | 4 | DevicePropertiesSupported 计数 | UINT32 = 0 |
+| … | 0 | DevicePropertiesSupported[] | 空 |
+| … | 4 | CaptureFormats 计数 | UINT32 = 0 |
+| … | 0 | CaptureFormats[] | 空（只做 DCIM 桥接，不拍摄） |
+| … | 4 | ImageFormats 计数 | UINT32 = F |
+| … | F×2 | ImageFormats[] | UINT16 格式码 |
+| … | … | Manufacturer | PTP 串 `"FotLab"` |
+| … | … | Model | PTP 串 `"PMCA Bridge"` |
+| … | … | DeviceVersion | PTP 串 `"0.1.0"` |
+| … | … | SerialNumber | PTP 串 `"IOGitHubFotlabPMCA"` |
 
 **注意**:
-- 所有字符串字段必须 null-terminated UTF-16LE
-- 长度是固定的 (40 字节 = 20 UTF-16 chars)，不够填 0x0000
-- `ImageFormats[]` 里列出我们实际会用到的格式 (JPEG, PNG, TIFF, HEIC, ARW, Undefined)
+- 五个数组的计数都是 **UINT32**。写成 UINT16 会让其后每一个字段整体前移 2 字节，客户端读到的 DevicesSupported 计数会变成截断的 ImageFormats 首个码。
+- 五个字符串（**包括 VendorExtensionDesc**）都是 PTP 计数式编码：1 字节码元数（含终止符）+ 该数量 UTF-16LE。没有"40 字节定长、不足补 0x0000"这回事——按定长写会让 Model 落在 Manufacturer 的填充区里。
+- `OperationsSupported[]` 必须包含 `0x100A (GetThumb)`，否则客户端不会去问缩略图（当前 11 个 opcode）。
+- `ImageFormats[]` 列出实际会用到的格式，共 9 个：Undefined `0x3000`、JPEG `0x3801`、BMP `0x3804`、GIF `0x3807`、PNG `0x380B`、TIFF `0x380D`、DNG `0x3811`、HEIF `0x3812`、Sony ARW `0xB100`。注意 TIFF 是 `0x380D`、`0x3804` 是 BMP —— 这两个很容易写反。
 
-```kotlin
-fun buildDeviceInfo(): ByteArray {
-    val ops = shortArrayOf(
-        0x1001, 0x1002, 0x1003, 0x1004, 0x1005,
-        0x1006, 0x1007, 0x1008, 0x1009, 0x100A, // 可选
-        0x101B, // GetPartialObject (可选)
-    )
-    val events = shortArrayOf() // 不推任何事件
-    val props = shortArrayOf()  // 不支持 device properties
-    val formats = shortArrayOf(
-        0x3801, // JPEG
-        0x3804, // TIFF
-        0x3806, // BMP
-        0x3807, // GIF
-        0x380B, // PNG
-        0x380D, // HEIC/HEIF
-        0xB100, // ARW (Sony)
-        0x3000, // Undefined (用于其他 RAW)
-    )
-    // 然后按 table 里的顺序依次写入...
-}
+```java
+// 真正的实现见
+// pmca/src/main/java/io/github/fotlab/pmca/iptp/command/transfer/ObjectInfoBuilder.java
+w.writeLEUShort(0x0102);                 // 0  StandardVersion
+w.writeLEUInt(0);                         // 2  VendorExtensionID
+w.writeLEUShort(0);                       // 6  VendorExtensionVersion
+w.writePtpString("");                     // 8  VendorExtensionDesc — 计数串, 空
+w.writeLEUShort(0);                       // 11 FunctionalMode
+w.writeLEUInt(ops.length);                // 13 UINT32 计数 —— 不是 UINT16
+for (int op : ops) w.writeLEUShort(op);
+w.writeLEUInt(0);                         // EventsSupported
+w.writeLEUInt(0);                         // DevicePropertiesSupported
+w.writeLEUInt(0);                         // CaptureFormats
+w.writeLEUInt(formats.length);
+for (int f : formats) w.writeLEUShort(f);
+w.writePtpString("FotLab");               // Manufacturer
+w.writePtpString("PMCA Bridge");          // Model
+w.writePtpString("0.1.0");                // DeviceVersion
+w.writePtpString("IOGitHubFotlabPMCA");   // SerialNumber
 ```
 
 ### 5.2 OpenSession (0x1002, response-only)
@@ -485,23 +485,25 @@ UINT32 StorageID[0] = 0x00010001
 params = [storageId (UINT32)]
 ```
 
-**响应 payload** (每字段精确大小):
+**响应 payload** (StorageInfo dataset, PIMA 15740 §5.1.3): 固定部分 34 字节，其后是两个 PTP 计数串，**没有固定总长度**。
 
-| Offset | Size | Field | Type |
+| Offset | Size | Field | Type / Value |
 |--------|------|-------|------|
 | 0 | 4 | StorageID | UINT32 (要与请求参数匹配) |
-| 4 | 2 | StorageType | UINT16 (0x0002 = Removable) |
-| 6 | 2 | FilesystemType | UINT16 (0x0001 = Hierarchical) |
-| 8 | 2 | AccessCapability | UINT16 (0x0001 = ReadOnly) |
-| 10 | 4 | MaxCapacity | UINT64 LE (storage total bytes) — 用 LE write, 占 8 字节 |
-| 18 | 4 | FreeSpaceInBytes | UINT64 LE — 8 字节 |
-| 26 | 4 | FreeSpaceInObjects | UINT64 LE — 8 字节, 0xFFFFFFFFFFFFFFFF (未知) |
-| 34 | 40 | StorageDescription | UTF-16LE + null (40 字节) |
-| 74 | 40 | VolumeLabel | UTF-16LE + null (40 字节) |
+| 4 | 2 | StorageType | UINT16 = 0x0002 (Removable RAM) |
+| 6 | 2 | FilesystemType | UINT16 = **0x0002** (Generic hierarchical) |
+| 8 | 2 | AccessCapability | UINT16 = 0x0001 (Read-Only) |
+| 10 | 8 | MaxCapacity | UINT64 LE — storage total bytes |
+| 18 | 8 | FreeSpaceInBytes | UINT64 LE |
+| 26 | 8 | FreeSpaceInObjects | UINT64 LE = 0xFFFFFFFFFFFFFFFF (未知) |
+| 34 | … | StorageDescription | PTP 串 `"FotLab DCIM"` |
+| … | … | VolumeLabel | PTP 串 `"FotLabSD"` |
 
-**注意**: MaxCapacity/FreeSpace/FreeSpaceInObjects 在 PIMA 15740 里都是 **UINT64** (不是 UINT32!)。
-编码时要按 little-endian 写 8 字节。
-FreeSpaceInObjects 标准里允许 0xFFFFFFFF 表示 "未知"，但因为它是 UINT64，写 0xFFFFFFFFFFFFFFFF。
+**注意**:
+- `MaxCapacity` / `FreeSpaceInBytes` / `FreeSpaceInObjects` 在 PIMA 15740 里都是 **UINT64**（不是 UINT32），按 little-endian 写 8 字节。三个 UINT64 从 offset 10 连续排到 34，任何一个写成 4 字节都会把后面的字符串整体前移。
+- `FilesystemType` 是 **0x0002**（Generic hierarchical）。0x0001 = Flat，那是没有目录层级的老式实现。
+- `FreeSpaceInObjects` 是 UINT64，所以"未知"要写 `0xFFFFFFFFFFFFFFFF`，不是 `0xFFFFFFFF`。
+- 尾部两个字符串是**计数式 PTP 串**，把任何一个 pad 到 40 字节，VolumeLabel 就会落进 StorageDescription 的填充区里，客户端读到的卷标是空的。数据集没有固定总长，不要用 214 字节这种数字分配缓冲。
 
 ### 5.6 GetNumObjects (0x1006, data-in, 3 params)
 
@@ -670,17 +672,10 @@ object PtpResponseBuilder {
     private fun ByteBuffer.u32(value: Long) = putInt((value and 0xFFFFFFFFL).toInt())
     private fun ByteBuffer.u64(value: Long) = putLong(value)
 
-    private fun ByteBuffer.utf16le(s: String, fixedBytes: Int) {
-        val bytes = (s + '\u0000').toByteArray(StandardCharsets.UTF_16LE)
-        val copy = bytes.copyOf(fixedBytes)
-        put(copy)
-    }
-
-    private fun ByteBuffer.ascii(s: String, fixedBytes: Int) {
-        val bytes = (s + '\u0000').toByteArray(StandardCharsets.US_ASCII)
-        val copy = bytes.copyOf(fixedBytes)
-        put(copy)
-    }
+    // 注意：这里刻意不提供 utf16le(s, fixedBytes) / ascii(s, fixedBytes) 之类的
+    // 定宽字符串助手。ObjectInfo / StorageInfo / DeviceInfo 的字符串全是 PTP 计数串，
+    // 定宽助手只会诱使人把文件名 pad 到 55 字节、把日期写成 15 字节 ASCII。
+    // 三个 dataset 一律用下面的 ByteArrayOutputStream + ptpString 组合。
 
     // Little-endian appenders for the variable-length datasets below.
     private fun ByteArrayOutputStream.u16(v: Int) {
@@ -752,23 +747,27 @@ object PtpResponseBuilder {
         return out.toByteArray()
     }
 
-    /** Build StorageInfo dataset (214 bytes). */
+    /**
+     * Build StorageInfo dataset — 34-byte fixed part, then two counted PTP
+     * strings. No fixed total size: padding either string to a fixed width
+     * moves the volume label into the description's padding.
+     */
     fun buildStorageInfo(
         storageId: Long,
         maxCapacity: Long,
         freeBytes: Long,
     ): ByteArray {
-        val buf = ByteBuffer.allocate(214).order(ByteOrder.LITTLE_ENDIAN)
-        buf.u32(storageId)                       // StorageID
-        buf.u16(0x0002)                          // StorageType = Removable
-        buf.u16(0x0001)                          // FilesystemType = Hierarchical
-        buf.u16(0x0001)                          // AccessCapability = ReadOnly
-        buf.u64(maxCapacity)                     // MaxCapacity (UINT64!)
-        buf.u64(freeBytes)                       // FreeSpaceInBytes
-        buf.u64(0xFFFFFFFFFFFFFFFFL)             // FreeSpaceInObjects (未知)
-        buf.utf16le("SD Card DCIM", 40)          // StorageDescription
-        buf.utf16le("FotLabDCIM", 40)            // VolumeLabel
-        return buf.array()
+        val out = ByteArrayOutputStream(96)
+        out.u32(storageId)                       // 0  StorageID
+        out.u16(0x0002)                          // 4  StorageType = Removable
+        out.u16(0x0002)                          // 6  FilesystemType = Generic hierarchical
+        out.u16(0x0001)                          // 8  AccessCapability = ReadOnly
+        out.u64(maxCapacity)                     // 10 MaxCapacity
+        out.u64(freeBytes)                       // 18 FreeSpaceInBytes
+        out.u64(0xFFFFFFFFFFFFFFFFL)             // 26 FreeSpaceInObjects (unknown)
+        out.ptpString("FotLab DCIM")             // 34 StorageDescription
+        out.ptpString("FotLabSD")                // …  VolumeLabel
+        return out.toByteArray()
     }
 
     /** Build ObjectHandles list payload. */
@@ -779,32 +778,38 @@ object PtpResponseBuilder {
         return buf.array()
     }
 
-    /** Build DeviceInfo dataset. */
+    /** Build DeviceInfo dataset — every array count is UINT32, every string is a
+     *  counted PTP string, so the total size follows the content. */
     fun buildDeviceInfo(): ByteArray {
         val ops = listOf(0x1001, 0x1002, 0x1003, 0x1004, 0x1005,
                          0x1006, 0x1007, 0x1008, 0x1009, 0x100A, 0x101B)
-        val formats = listOf(0x3000, 0x3801, 0x3804, 0x3806, 0x3807, 0x380B, 0x380D, 0xB100)
-        val totalSize = 8 + 2 + 64 + 2 + 2 + (2 + ops.size * 2) + (2 + 0) + (2 + 0) +
-                        (2 + formats.size * 2) + 40 + 40 + 2 + 40
+        // 0x3000 Undefined / 0x3801 JPEG / 0x3804 BMP / 0x3807 GIF / 0x380B PNG
+        // 0x380D TIFF / 0x3811 DNG / 0x3812 HEIF / 0xB100 Sony ARW
+        val formats = listOf(0x3000, 0x3801, 0x3804, 0x3807, 0x380B,
+                             0x380D, 0x3811, 0x3812, 0xB100)
 
-        val buf = ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN)
-        buf.u16(0x0102)                          // StandardVersion
-        buf.u32(0L)                              // VendorExtensionID
-        buf.u16(0x0000)                          // VendorExtensionVersion
-        repeat(32) { buf.u16(0) }                // VendorExtensionDesc (全 0)
-        buf.u16(0x0000)                          // FunctionalMode
-        buf.u16(ops.size)
-        ops.forEach { buf.u16(it) }
-        buf.u16(0)                               // EventsSupportedCount = 0
-        buf.u16(0)                               // DevicePropertiesSupportedCount = 0
-        buf.u16(0)                               // CaptureFormatsCount = 0
-        buf.u16(formats.size)
-        formats.forEach { buf.u16(it) }
-        buf.utf16le("FotLab", 40)
-        buf.utf16le("PMCA Bridge", 40)
-        buf.utf16le("1.0.0", 2)                  // DeviceVersion
-        buf.utf16le("PMCA-00000001", 40)
-        return buf.array()
+        val out = ByteArrayOutputStream(512)
+        out.u16(0x0102)                          // 0  StandardVersion
+        out.u32(0L)                              // 2  VendorExtensionID
+        out.u16(0x0000)                          // 6  VendorExtensionVersion
+        out.ptpString("")                        // 8  VendorExtensionDesc (empty)
+        out.u16(0x0000)                          // 11 FunctionalMode
+
+        // Five UINT16-array fields: UINT32 element count, then UINT16 values.
+        // A UINT16 count shifts every later field by two bytes.
+        out.u32(ops.size.toLong())
+        ops.forEach { out.u16(it) }
+        out.u32(0L)                              // EventsSupported
+        out.u32(0L)                              // DevicePropertiesSupported
+        out.u32(0L)                              // CaptureFormats
+        out.u32(formats.size.toLong())
+        formats.forEach { out.u16(it) }
+
+        out.ptpString("FotLab")                  // Manufacturer
+        out.ptpString("PMCA Bridge")             // Model
+        out.ptpString("0.1.0")                   // DeviceVersion
+        out.ptpString("IOGitHubFotlabPMCA")      // SerialNumber
+        return out.toByteArray()
     }
 }
 ```
@@ -970,3 +975,4 @@ Server 收到 CANCEL 后:
 | 2026-12-07 | 初版。完整覆盖 PTP/IP server 端 transfer 层: 全部 packet wire formats、所有 opcode 的完整 transfer 序列、ObjectInfo/StorageInfo/DeviceInfo 等 dataset 的二进制布局、streaming 实现、Cancel 处理 |
 | 2026-12-08 | 新增 §5.11 GetThumb (0x100A)：单参数、JPEG 原字节直传、四类 `0x2005` 分支与 `0x100A` 必须出现在 `DeviceInfo.OperationsSupported` 的要求。提取阶梯细节外链 [`getthumb-ladder.md`](getthumb-ladder.md) |
 | 2026-12-08 | 修正 §5.8 ObjectInfo 布局：删除"157 字节定长 / ObjectSize 内联 UINT64 / ObjectType 字段 / ImageBitDepth UINT16 / 文件名 55 字节 / 日期 15 字节 ASCII / Keywords 26 字节"七处错误，改为"52 字节固定头 + 4 个 PTP 计数式字符串 + 条件尾部 UINT64"，并说明目录由 `ObjectFormat=0x3001` + `AssociationType=0x0001` 表达。同步替换 §6 参考实现中的 `buildObjectInfo`（原按 157 字节分配） |
+| 2026-12-08 | 清理剩余失效描述：§5.1 DeviceInfo 改为"五个数组计数均为 UINT32 + 五个 PTP 计数串"（原文写 UINT16 计数、VendorExtensionDesc 64 字节、四个字符串各 40 字节定长，并给错了格式码 —— TIFF 应为 `0x380D`、`0x3804` 是 BMP、HEIF 是 `0x3812`）；§5.5 GetStorageInfo 与 §6 `buildStorageInfo` 改为"34 字节固定头 + 两个计数串"，`FilesystemType` 由 `0x0001` 更正为 `0x0002`，卷标更正为 `"FotLabSD"`，弃用 214 字节定长分配；§6 删除 `utf16le(s, fixedBytes)` / `ascii(s, fixedBytes)` 两个定宽字符串助手，避免再次被套用到这三个 dataset 上 |

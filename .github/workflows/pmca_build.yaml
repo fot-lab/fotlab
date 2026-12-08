@@ -28,7 +28,8 @@
 # `pmca/docker-toolchain/**` is deliberately NOT listed — an image change is
 # handled by docker-pmca-toolchain.yaml alone. (GitHub rejects a trigger that
 # declares both `paths` and `paths-ignore`, so the exclusion is expressed by
-# listing the included paths instead.)
+# listing the included paths instead, with `!` negations for what must not
+# build: documentation-only edits under pmca/ never compile anything.)
 # =============================================================================
 
 name: pmca Build
@@ -43,6 +44,9 @@ on:
       - 'pmca/gradle/**'
       - 'pmca/gradle.properties'
       - '.github/workflows/pmca_build.yaml'
+      # Docs are not build inputs. Later patterns win, so this overrides the
+      # inclusions above for markdown anywhere under pmca/ (agents/, docs, src/…).
+      - '!pmca/**/*.md'
   pull_request:
     branches: [main]
     paths:
@@ -52,6 +56,7 @@ on:
       - 'pmca/gradle/**'
       - 'pmca/gradle.properties'
       - '.github/workflows/pmca_build.yaml'
+      - '!pmca/**/*.md'
   workflow_dispatch:
 
 concurrency:

@@ -125,10 +125,10 @@ class FileSystemDcimProvider(
 
 ## 5. MIME Type 推断
 
-从文件扩展名推断 PTP ObjectFormat:
+从文件扩展名推断 PTP ObjectFormat。实现：`pmca/src/main/java/io/github/fotlab/pmca/dcim/FileTypeMapper.java`
 
-```kotlin
-object FileTypeMapper {
+```java
+public final class FileTypeMapper {
 
     /**
      * 扩展名 → PTP ObjectFormatCode 的直接映射。
@@ -136,75 +136,61 @@ object FileTypeMapper {
      * PIMA 15740 Appendix D 没有定义任何 RAW 格式的标准 code —
      * 各相机厂商自行在 vendor range (0xB000–0xBFFF, bit 15 = 1) 分配。
      *
-     * 我们只填有**已知实测值**的 RAW 格式 (来自主 app CameraModels.kt、
-     * SonyContentListDecoder 注释、以及外部 camera module 长期验证)。
+     * 我们只填有**已知实测值**的 RAW 格式（Sony ARW = 0xB100）。
      * 不确定的 RAW → 回退到 0x3000 Undefined。
      *
      * 标准格式全部来自 PIMA 15740 Appendix D, 标准格式范围 0x3000–0x3FFF
      * (bit 11 = 0x0800 表示 image format)。
      */
-    private val extensionToFormat: Map<String, Int> = mapOf(
-        // —— 标准 PTP ObjectFormat (PIMA 15740 Appendix D) ——
-        "jpg"  to 0x3801, // JPEG
-        "jpeg" to 0x3801, // JPEG
-        "png"  to 0x380B, // PNG   (注意: PIMA 里 PNG = 0x380B, 不是 0x3802 — 已修正)
-        "tif"  to 0x3804, // TIFF
-        "tiff" to 0x3804, // TIFF
-        "bmp"  to 0x3806, // BMP
-        "gif"  to 0x3807, // GIF
-        "heic" to 0x380D, // HEIF (JPEG 2000 family)
-        "heif" to 0x380D, // HEIF
-        "jp2"  to 0x380F, // JPEG 2000
-        "jpx"  to 0x3810, // JPEG 2000 Part 2
+    private static final HashMap<String, Integer> FORMAT_MAP = new HashMap<String, Integer>();
+    /** 扩展名 → MIME type（小写键） */
+    private static final HashMap<String, String> MIME_MAP = new HashMap<String, String>();
 
-        // 视频 — 用 ObjectType (Directory 里的 video 组) + 标准 Format Code
-        // 0x300A = Undefined Multi-Picture Object, 各家通用
-        "mp4"  to 0x300A,
-        "mov"  to 0x300D, // QuickTime 是标准 ObjectFormat
+    static {
+        // ——— 标准格式 (PIMA 15740 Appendix D, 0x3000–0x3FFF) ———
+        add("jpg",  PtpStd.FORMAT_JPEG,      "image/jpeg");
+        add("jpeg", PtpStd.FORMAT_JPEG,      "image/jpeg");
+        add("tif",  PtpStd.FORMAT_TIFF,      "image/tiff");     // 0x380D
+        add("tiff", PtpStd.FORMAT_TIFF,      "image/tiff");
+        add("bmp",  PtpStd.FORMAT_BMP,       "image/bmp");      // 0x3804
+        add("gif",  PtpStd.FORMAT_GIF,       "image/gif");      // 0x3807
+        add("png",  PtpStd.FORMAT_PNG,       "image/png");      // 0x380B
+        add("heic", PtpStd.FORMAT_HEIF,      "image/heic");     // 0x3812
+        add("heif", PtpStd.FORMAT_HEIF,      "image/heif");
+        add("jp2",  PtpStd.FORMAT_JPEG2000,       "image/jpeg2000");  // 0x380F
+        add("jpx",  PtpStd.FORMAT_JPEG2000_PART2, "image/jpeg2000");  // 0x3810
 
-        // —— 厂商 RAW 格式 (vendor range 0xB000–0xBFFF, bit 15 = 0x8000) ——
-        // Sony — 来自主 app CameraModels.kt.CameraFormats.ARW 实测值
-        "arw"  to 0xB100, // Sony ARW (vendor still-image format) — 主 app 实测
-        "sr2"  to 0xB100, // Sony SR2 — 同 ARW container 族
+        // 视频 — 0x300D QuickTime / ISO-BMFF 族，MP4 就是该容器
+        add("mp4",  PtpStd.FORMAT_QUICKTIME, "video/mp4");
+        add("mov",  PtpStd.FORMAT_QUICKTIME, "video/quicktime");
 
-        // 其他厂商 RAW — 以下值来自行业实测经验, 有不确定的保留 Undefined
-        // Nikon NEF: 一些来源提到 0xB10B, 但 SonyContentListDecoder 注释里
-        // 0xB10B 也是某种 RAW; 暂时用 0x3000 Undefined 最安全
-        // Canon CR2/CR3: 无可靠来源
-        // Fuji RAF: 无可靠来源
-        // Panasonic RW2: 无可靠来源
-        // Olympus ORF: 无可靠来源
-        "nef"  to 0x3000, // Undefined — RAW 但不知道格式码
-        "nrw"  to 0x3000,
-        "cr2"  to 0x3000,
-        "cr3"  to 0x3000,
-        "raf"  to 0x3000,
-        "rw2"  to 0x3000,
-        "orf"  to 0x3000,
-        // DNG — 没有标准 code, 容器是 TIFF/EP, 某些设备给 0x3804 TIFF
-        "dng"  to 0x3804, // TIFF — DNG 底层是 TIFF/EP, 这是合理的猜测
-    )
+        // DNG — PTP 扩展已为它注册独立 code 0x3811，不要退回 TIFF
+        add("dng",  PtpStd.FORMAT_DNG,       "image/tiff");
 
-    fun formatCodeOf(filename: String): Int {
-        val ext = filename.substringAfterLast('.', "").lowercase()
-        return extensionToFormat[ext] ?: 0x3000 // Undefined for everything else
+        // ——— 厂商 RAW (0xB000–0xBFFF, bit 15 = 0x8000) ———
+        add("arw",  PtpStd.FORMAT_SONY_ARW,  "image/x-sony-arw");  // 0xB100，实测
+        add("sr2",  PtpStd.FORMAT_SONY_ARW,  "image/x-sony-sr2");  // 同 ARW 容器族
+
+        // 其余 RAW：没有可信的 ObjectFormatCode，只登记 MIME，格式码回退 0x3000
+        MIME_MAP.put("cr2",  "image/x-canon-cr2");
+        MIME_MAP.put("cr3",  "image/x-canon-cr3");
+        MIME_MAP.put("nef",  "image/x-nikon-nef");
+        MIME_MAP.put("nrw",  "image/x-nikon-nrw");
+        MIME_MAP.put("raf",  "image/x-fuji-raf");
+        MIME_MAP.put("rw2",  "image/x-panasonic-rw2");
+        MIME_MAP.put("orf",  "image/x-olympus-orf");
     }
 
-    /** MIME type 仅给 ObjectInfo.dataset 里没有的地方用 (调试/日志) */
-    fun mimeTypeOf(filename: String): String {
-        val ext = filename.substringAfterLast('.', "").lowercase()
-        return when (ext) {
-            "jpg", "jpeg" -> "image/jpeg"
-            "png" -> "image/png"
-            "tif", "tiff" -> "image/tiff"
-            "bmp" -> "image/bmp"
-            "gif" -> "image/gif"
-            "heic" -> "image/heic"
-            "heif" -> "image/heif"
-            "mp4" -> "video/mp4"
-            "mov" -> "video/quicktime"
-            else -> "application/octet-stream"
-        }
+    /** 没有登记格式码的文件（含上面那些 RAW）一律回退 0x3000 Undefined。 */
+    public static int objectFormatOf(String filename) {
+        Integer code = FORMAT_MAP.get(lowerExt(filename));
+        return (code == null) ? PtpStd.FORMAT_UNDEFINED : code.intValue();
+    }
+
+    /** MIME 只给日志/调试用；ObjectInfo 里没有 MIME 字段。 */
+    public static String mimeTypeOf(String filename) {
+        String mime = MIME_MAP.get(lowerExt(filename));
+        return (mime == null) ? "application/octet-stream" : mime;
     }
 }
 ```
@@ -215,21 +201,24 @@ object FileTypeMapper {
 |------|------|------|
 | 0x3000 | Undefined | Generic |
 | 0x3001 | Association (目录) | Generic |
-| 0x300A | Undefined Multi-Picture Object | Generic (视频通用) |
+| 0x300A | AVI | 视频 |
 | 0x300B | MPEG | 视频 |
 | 0x300D | QuickTime | 视频 |
 | 0x3801 | JPEG | 标准图像 |
-| 0x3802 | TIFF/EP (DNG 底层) | 标准图像 |
-| 0x3804 | TIFF | 标准图像 |
-| 0x3806 | BMP | 标准图像 |
+| 0x3802 | TIFF/EP | 标准图像 |
+| 0x3804 | BMP | 标准图像 |
 | 0x3807 | GIF | 标准图像 |
-| 0x380B | PNG | 标准图像 (注意不是 0x3802) |
-| 0x380D | HEIF / HEIC | 标准图像 |
+| 0x380B | PNG | 标准图像 |
+| 0x380D | TIFF | 标准图像 |
 | 0x380F | JPEG 2000 | 标准图像 |
 | 0x3810 | JPEG 2000 Part 2 (JPX) | 标准图像 |
+| 0x3811 | DNG | 标准图像 |
+| 0x3812 | HEIF / HEIC | 标准图像 |
 | **0xB100** | **Sony ARW** | **Vendor (Sony)** |
 
-**RAW 格式码结论**: PIMA 15740 标准里**没有任何 RAW 格式的 ObjectFormatCode 定义**。所有 RAW 格式码都在 vendor range (0xB000–0xBFFF) 由各厂商自行分配。主 app 实测 Sony ARW = `0xB100`，我们直接用它。其他 RAW (NEF/CR2/RAF 等) 保持 `0x3000 Undefined` — 作为标准 PTP server 我们不能臆造 vendor codes，client 可以通过文件名后缀识别 RAW 格式。
+**这张表最容易写错的四行**：TIFF 是 `0x380D` 不是 `0x3804`（`0x3804` 是 BMP）；BMP 是 `0x3804` 不是 `0x3806`；HEIF 是 `0x3812` 不是 `0x380D`；`0x300A` 是 AVI，不是"多画面对象"。整体右移一位的写法会导致客户端按格式过滤时把 TIFF 当 BMP、把 HEIF 当 TIFF。
+
+**RAW 格式码结论**：PIMA 15740 标准里**没有任何 RAW 格式的 ObjectFormatCode 定义**。所有 RAW 格式码都在 vendor range (0xB000–0xBFFF) 由各厂商自行分配。主 app 实测 Sony ARW = `0xB100`，我们直接用它。其他 RAW (NEF/CR2/RAF 等) 保持 `0x3000 Undefined` — 作为标准 PTP server 我们不能臆造 vendor codes，client 可以通过文件名后缀识别 RAW 格式。DNG 是例外：PTP 扩展已为它注册了标准码 `0x3811`，所以 `dng` 映射到 `FORMAT_DNG` 而不是退回 TIFF。
 
 ---
 
@@ -415,3 +404,4 @@ dcim/
 |------|------|
 | 2026-12-07 | 初版，覆盖 DcimProvider 接口、FileSystem 实现、PTP ObjectFormat 映射、Catalog 设计 |
 | 2026-12-08 | §8 改写：DCIM 根改为运行期由 `dcim/StoragePaths` 解析（📄 `Environment.getExternalStorageDirectory()` + `❔ 未验证` 兜底），不再声称 `/mnt/sdcard/DCIM` 是标准位置 |
+| 2026-12-08 | §5 按 `dcim/FileTypeMapper.java` 重写：删除过时的 Kotlin `object FileTypeMapper` 草案，改贴实现里的 `FORMAT_MAP` / `MIME_MAP`；更正四处错码 —— TIFF `0x380D`（原写 0x3804）、BMP `0x3804`（原写 0x3806）、HEIF `0x3812`（原写 0x380D）、DNG `0x3811`（原写 0x3804）；`mp4` 由 0x300A 改为 `FORMAT_QUICKTIME`（0x300A 是 AVI）；其余未验证 RAW 只登记 MIME，格式码回退 `0x3000` |
