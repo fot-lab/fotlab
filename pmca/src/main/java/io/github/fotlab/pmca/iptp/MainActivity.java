@@ -513,7 +513,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
                     store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_FAILED));
                     break;
                 }
-                mdnsAnnouncer.configure("FotLab", "fotlab-pmca.local.", PtpIpServer.PTP_PORT, ip);
+                mdnsAnnouncer.configure("PMCA-iPTP", "fotlab-pmca.local.", PtpIpServer.PTP_PORT, ip);
                 mdnsAnnouncer.acquire();
                 break;
             case MDNS_STOP: mdnsAnnouncer.release(); break;

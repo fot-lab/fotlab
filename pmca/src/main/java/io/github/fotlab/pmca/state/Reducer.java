@@ -90,8 +90,8 @@ public final class Reducer {
                 if (e.ip() == null) return Transition.unchanged(s);
                 return Transition.to(
                         // mdns is keyed off the ENDPOINT, not the WiFi mode: if it
-                        // is already announcing, an endpoint refresh must not push
-                        // the axis back to STARTING (no onStarted would follow).
+                        // is already serving answers, an endpoint refresh must not
+                        // push the axis back to STARTING (no onStarted would follow).
                         withMdnsStarting(s.withWifi(BridgeState.WifiPhase.AP_READY)
                                 .withNetwork(e.ssid(), e.ip()))
                                 .withApo(BridgeState.ApoPhase.SUPPRESSED),
@@ -231,8 +231,9 @@ public final class Reducer {
     /**
      * Endpoint-driven mDNS arm. A new/updated AP or STA endpoint only moves the
      * axis to STARTING when the responder is genuinely idle; if it is already
-     * ANNOUNCING (IP changed, second mode came up) the axis stays there and the
-     * MDNS_START effect just re-announces on the new address.
+     * ANNOUNCING (i.e. serving answers — IP changed, second mode came up) the
+     * axis stays there and the MDNS_START effect just re-subscribes the socket
+     * on the new address. Nothing is broadcast on that transition.
      */
     private static BridgeState withMdnsStarting(BridgeState s) {
         BridgeState.MdnsPhase m = s.mdns();

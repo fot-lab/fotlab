@@ -15,6 +15,13 @@ object MdnsProbe {
     private const val ADDRESS = "224.0.0.251"
     private const val PORT = 5353
 
+    /**
+     * What to assume when a responder advertises PTR/SRV but no usable SRV port.
+     * This must be the PTP/IP port, never [PORT]: 5353 is where the question was
+     * asked, not where the camera listens for PTP.
+     */
+    private const val DEFAULT_PTP_PORT = 15_740
+
     /** The default window a fresh install waits for answers; see [CameraSettings]. */
     const val DEFAULT_TIMEOUT_MS = 10_000L
     private const val ATTEMPTS = 4
@@ -176,7 +183,7 @@ object MdnsProbe {
             DiscoveredIpDevice(
                 host = host,
                 name = displayName,
-                port = ports[instance] ?: PORT,
+                port = ports[instance] ?: DEFAULT_PTP_PORT,
                 sources = listOf("mdns"),
                 transportKind = TransportKind.PTP,
                 manufacturer = BrandMatcher.matchFromNames(displayName, host),
@@ -197,7 +204,7 @@ object MdnsProbe {
         appendLine("Query: $serviceQueried")
         appendLine("instance: $instance")
         if (target.isNotEmpty() && target != instance) appendLine("SRV target: $target")
-        appendLine("port: ${ports[instance] ?: ports[target] ?: "(default $PORT)"}")
+        appendLine("port: ${ports[instance] ?: ports[target] ?: "(default $DEFAULT_PTP_PORT)"}")
         appendLine("A/AAAA records observed:")
         addresses.forEach { (k, v) -> appendLine("  $k -> $v") }
     }

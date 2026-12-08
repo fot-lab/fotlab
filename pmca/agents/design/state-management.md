@@ -41,9 +41,12 @@ wifi    : OFF ─▶ ENABLE_PENDING ─▶ GROUP_PENDING ─▶ AP_READY
              └─(任意)─▶ OFF
 ptp     : STOPPED ─▶ STARTING ─▶ LISTENING ─▶ STOPPING ─▶ STOPPED
 mdns    : STOPPED ─▶ STARTING ─▶ ANNOUNCING ─▶ STOPPING ─▶ STOPPED
-                     └─(socket/组播/锁失败)─▶ FAILED ─(新端点)─▶ STARTING
+                     └─(socket/组播失败)─▶ FAILED ─(新端点)─▶ STARTING
 apo     : NORMAL ◀─▶ SUPPRESSED
 ```
+
+> `MdnsPhase.ANNOUNCING` 名字保持不动（轴的历史名），语义是"**正在应答查询**"：
+> `MdnsAnnouncer` 不主动广播，`ANNOUNCING` 只表示 socket 已 up、已 join 组播组、listener 在跑。
 
 **关键决策 D1**：取消 `apRequested` 这类"影子布尔"。用 `wifi == ENABLE_PENDING` 直接表达"用户请求了 AP 但 GO 尚未起来"。重复的 `DIRECT_STATE_ENABLED` 在 `GROUP_PENDING/AP_READY` 下被归约器忽略，天然幂等。
 
@@ -281,3 +284,4 @@ Store 的 `dispatch` 在 synchronized 内完成归约与提交，在锁外执行
 - 2026-12-07: 落地实现。新增 `state/`(6) + `lifecycle/`(2) + `util/StateText.java` 共 9 个文件；改造 Service / Activity / PTP / mDNS / WiFi / ServerLog / ExitReceiver 共 8 个文件；状态写入点收敛到 StateStore，PTP 端口可显式释放，CANCEL 改由独立 reader 线程处理，mDNS 改由 AP-ready 事件触发，退出改为 Store 单一入口。静态核对全通过，未本地编译、未提交。
 - 2026-12-07: R3 落地（PTP 会话/事务轴显式化，见 `../review/PTP-RESPONDER-STATE-BENCHMARK.md`）。`BridgeState` 新增 `PtpSessionPhase{CLOSED,OPEN}` + `sessionId` + `activeTid`；`BridgeEvent` 新增 `PTP_SESSION_OPENED/PTP_SESSION_CLOSED/PTP_TXN_BEGIN/PTP_TXN_END`（value 载荷）；`Reducer` 新增四个 case + `SERVICE_STOP/PTP_STOPPED/SERVICE_DESTROYED` 强制会话与事务归零；`PtpCommandHandler` 删除隐式 `sessionOpen/currentSessionId`，会话门禁改快照判定（pre-session opcodes 白名单不变）、OpenSession 已开时回 `SESSION_ALREADY_OPEN`（新增 PtpStd 常量 0x201E/0x2019）、CloseSession 未开时回 `SESSION_NOT_OPEN`；流式事务经 `beginTransaction/endTransaction` 进出状态机，并发第二事务回 `DEVICE_BUSY`；新增 `releaseSessionIfOwner()`——连接意外断开时由 `PtpIpServer` 释放全局会话槽，防卡死重连。修改文件：BridgeState/BridgeEvent/Reducer/PtpCommandHandler/PtpIpServer/PtpStd/PmcBridgeService。静态核对（括号差值 vs HEAD、残留引用、Reducer 零 import）全过，未本地编译、未提交。
 - 2026-12-08: mDNS 轴改为端点驱动并补失败相位。`MdnsPhase` 新增 `FAILED`，`BridgeEvent` 新增 `MDNS_FAILED`；`Reducer` 在 `WIFI_GROUP_OK` / `WIFI_STA_IP` 上通过 `withMdnsStarting()` 只在轴空闲时置 `STARTING`（已 `ANNOUNCING` 时保持，避免重复 `MDNS_START` 把相位卡在 `STARTING`）；新增 `MDNS_FAILED` case（`STARTING/ANNOUNCING → FAILED`，`STOPPING` 下忽略）。审计结论：`MDNS_START(ip)` 确实在 `AP_READY` 的同一次迁移中发出，即进入 hotap 即启用；问题在启动实现（未 joinGroup、无 multicast lock、报文 ID/cache-flush/FQDN 缺陷、一次性发送过早、失败静默）。详见 `mdns-announcer.md` §5–§7。
+- 2026-12-08: mDNS 改为纯被动应答，轴语义注释同步。`ANNOUNCING` 现在只表示"已 join 组播组并正在应答查询"（`MdnsAnnouncer` 不再主动广播，也不再需要定时器）；`MDNS_STOPPED` 在端点撤销（`configure(..., ip=null)` → `release()`）时也会到达，归约器接受任意非 `STOPPED` 相位 → `STOPPED`。instance name 为 `PMCA-iPTP`，SRV port 固定 15740。

@@ -17,6 +17,11 @@ public final class BridgeState {
     public enum PtpPhase { STOPPED, STARTING, LISTENING, STOPPING }
     /** PIMA 15740 session axis — CLOSED until OpenSession, OPEN until CloseSession/cleanup. */
     public enum PtpSessionPhase { CLOSED, OPEN }
+    /**
+     * mDNS axis. {@code ANNOUNCING} is the "socket is up and answering" state —
+     * the responder never broadcasts unsolicited records, the value name is kept
+     * because it is the wire name of the axis.
+     */
     public enum MdnsPhase { STOPPED, STARTING, ANNOUNCING, STOPPING, FAILED }
     public enum ApoPhase { NORMAL, SUPPRESSED }
 

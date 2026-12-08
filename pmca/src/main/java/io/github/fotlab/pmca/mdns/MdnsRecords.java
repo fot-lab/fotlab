@@ -12,8 +12,8 @@ import java.net.UnknownHostException;
  * <p>mDNS PTP discovery (per CIPA DC-X005 §2.3.1) uses:
  *
  * <pre>
- * PTR   _ptp._tcp.local. → FotLab._ptp._tcp.local.   (TTL 120s, shared: no cache-flush)
- * SRV   FotLab._ptp._tcp.local. → fotlab-pmca.local.:15740 (TTL 120s, cache-flush)
+ * PTR   _ptp._tcp.local. → PMCA-iPTP._ptp._tcp.local.   (TTL 120s, shared: no cache-flush)
+ * SRV   PMCA-iPTP._ptp._tcp.local. → fotlab-pmca.local.:15740 (TTL 120s, cache-flush)
  * A     fotlab-pmca.local. → 192.168.x.x             (TTL 120s, cache-flush)
  * </pre>
  *
@@ -42,7 +42,7 @@ public final class MdnsRecords {
      * this host and keep the bit.
      *
      * @param serviceName e.g. "_ptp._tcp.local."
-     * @param target      e.g. "pmca-bridge.local."
+     * @param target      e.g. "PMCA-iPTP._ptp._tcp.local."
      * @param ttl         seconds (use 120 for addresses that can change)
      */
     public static byte[] encodePtr(String serviceName, String target, int ttl) throws IOException {
@@ -102,7 +102,7 @@ public final class MdnsRecords {
     /**
      * Encodes an A record.
      *
-     * @param hostname e.g. "pmca-bridge.local."
+     * @param hostname e.g. "fotlab-pmca.local."
      * @param ip       IPv4 address (dotted quad, e.g. "192.168.43.1")
      */
     public static byte[] encodeA(String hostname, String ip, int ttl) throws IOException {
@@ -122,26 +122,26 @@ public final class MdnsRecords {
     }
 
     // ========================================================================
-    // Full announcement packet
+    // Answer packet (PTR + SRV + A) — sent only in reply to a query
     // ========================================================================
 
     /**
-     * Builds one mDNS announcement packet containing our PTR → SRV → A chain.
-     * This is what we send out on UDP 5353 when the bridge comes up, and it is
-     * ALSO the answer to every query that names one of our records.
+     * Builds one mDNS answer packet containing our PTR → SRV → A chain.
+     * It is only ever sent as the answer to a query that named one of our
+     * records; nothing in this project broadcasts it unsolicited.
      *
-     * @param instanceName instance name for the service (e.g. "FotLab")
+     * @param instanceName instance name for the service (e.g. "PMCA-iPTP")
      * @param hostname     A-record target, with or without the ".local." suffix
      * @param port         PTP/IP port (always 15740 for CIPA standard)
      * @param ip           current IPv4 address of this device on the link
      */
-    public static byte[] buildAnnouncement(String instanceName, String hostname,
-                                           int port, String ip) throws IOException {
-        return buildAnnouncement(instanceName, hostname, port, ip, 120);
+    public static byte[] buildResponse(String instanceName, String hostname,
+                                       int port, String ip) throws IOException {
+        return buildResponse(instanceName, hostname, port, ip, 120);
     }
 
-    public static byte[] buildAnnouncement(String instanceName, String hostname,
-                                           int port, String ip, int ttl) throws IOException {
+    public static byte[] buildResponse(String instanceName, String hostname,
+                                       int port, String ip, int ttl) throws IOException {
         String ptrService = "_ptp._tcp.local.";
         // PTR target is the service instance; SRV target must be a fully
         // qualified host name — a bare label is not resolvable by a real mDNS

@@ -1,8 +1,5 @@
 package io.github.fotlab.pmca.mdns;
 
-import android.os.Handler;
-import android.os.Looper;
-
 import java.io.IOException;
 import java.net.DatagramPacket;
 import java.net.InetAddress;
@@ -10,6 +7,7 @@ import java.net.InetSocketAddress;
 import java.net.MulticastSocket;
 import java.net.NetworkInterface;
 import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.util.Enumeration;
 import java.util.Locale;
 
@@ -20,45 +18,51 @@ import io.github.fotlab.pmca.server.ServerLog;
  * mDNS responder for {@code _ptp._tcp.local.} on UDP/5353 — an explicit
  * {@link Resource} whose ENDPOINT, not its WiFi mode, decides when it runs.
  *
+ * <p>PURELY REACTIVE: NO UNSOLICITED ANNOUNCEMENT
+ * This class never broadcasts. It binds 5353, joins the group and answers the
+ * queries that name us ({@code _ptp._tcp.local.},
+ * {@code PMCA-iPTP._ptp._tcp.local.}, {@code fotlab-pmca.local.}).
+ * Advertising on a timer was pointless here: the AP comes up long before a
+ * phone attaches (seconds to minutes), so every announcement would be sent to
+ * an empty link, and a client that arrives later has to ask anyway. One
+ * answer per query is also what CIPA discovery actually needs, and it removes
+ * the whole "first send fails with network unreachable" class of bugs — there
+ * is no send until a client exists.
+ *
+ * <p>WHAT A CLIENT GETS BACK
+ * PTR {@code _ptp._tcp.local. → PMCA-iPTP._ptp._tcp.local.},
+ * SRV {@code PMCA-iPTP._ptp._tcp.local. → fotlab-pmca.local.:15740},
+ * A {@code fotlab-pmca.local. → <endpoint ip>}.
+ * The SRV port is the PTP/IP port ({@link #port}, 15740 by default) — never the
+ * mDNS port 5353, which is only where the question itself arrived.
+ *
  * <p>WHY THE ENDPOINT IS THE ONLY INPUT
  * <pre>
  *   AP  mode : Sony DirectManager GO → 192.168.122.1
- *   STA mode : WifiManager DHCP       → whatever the router handed out
+ *   STA mode : DHCP                   → whatever the router handed out
  * </pre>
- * Both produce exactly one fact the responder needs — "advertise this IPv4
+ * Both produce exactly one fact the responder needs — "answer with this IPv4
  * address on the interface that owns it". The state machine already models
  * that as {@code MDNS_START(ip)} on the WiFi-ready transition; this class never
  * looks at {@code WifiPhase}, so wiring STA later needs no change here.
  *
- * <p>WHY THE START IS DEFERRED AND RETRIED
- * {@code GROUP_CREATE_SUCCESS} says the group exists — not that the interface
- * already carries 192.168.122.1. Binding at that instant usually succeeds
- * (the socket is wildcard-bound) while {@code send()} still fails with
- * "Network is unreachable", and the one-shot announcement is then lost
- * forever. So the announcement is repeated with the RFC 6762 §8.3 back-off
- * (1s → 2s → … → 60s, then every 60s) and the outgoing interface is resolved
- * lazily, so the first successful send happens as soon as the address is real.
- *
  * <p>WHY MULTICAST MEMBERSHIP (AND NOTHING ELSE)
  * A plain {@link java.net.DatagramSocket} bound to 5353 does not subscribe to
- * 224.0.0.251, so it hears no query at all and discovery depends entirely on
- * the (first, unreliable) announcement — the "mDNS is broken but the IP on
+ * 224.0.0.251, so it hears no query at all — the "mDNS is broken but the IP on
  * screen works" symptom. Membership therefore IS the fix.
  *
  * <p>NO ANDROID FRAMEWORK COMPONENT
- * This class deliberately imports no {@code android.net.*} / {@code android.content.*}
- * symbol: the only runtime requirements are the JDK {@code java.net} classes the
- * platform has shipped since API 1. {@code WifiManager} exists on the camera
- * (PMCADemo uses it), but {@code MulticastLock} and
+ * This class imports {@code java.*} only — no {@code android.net.*},
+ * {@code android.content.*} or {@code android.os.*}. {@code WifiManager} exists
+ * on the camera (PMCADemo uses it), but {@code MulticastLock} and
  * {@code CHANGE_WIFI_MULTICAST_STATE} have no precedent in
  * {@code pmca/agents/struct/PMCADEMO-API-INVENTORY.md}, and on the AP side the
  * camera IS the access point — power-save multicast filtering is a station-side
- * behaviour. So the endpoint + group membership is the whole contract, and the
- * same code path later serves STA without a mode switch.
+ * behaviour. So endpoint + group membership is the whole contract.
  *
  * <p>Thread model: the listener owns its own thread and works on a local
- * socket snapshot, never while holding {@code synchronized(this)}. Announcement
- * retries run on the main looper and are cancelled in {@link #release()}.
+ * socket snapshot, never while holding {@code synchronized(this)}. The only
+ * outbound traffic is a reply written from that listener thread.
  * Java 6 / API 10.
  */
 public class MdnsAnnouncer implements Resource {
@@ -71,16 +75,14 @@ public class MdnsAnnouncer implements Resource {
     /** RFC 6762 recommends 120s for records that may move (we do move: AP ↔ STA). */
     private static final int RECORD_TTL_SECONDS = 120;
 
-    /** RFC 6762 §8.3 back-off, then every 60s for as long as we are running. */
-    private static final long[] ANNOUNCE_DELAYS_MS = {
-            1000L, 2000L, 4000L, 8000L, 16000L, 32000L, 60000L
-    };
+    /** CIPA DC-X005: PTP/IP listens on 15740. Never advertise anything else. */
+    private static final int DEFAULT_PTP_PORT = 15740;
 
     /** Callback feeding real IO outcomes back into StateStore. */
     public interface MdnsCallback {
         void onStarted();
         void onStopped();
-        /** Socket/announcement setup failed — surfaced as {@code MdnsPhase.FAILED}. */
+        /** Socket setup failed — surfaced as {@code MdnsPhase.FAILED}. */
         void onFailed(String reason);
     }
 
@@ -94,19 +96,19 @@ public class MdnsAnnouncer implements Resource {
     private volatile boolean acquireRequested;
     private volatile MdnsCallback callback;
 
-    private Handler handler;
-
     /** Interface that actually owns the advertised address — null until resolvable. */
     private NetworkInterface boundInterface;
     private InetAddress boundAddress;
 
-    private int announceStep;
-
     // ========================================================================
     // Configuration — data only
     // ========================================================================
-    private byte[] announcementPacket;
-    private String instanceName = "FotLab";
+    /**
+     * The answer packet: PTR + SRV + A. Built on configure(), sent only in
+     * response to a query — never unsolicited.
+     */
+    private byte[] responsePacket;
+    private String instanceName = "PMCA-iPTP";
     private String hostname = "fotlab-pmca.local.";
     private int port = 15740;
     private String ip;
@@ -121,42 +123,60 @@ public class MdnsAnnouncer implements Resource {
     /**
      * Data-only configuration — safe to call before {@link #acquire()}.
      *
-     * <p>Calling it again while running is how an ADDRESS CHANGE is handled
-     * (STA re-connect, DHCP renew, AP → STA switch): the packet is rebuilt and
-     * the answer is re-sent on the new interface. The listener keeps running,
-     * so the state machine never sees a spurious STOPPED/STARTED pair.
+     * <p>Nothing is sent here. The responder is purely reactive: a client that
+     * wants us asks, and that answer is what this packet is for. Calling it
+     * again while running is how an ADDRESS CHANGE is handled (STA re-connect,
+     * DHCP renew, AP → STA switch): the packet is rebuilt and the socket is
+     * re-subscribed on the new interface, without a STOPPED/STARTED pair.
      */
-    public synchronized void configure(String instanceName, String hostname, int port, String ip) {
-        boolean changed = !equalsSafe(this.ip, ip)
-                || !equalsSafe(this.instanceName, instanceName)
-                || !equalsSafe(this.hostname, hostname)
-                || this.port != port;
+    public void configure(String instanceName, String hostname, int port, String ip) {
+        boolean stopNow = false;
+        boolean rebind = false;
 
-        this.instanceName = instanceName;
-        this.hostname = hostname;
-        this.port = port;
-        this.ip = ip;
+        // The SRV record must carry the PTP/IP port the client will dial. 5353
+        // (or anything else nonsensical) here would advertise the mDNS port
+        // itself, which no client can connect to — refuse instead of shipping it.
+        int advertisedPort = port;
+        if (advertisedPort <= 0 || advertisedPort == MDNS_PORT) {
+            advertisedPort = DEFAULT_PTP_PORT;
+            if (log != null) {
+                log.error("mDNS", "refusing to advertise port " + port
+                        + " as the PTP port — using " + DEFAULT_PTP_PORT);
+            }
+        }
 
-        if (!changed) return;
-        if (ip == null) {
-            // Endpoint withdrawn (network down): stop advertising rather than
-            // keep publishing a record that no longer resolves.
-            if (running) postStopForEndpointLoss();
-            return;
+        synchronized (this) {
+            boolean changed = !equalsSafe(this.ip, ip)
+                    || !equalsSafe(this.instanceName, instanceName)
+                    || !equalsSafe(this.hostname, hostname)
+                    || this.port != advertisedPort;
+
+            this.instanceName = instanceName;
+            this.hostname = hostname;
+            this.port = advertisedPort;
+            this.ip = ip;
+
+            if (!changed) return;
+            if (ip == null) {
+                // Endpoint withdrawn (network down): stop answering rather than
+                // keep publishing a record that no longer resolves.
+                stopNow = running;
+            } else {
+                try {
+                    responsePacket = MdnsRecords.buildResponse(
+                            instanceName, hostname, advertisedPort, ip, RECORD_TTL_SECONDS);
+                } catch (IOException ioe) {
+                    if (log != null) log.error("mDNS", "failed to build the answer: " + ioe.getMessage());
+                    return;
+                }
+                rebind = running;
+            }
         }
-        try {
-            announcementPacket = MdnsRecords.buildAnnouncement(
-                    instanceName, hostname, port, ip, RECORD_TTL_SECONDS);
-        } catch (IOException ioe) {
-            if (log != null) log.error("mDNS", "failed to build announcement: " + ioe.getMessage());
-            return;
-        }
-        if (running) {
-            final String newIp = ip;
-            post(new Runnable() {
-                @Override public void run() { rebindAndAnnounce(newIp); }
-            });
-        }
+
+        // Both paths do IO (group leave/join, thread join), so they run outside
+        // the lock and outside the caller's synchronized(configure) contract.
+        if (stopNow) { release(); return; }
+        if (rebind) rebindEndpoint(ip);
     }
 
     // ========================================================================
@@ -173,42 +193,37 @@ public class MdnsAnnouncer implements Resource {
         synchronized (this) {
             alreadyRunning = running;
             if (alreadyRunning) {
-                endpoint = null; instance = null; host = null; servicePort = 0;
-            } else {
-                if (ip == null) {
-                    // Legitimate: the Activity acquires this Resource with the
-                    // rest of the scope in onResume, before any AP/STA endpoint
-                    // exists. log at info — this is not an error.
-                    if (log != null) log.info("mDNS", "no endpoint yet — waiting for AP/STA");
-                    return;
-                }
-                endpoint = ip;
-                instance = instanceName;
-                host = hostname;
-                servicePort = port;
-                acquireRequested = true;
+                // Already answering: a repeated MDNS_START (endpoint refresh)
+                // has nothing to do — configure() already swapped the packet.
+                if (log != null) log.debug("mDNS", "already serving — MDNS_START ignored");
+                return;
             }
-        }
-
-        if (alreadyRunning) {
-            // A fresh MDNS_START means "make sure the record is on the wire",
-            // not "restart the responder".
-            reannounce();
-            return;
+            if (ip == null) {
+                // Legitimate: the Activity acquires this Resource with the
+                // rest of the scope in onResume, before any AP/STA endpoint
+                // exists. log at info — this is not an error.
+                if (log != null) log.info("mDNS", "no endpoint yet — waiting for AP/STA");
+                return;
+            }
+            endpoint = ip;
+            instance = instanceName;
+            host = hostname;
+            servicePort = port;
+            acquireRequested = true;
         }
 
         byte[] packet;
         try {
-            packet = MdnsRecords.buildAnnouncement(instance, host, servicePort, endpoint,
+            packet = MdnsRecords.buildResponse(instance, host, servicePort, endpoint,
                     RECORD_TTL_SECONDS);
         } catch (IOException ioe) {
             synchronized (this) { acquireRequested = false; }
-            fail("build announcement: " + ioe.getMessage());
+            fail("build the answer packet: " + ioe.getMessage());
             return;
         }
         synchronized (this) {
             if (!acquireRequested) return;   // release() raced us
-            announcementPacket = packet;
+            responsePacket = packet;
         }
         startResponder();
     }
@@ -235,12 +250,8 @@ public class MdnsAnnouncer implements Resource {
             // cannot resurrect a responder for a stale address — the next
             // MDNS_START(ip) is what arms it again.
             ip = null;
-            announcementPacket = null;
+            responsePacket = null;
         }
-
-        Handler h = handler;
-        if (h != null) h.removeCallbacks(announceTick);
-        announceStep = 0;
 
         if (local != null) {
             // Leave on the interface we actually joined — boundInterface is
@@ -262,21 +273,6 @@ public class MdnsAnnouncer implements Resource {
 
     public synchronized boolean isAcquired() { return running; }
 
-    /** Re-send the current announcement without touching the socket. */
-    public void reannounce() {
-        MulticastSocket s;
-        byte[] packet;
-        synchronized (this) {
-            if (!running) return;
-            s = socket;
-            packet = announcementPacket;
-        }
-        if (s == null || packet == null) return;
-        ensureInterface(s);
-        sendAnnouncement(s, packet);
-        if (log != null) log.debug("mDNS", "re-announced");
-    }
-
     // ========================================================================
     // Start / stop plumbing
     // ========================================================================
@@ -294,13 +290,13 @@ public class MdnsAnnouncer implements Resource {
         } catch (Throwable bindError) {
             if (local != null) { try { local.close(); } catch (Throwable ignored) {} }
             // Degraded but still useful: an ephemeral source port can still
-            // announce and answer direct queries, and the log says so plainly.
+            // receive and answer a direct query, and the log says so plainly.
             try {
                 local = new MulticastSocket();
                 local.setReuseAddress(true);
                 local.setTimeToLive(255);
                 if (log != null) log.warn("mDNS", "UDP/" + MDNS_PORT + " busy ("
-                        + bindError.getMessage() + ") — announcing from port "
+                        + bindError.getMessage() + ") — answering from port "
                         + local.getLocalPort() + " (degraded)");
             } catch (Throwable fatal) {
                 if (local != null) { try { local.close(); } catch (Throwable ignored) {} }
@@ -316,7 +312,6 @@ public class MdnsAnnouncer implements Resource {
             } else {
                 socket = local;
                 running = true;
-                announceStep = 0;
             }
         }
         if (cancelled) {
@@ -327,9 +322,9 @@ public class MdnsAnnouncer implements Resource {
             return;
         }
 
+        // Join the group and start listening. Nothing is sent here: the
+        // responder speaks only after a client asks (see handleIncoming).
         ensureInterface(local);
-        sendAnnouncement(local, announcementPacketSnapshot());
-        scheduleAnnouncements();
 
         listenerThread = new Thread(new Runnable() {
             @Override public void run() { listenerLoop(); }
@@ -352,63 +347,6 @@ public class MdnsAnnouncer implements Resource {
         if (cb != null) cb.onFailed(reason);
     }
 
-    private void postStopForEndpointLoss() {
-        post(new Runnable() {
-            @Override public void run() { release(); }
-        });
-    }
-
-    // ========================================================================
-    // Announcement scheduling
-    // ========================================================================
-
-    private final Runnable announceTick = new Runnable() {
-        @Override public void run() {
-            MulticastSocket s;
-            byte[] packet;
-            synchronized (MdnsAnnouncer.this) {
-                if (!running) return;
-                s = socket;
-                packet = announcementPacket;
-            }
-            if (s == null) return;
-
-            // The interface may only now own the address — this is the retry
-            // that turns the first "Network is unreachable" into a real send.
-            ensureInterface(s);
-            sendAnnouncement(s, packet);
-
-            long delay;
-            if (announceStep < ANNOUNCE_DELAYS_MS.length) {
-                delay = ANNOUNCE_DELAYS_MS[announceStep++];
-            } else {
-                delay = ANNOUNCE_DELAYS_MS[ANNOUNCE_DELAYS_MS.length - 1];
-            }
-            Handler h = handler;
-            if (h != null) h.postDelayed(this, delay);
-        }
-    };
-
-    private void scheduleAnnouncements() {
-        Handler h = handler();
-        if (h == null) return;
-        h.removeCallbacks(announceTick);
-        h.postDelayed(announceTick, ANNOUNCE_DELAYS_MS[0]);
-    }
-
-    private void post(Runnable r) {
-        Handler h = handler();
-        if (h != null) h.post(r); else r.run();
-    }
-
-    private synchronized Handler handler() {
-        if (handler == null) {
-            try { handler = new Handler(Looper.getMainLooper()); }
-            catch (Throwable t) { handler = null; }
-        }
-        return handler;
-    }
-
     // ========================================================================
     // Interface binding — lazy, because the address may not exist yet
     // ========================================================================
@@ -426,19 +364,37 @@ public class MdnsAnnouncer implements Resource {
 
         InetAddress addr = toAddress(ipNow);
         if (addr == null) return;
-        if (current != null && addr.equals(currentAddress)) return;
 
-        NetworkInterface nif = resolveInterface(addr);
+        NetworkInterface nif = null;
+        boolean owns = false;
+        try { nif = NetworkInterface.getByInetAddress(addr); } catch (Throwable ignored) {}
+        if (nif != null) owns = true;
+        else nif = resolveInterface(addr);          // best effort while the address settles
         if (nif == null) return;
+
+        if (owns) {
+            // Bound to the interface that really owns our address — done.
+            if (current != null && addr.equals(currentAddress) && nif.equals(current)) return;
+        } else {
+            // Address not assigned to any interface yet (right after
+            // GROUP_CREATE_SUCCESS). Configure once on the first usable link so
+            // the socket is not idle, but keep boundAddress empty so the 1 s
+            // listener tick retries and upgrades to the owning interface.
+            if (current != null && nif.equals(current)) return;
+        }
 
         try { s.setNetworkInterface(nif); } catch (Throwable ignored) {}
         joinGroupQuietly(s, nif);
 
         synchronized (this) {
             boundInterface = nif;
-            boundAddress = addr;
+            boundAddress = owns ? addr : null;
         }
-        if (log != null) log.info("mDNS", "bound to " + nif.getName() + " ip=" + ipNow);
+        if (log != null) {
+            if (owns) log.info("mDNS", "joined group on " + nif.getName() + " ip=" + ipNow);
+            else log.debug("mDNS", "best-effort interface " + nif.getName()
+                    + " — " + ipNow + " not assigned yet");
+        }
     }
 
     private void joinGroupQuietly(MulticastSocket s, NetworkInterface nif) {
@@ -492,15 +448,14 @@ public class MdnsAnnouncer implements Resource {
         return null;
     }
 
-    private void rebindAndAnnounce(String expectedIp) {
+    /** Re-subscribe on the interface that now owns {@code expectedIp}; sends nothing. */
+    private void rebindEndpoint(String expectedIp) {
         MulticastSocket s;
-        byte[] packet;
         NetworkInterface oldInterface;
         synchronized (this) {
             if (!running) return;
             if (!equalsSafe(expectedIp, ip)) return;   // a newer configure() won
             s = socket;
-            packet = announcementPacket;
             oldInterface = boundInterface;
             boundInterface = null;                     // force a re-resolve
             boundAddress = null;
@@ -508,27 +463,20 @@ public class MdnsAnnouncer implements Resource {
         if (s == null) return;
         leaveGroupQuietly(s, oldInterface);
         ensureInterface(s);
-        sendAnnouncement(s, packet);
-        if (log != null) log.info("mDNS", "endpoint changed → re-announced ip=" + expectedIp);
+        if (log != null) log.info("mDNS", "endpoint changed → re-joined ip=" + expectedIp);
     }
 
     // ========================================================================
     // IO — always on a local snapshot, never while holding the lock
     // ========================================================================
 
-    private synchronized byte[] announcementPacketSnapshot() { return announcementPacket; }
-
-    private void sendAnnouncement(MulticastSocket s, byte[] packet) {
-        if (s == null || packet == null) return;
-        InetAddress group = groupAddress();
-        if (group == null) return;
+    private void sendReply(MulticastSocket s, byte[] packet, InetAddress dest, int destPort) {
+        if (s == null || packet == null || dest == null) return;
         try {
-            DatagramPacket p = new DatagramPacket(packet, packet.length, group, MDNS_PORT);
-            s.send(p);
-            if (log != null) log.debug("mDNS", "announcement sent (" + packet.length + " bytes)");
+            s.send(new DatagramPacket(packet, packet.length, dest, destPort));
         } catch (Throwable t) {
-            // Best effort: the retry loop is exactly for this case.
-            if (log != null) log.debug("mDNS", "announcement not sent yet: " + t.getMessage());
+            // UDP is best effort; a failed answer is not fatal, the client retries.
+            if (log != null) log.debug("mDNS", "answer not sent: " + t.getMessage());
         }
     }
 
@@ -548,6 +496,14 @@ public class MdnsAnnouncer implements Resource {
                 byte[] received = new byte[n];
                 System.arraycopy(buf, 0, received, 0, n);
                 handleIncoming(received, dp.getAddress(), dp.getPort());
+            } catch (SocketTimeoutException ste) {
+                // The 1 s tick doubles as the membership retry: GROUP_CREATE
+                // can land before the interface really owns the address, and
+                // without this the socket would stay out of the group forever
+                // (there is no announcement loop left to try again). A no-op
+                // once bound.
+                if (!running) break;
+                ensureInterface(local);
             } catch (SocketException se) {
                 if (!running) break;
             } catch (IOException ioe) {
@@ -568,27 +524,25 @@ public class MdnsAnnouncer implements Resource {
             if (h.qdCount <= 0) return;
             if (!asksForUs(data, h)) return;
 
-            byte[] replyPacket;
-            synchronized (this) { replyPacket = announcementPacket; }
-            if (replyPacket == null) return;
+            byte[] packet;
+            MulticastSocket s;
+            synchronized (this) {
+                packet = responsePacket;
+                s = socket;
+            }
+            if (packet == null || s == null) return;
 
             if (fromPort == MDNS_PORT) {
                 // A real mDNS querier: the answer belongs on the group.
                 InetAddress group = groupAddress();
-                MulticastSocket s;
-                synchronized (this) { s = socket; }
-                if (group != null && s != null) {
-                    s.send(new DatagramPacket(replyPacket, replyPacket.length, group, MDNS_PORT));
-                }
+                if (group != null) sendReply(s, packet, group, MDNS_PORT);
             } else {
                 // Legacy / one-shot querier (our own fotlab probe uses an
                 // ephemeral port): unicast straight back to its source port.
-                MulticastSocket s;
-                synchronized (this) { s = socket; }
-                if (s != null) {
-                    s.send(new DatagramPacket(replyPacket, replyPacket.length, from, fromPort));
-                }
+                sendReply(s, packet, from, fromPort);
             }
+            if (log != null) log.info("mDNS", "answered query from " + from + ":" + fromPort
+                    + " (SRV port " + port + ")");
         } catch (Throwable ignored) {
             // UDP best-effort; a malformed packet must never kill the listener.
         }
