@@ -385,6 +385,27 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         }
 
         ptpServer.release();
+
+        //
+        // Radio teardown on the way out — parity with PMCADemo onPause
+        // (WifiDirectActivity:111-112: setDirectEnabled(false) then
+        // setWifiEnabled(false)). Two layers, on purpose:
+        //   1. a state-machine stop, so the screen/bridge state matches reality;
+        //   2. a hardware fallback for paths that never entered the state machine
+        //      (FAILED, or a pause before any broadcast arrived).
+        // shutdownRadio() is a no-op when this app never switched the radio on,
+        // so a plain open-and-exit cannot kill the camera's own WiFi.
+        //
+        if (wifiController != null) {
+            BridgeState.WifiPhase w = store.snapshot().wifi();
+            if (w == BridgeState.WifiPhase.ENABLE_PENDING
+                    || w == BridgeState.WifiPhase.GROUP_PENDING
+                    || w == BridgeState.WifiPhase.AP_READY) {
+                wifiController.stopAp();
+            }
+            wifiController.shutdownRadio();
+        }
+
         scope.release();
         for (Throwable t : scope.drainFailures()) {
             if (log != null) log.error("PMCA", "resource release failed: " + t.getMessage());
@@ -409,6 +430,9 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         store.removeListener(uiStateListener);
         if (logSubscribed && logListener != null) log.removeListener(logListener);
         logSubscribed = false;
+        // Last line of defence: the effect executor is gone, so this calls the
+        // hardware directly. Idempotent — onPause normally already did it.
+        if (wifiController != null) wifiController.shutdownRadio();
         sendApo(true);
 
         //
@@ -634,6 +658,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
                     || s.wifi() == BridgeState.WifiPhase.GROUP_PENDING;
             btnAp.setEnabled(!pending);
             btnSta.setEnabled(!pending);
+            restoreFocus();
         }
     }
 

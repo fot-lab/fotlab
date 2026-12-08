@@ -60,6 +60,33 @@
 
 **日志可见性**：上述每一步都写进 `log_view`（`WifiManager.setWifiEnabled → true/false`、`setDirectEnabled → …`、`getConfigurations` 为空、`startGo → …`），真机一次运行即可定位断点，不必再猜。
 
+### 0.1.1 展示区的 SSID / PASS 从哪来
+
+PMCADemo 的做法（`WifiDirectActivity.java:150-155`）是**只从 `GROUP_CREATE_SUCCESS` 广播里取**：
+
+```
+groupCreated(DirectConfiguration cfg) → cfg.getSsid() / cfg.getPreSharedKey()
+```
+
+本仓对齐这一点，并且是唯一真相来源：`WifiStateMonitor.groupSuccessReceiver` 把 `cfg.getSsid()` / `cfg.getPreSharedKey()` 交给 `WifiModeController`，后者存入 `lastSsid` / `lastPsk` **同时**放进 `WIFI_GROUP_OK` 事件（`BridgeState.ssid`）。`render()` 的 hotap 分支按 `BridgeState.ssid → lastSsid → readSsid()`（`getConfigurations()` 最后一条）三级兜底，PSK 同理（`lastPsk → readPsk()`）。三级兜底只用于广播缺字段的坏情况；正常路径与 PMCADemo 同源。
+
+> 注意 `getConfigurations()` 返回的是**下一次**要用的配置，理论上可能与广播里那一条不同，因此它只作兜底，不作首选。
+
+### 0.1.2 无线电的完整生命周期（不许"开了不关"）
+
+`WifiModeController.radioTouched` 记录"这套无线电是不是我们自己开的"：只有它为 true 才允许关，关完立即清零。据此得到下表，与 PMCADemo 的 `onResume` / `onPause` 对称：
+
+| 场景 | 路径 | 结果 |
+|---|---|---|
+| STANDBY + MENU（退出 App） | `requestExit → SERVICE_STOP → WIFI_DISABLE_AP` | 无线电没开过 → `enableAp(false)` 直接跳过（不会误关相机自己的 WiFi） |
+| HOTAP + MENU（退出 AP 模式） | `stopAp → UI_AP_STOP → WIFI_DISABLE_AP` | `removeGroup → setDirectEnabled(false) → setWifiEnabled(false)`，回到 STANDBY |
+| ENABLE_PENDING / GROUP_PENDING + MENU | `EXIT_APP → SERVICE_STOP`（同上） | 半启动状态下也照样关，不留半开 |
+| FAILED（radio 已开但组没起来） | `stopAp` 现在也接受 FAILED；`stopAll` 同 | 关无线电后回 OFF，可重新按 AP 重试 |
+| 任何时刻 Activity 走 `onPause` | 状态机 `stopAp()` + `shutdownRadio()` 硬件兜底 | PMCADemo 同样在 `onPause` 关；即使状态机没跑起来，硬件也会被关 |
+| `onDestroy`（系统强杀路径） | `shutdownRadio()`（不再经 effect executor） | 幂等，重复调用无副作用 |
+
+**为什么不是"凡是退出就无条件关"**：相机自身的 WiFi 可能是用户在相机菜单里开的，本 App 没碰过就不该关。`radioTouched` 是这条边界的唯一开关，避免"打开 App 再退出，把相机的 WiFi 一起关了"。
+
 ---
 
 ## 1. 设计原则
@@ -396,3 +423,4 @@ fun HomeScreen() {
 | 2026-12-08 | 新增 §0「实现现状（权威）」并重写 §3：实装为 Java + 3 个 TextView（status/menu/log），菜单 5 行由 D-pad 移动 `>`、ENTER 点按，**不用 Button / ListView**；Compose 与多屏幕、通知栏章节标注为未实现设想 |
 | 2026-12-08 | UI 规范化：改为**状态栏（"Press MENU to exit./stop." + 状态信息）+ 日志区 + 等高操作区**的三分带不滚动布局；引入 STANDBY / HOTAP 两态与 `ui/UiMode`、`ui/UiAction`、`ui/UiKeyRouter`、`keymap/VirtualKey` 三层按键链路；MENU 成为唯一退出/停止键（DELETE 退出作废）；**用户破例允许 `Button`**，仅限 standby 的 AP/STA 两个按钮；`LOG_VIEW_MAX_LINES` 由 300 降为 12 |
 | 2026-12-08 | 真机复测后修两处：① **AP 起不来**——补 `WifiManager.setWifiEnabled(true)` 先于 `DirectManager.setDirectEnabled(true)`，加 500ms×30 的 `isDirectEnabled()` 轮询兜底，每步写日志，见 §0.1；② **日志区排版**——删除固定 12 行，改为按像素高度算整数行数 + `StaticLayout` 量视觉行（含折行）+ `gravity=bottom` 贴底，`LOG_VIEW_MAX_LINES` 作废、改 `LOG_BUFFER_MAX_LINES = 300` 只作存储上限。`Button` 升级为 ✅ 真机实测可用。 |
+| 2026-12-08 | 补 §0.1.1（展示区 SSID/PASS 与 PMCADemo 同源：只取 `GROUP_CREATE_SUCCESS` 广播的 `DirectConfiguration`，`getConfigurations()` 仅作兜底）与 §0.1.2（无线电完整生命周期表）：新增 `WifiModeController.radioTouched`，`enableAp(false)` 在没开过无线电时跳过 teardown；`stopAp` 接受 FAILED；`onPause` 走 `stopAp()` + `shutdownRadio()` 双保险，`onDestroy` 再兜一次，确保"开了就一定关"。 |

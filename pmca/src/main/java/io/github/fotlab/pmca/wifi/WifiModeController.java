@@ -58,6 +58,14 @@ public class WifiModeController {
     private ServerLog log;
 
     /**
+     * True once this app has switched the WiFi radio / Direct subsystem on, and
+     * cleared only after it has switched them off again. It is the single guard
+     * behind "never leave the radio on after we exit" (and "never kill a radio we
+     * did not start").
+     */
+    private volatile boolean radioTouched;
+
+    /**
      * Broadcast-miss insurance, and the only thing standing between "radio takes
      * a few seconds to come up" and a premature FAIL: we POLL rather than judge
      * once. Total budget ≈ {@code ENABLE_POLL_MAX × ENABLE_POLL_MS} = 15s, which
@@ -167,7 +175,14 @@ public class WifiModeController {
     // Public API — strong-type Sony DirectManager stub only (no Android WiFi APIs)
     // ========================================================================
 
-    /** enableAp — enable or disable Sony Direct subsystem. */
+    /**
+     * enableAp — bring the radio + Sony Direct subsystem up, or take them down.
+     *
+     * <p>Teardown is SKIPPED when we never switched the radio on ourselves. That
+     * keeps a plain "open the app, press MENU" exit from killing the camera's own
+     * WiFi, while still guaranteeing that any radio we did turn on is turned off
+     * again (see the shutdown table in pmca/agents/design/ui.md §0.1).
+     */
     public synchronized boolean enableAp(boolean enable) {
         if (!initDirect()) return false;
         try {
@@ -182,12 +197,14 @@ public class WifiModeController {
                 WifiManager wm = wifi();
                 if (wm != null) {
                     boolean wr = wm.setWifiEnabled(true);
+                    radioTouched = true;      // even on false: "ENABLING" is ours to undo
                     if (log != null) log.info("WiFi", "WifiManager.setWifiEnabled(true) → " + wr);
                 } else if (log != null) {
                     log.warn("WiFi", "WifiManager unavailable — trying DirectManager alone");
                 }
 
                 boolean r = directManager.setDirectEnabled(true);
+                radioTouched = true;
                 if (log != null) log.info("WiFi", "DirectManager.setDirectEnabled(true) → " + r);
                 if (r) {
                     scheduleEnableWatchdog();
@@ -206,6 +223,14 @@ public class WifiModeController {
                 }
                 return r;
             } else {
+                if (!radioTouched) {
+                    if (log != null) log.info("WiFi", "teardown skipped — radio was not started by this app");
+                    return true;
+                }
+                if (mainHandler != null) mainHandler.removeCallbacks(enableWatchdog);
+                enablePollCount = 0;
+                // Order mirrors PMCADemo onPause (WifiDirectActivity:111-112):
+                // drop the group, then Direct, then the radio itself.
                 try { directManager.removeGroup(); } catch (Throwable ignored) {}
                 boolean r = directManager.setDirectEnabled(false);
                 if (log != null) log.info("WiFi", "DirectManager.setDirectEnabled(false) → " + r);
@@ -215,12 +240,32 @@ public class WifiModeController {
                     boolean wr = wm.setWifiEnabled(false);
                     if (log != null) log.info("WiFi", "WifiManager.setWifiEnabled(false) → " + wr);
                 }
+                radioTouched = false;
+                lastSsid = null;
+                lastPsk = null;
                 return r;
             }
         } catch (Throwable t) {
             if (log != null) log.error("WiFi", "enableAp(" + enable + ") FAILED: " + t.getMessage());
             return false;
         }
+    }
+
+    /**
+     * Did THIS app switch the radio / Direct subsystem on? Drives the teardown
+     * skip above and lets the Activity ask "is there anything to clean up?".
+     */
+    public boolean isRadioTouched() { return radioTouched; }
+
+    /**
+     * Idempotent hardware teardown for Activity teardown paths (onPause /
+     * onDestroy), which must not depend on the state machine still being able to
+     * run an effect. Does nothing when the radio was never ours.
+     */
+    public void shutdownRadio() {
+        if (!radioTouched) return;
+        enableAp(false);
+        if (log != null) log.info("WiFi", "radio released on Activity teardown");
     }
 
     /** WifiManager is optional: on a build without it we still try DirectManager. */
@@ -320,9 +365,17 @@ public class WifiModeController {
      */
     public boolean stopAp() {
         BridgeState.WifiPhase w = snap().wifi();
-        if (w == BridgeState.WifiPhase.OFF || w == BridgeState.WifiPhase.FAILED) return false;
+        // FAILED is stoppable on purpose: the radio may well be up even though the
+        // group never came up, and that radio must not be left running.
+        if (w == BridgeState.WifiPhase.OFF && !radioTouched) return false;
         if (mainHandler != null) mainHandler.removeCallbacks(enableWatchdog);
-        emit(BridgeEvent.of(BridgeEvent.Kind.UI_AP_STOP));
+        enablePollCount = 0;
+        if (w == BridgeState.WifiPhase.OFF) {
+            // No state transition to make, but the hardware still needs the teardown.
+            enableAp(false);
+        } else {
+            emit(BridgeEvent.of(BridgeEvent.Kind.UI_AP_STOP));
+        }
         // The group is gone, so its credentials are gone too: leaving them cached
         // would show a stale SSID/PASS on the next standby→hot-AP cycle if the
         // new broadcast were missed.
@@ -343,8 +396,11 @@ public class WifiModeController {
         BridgeState.WifiPhase prev = snap().wifi();
         if (prev == BridgeState.WifiPhase.AP_READY
                 || prev == BridgeState.WifiPhase.GROUP_PENDING
-                || prev == BridgeState.WifiPhase.ENABLE_PENDING) {
+                || prev == BridgeState.WifiPhase.ENABLE_PENDING
+                || prev == BridgeState.WifiPhase.FAILED) {
             enableAp(false);
+        } else {
+            shutdownRadio();                 // belt and braces, no-op when untouched
         }
         emit(BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
         if (log != null) log.info("WiFi", prev + " → STOPPING");
