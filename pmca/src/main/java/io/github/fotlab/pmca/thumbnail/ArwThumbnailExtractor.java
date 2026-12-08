@@ -13,6 +13,19 @@ import io.github.fotlab.pmca.server.ServerLog;
  * TIFF directory structure directly, with no avindex, no ContentResolver and no
  * firmware image decoder.
  *
+ * <h3>Two entry points, one selection</h3>
+ * <ul>
+ *   <li>{@link #probe(File, ServerLog)} answers "is there a thumbnail, how big,
+ *       which size" — this is what {@code GetObjectInfo} needs, and it never
+ *       loads the JPEG payload itself.</li>
+ *   <li>{@link #read(File, ServerLog)} answers with the JPEG bytes, for
+ *       {@code GetThumb}.</li>
+ * </ul>
+ * Both run the identical candidate ladder and ranking, so the size reported in
+ * {@code ObjectInfo.ThumbCompressedSize} is exactly the number of bytes
+ * {@code GetThumb} will deliver. That equality is the whole point: a client
+ * that pre-allocates from the dataset must not be surprised by the payload.
+ *
  * <h3>Why the TIFF structure and not a byte scan</h3>
  * ARW is a TIFF container. The thumbnail is referenced by a directory entry
  * ({@code 0x0201} offset + {@code 0x0202} length), never by a searchable
@@ -58,6 +71,13 @@ public final class ArwThumbnailExtractor {
     private static final int MAX_MAKER_NOTE_BYTES = 64 * 1024;
     /** A TIFF directory with more entries than this is not a directory we understand. */
     private static final int MAX_IFD_ENTRIES = 512;
+    /**
+     * How much of a candidate is read for the magic + SOF check. An embedded
+     * thumbnail is a few KB, so this normally covers the whole JPEG; a candidate
+     * larger than this is still delivered when {@code GetThumb} runs, but its SOF
+     * may lie past the window and then the dimensions stay unknown.
+     */
+    private static final int SOF_PROBE_BYTES = 16 * 1024;
 
     private static final int TYPE_SHORT = 3;
 
@@ -73,7 +93,7 @@ public final class ArwThumbnailExtractor {
     private ArwThumbnailExtractor() { /* non-instantiable */ }
 
     /**
-     * Runs the whole ladder for one ARW file.
+     * Runs the whole ladder and returns the thumbnail bytes, for {@code GetThumb}.
      *
      * @param file ARW file (must be readable)
      * @param log  SystemLog sink; null is tolerated
@@ -81,102 +101,197 @@ public final class ArwThumbnailExtractor {
      */
     public static ThumbnailResult read(File file, ServerLog log) {
         RandomAccessFile raf = null;
+        String name = (file == null) ? "?" : file.getName();
         try {
             raf = new RandomAccessFile(file, "r");
             long fileLen = raf.length();
 
-            byte[] head = readAt(raf, 0, 16, fileLen);
-            if (head == null) {
-                return ThumbnailResult.fail(ThumbnailResult.IO_ERROR, "file shorter than TIFF header");
+            Walk walk = walk(raf, fileLen, log, name);
+            if (walk.failStatus != null) {
+                return ThumbnailResult.fail(walk.failStatus, walk.failDetail);
             }
-
-            boolean le;
-            if ((head[0] & 0xFF) == 'I' && (head[1] & 0xFF) == 'I') {
-                le = true;
-            } else if ((head[0] & 0xFF) == 'M' && (head[1] & 0xFF) == 'M') {
-                le = false;
-            } else {
-                info(log, file.getName() + ": no TIFF byte-order mark ("
-                        + hex(head, 2) + ") — not an ARW container");
-                return ThumbnailResult.fail(ThumbnailResult.IO_ERROR, "not a TIFF container");
-            }
-
-            int magic = u16(head, 2, le);
-            if (magic != 42) {
-                info(log, file.getName() + ": TIFF magic " + magic + " != 42");
-                return ThumbnailResult.fail(ThumbnailResult.IO_ERROR, "bad TIFF magic");
-            }
-
-            long ifd0Offset = u32(head, 4, le);
-            if (ifd0Offset <= 0 || ifd0Offset >= fileLen) {
-                info(log, file.getName() + ": IFD0 offset " + ifd0Offset + " outside file");
-                return ThumbnailResult.fail(ThumbnailResult.IO_ERROR, "IFD0 offset out of range");
-            }
-
-            List<Candidate> candidates = new ArrayList<Candidate>();
-            TiffState state = new TiffState();
-
-            // ---- Source 1: standard IFD0 / IFD1 --------------------------
-            Ifd ifd0 = readIfd(raf, le, ifd0Offset, fileLen);
-            if (ifd0 == null) {
-                info(log, file.getName() + ": IFD0 at " + ifd0Offset + " unreadable");
-            } else {
-                scanIfd(ifd0, le, "IFD0", candidates, state);
-                debug(log, file.getName() + ": IFD0 " + ifd0.count + " entries, "
-                        + candidates.size() + " thumbnail pointer(s)");
-                if (ifd0.next > 0) {
-                    Ifd ifd1 = readIfd(raf, le, ifd1Offset(ifd0), fileLen);
-                    if (ifd1 == null) {
-                        info(log, file.getName() + ": IFD1 chain pointer " + ifd0.next + " unreadable");
-                    } else {
-                        scanIfd(ifd1, le, "IFD1", candidates, state);
-                        debug(log, file.getName() + ": IFD1 " + ifd1.count + " entries, "
-                                + candidates.size() + " thumbnail pointer(s)");
-                    }
-                }
-            }
-            if (candidates.isEmpty()) {
-                info(log, file.getName() + ": no 0x0201/0x0202 in IFD0/IFD1");
-            }
-
-            // ---- Source 2: Sony MakerNote --------------------------------
-            // 0x927C lives in the ExifIFD, which IFD0 pointed at via 0x8769.
-            if (state.exifIfd > 0 && state.makerNoteOffset <= 0) {
-                Ifd exif = readIfd(raf, le, state.exifIfd, fileLen);
-                if (exif == null) {
-                    info(log, file.getName() + ": ExifIFD at " + state.exifIfd + " unreadable");
-                } else {
-                    scanExifForMakerNote(exif, le, state);
-                }
-            }
-            scanMakerNote(raf, le, state, fileLen, candidates, log, file.getName());
-
-            if (candidates.isEmpty()) {
-                info(log, file.getName() + ": MakerNote yielded no thumbnail pointer either");
+            if (walk.cands.isEmpty()) {
                 return ThumbnailResult.fail(ThumbnailResult.NO_THUMBNAIL,
                         "no thumbnail pointer in IFD or MakerNote");
             }
 
-            return choose(candidates, raf, fileLen, log, file.getName());
+            Selection sel = select(walk.cands, raf, fileLen, log, name);
+            if (sel.best == null) {
+                return ThumbnailResult.fail(ThumbnailResult.NO_THUMBNAIL, sel.failDetail);
+            }
+
+            byte[] bytes = readAt(raf, sel.best.offset, sel.best.length, fileLen);
+            if (bytes == null || !JpegSofParser.looksLikeJpeg(bytes)) {
+                info(log, name + ": selected " + sel.best.source + "/" + sel.best.where
+                        + " became unreadable between probe and read");
+                return ThumbnailResult.fail(ThumbnailResult.IO_ERROR, "re-read failed");
+            }
+            return ThumbnailResult.ok(bytes, sel.w, sel.h, sel.hasSof, sel.best.source,
+                    sel.best.source + "/" + sel.best.where);
 
         } catch (IOException ioe) {
-            info(log, file.getName() + ": read failed — " + ioe.getMessage());
+            info(log, name + ": read failed — " + ioe.getMessage());
             return ThumbnailResult.fail(ThumbnailResult.IO_ERROR, String.valueOf(ioe.getMessage()));
         } catch (Throwable t) {
             // A malformed file must never take the PTP command thread down.
-            info(log, file.getName() + ": unexpected " + t.getClass().getSimpleName()
+            info(log, name + ": unexpected " + t.getClass().getSimpleName()
                     + " — " + t.getMessage());
             return ThumbnailResult.fail(ThumbnailResult.IO_ERROR, t.getClass().getSimpleName());
         } finally {
-            if (raf != null) {
-                try { raf.close(); } catch (IOException ignored) { }
+            close(raf);
+        }
+    }
+
+    /**
+     * Runs the same ladder but returns only the facts — no payload bytes.
+     *
+     * <p>This is the {@code GetObjectInfo} path: it costs a handful of seeks and
+     * at most one 16 KB read per candidate, so listing a folder of RAWs stays
+     * affordable. Never throws: a probe failure is reported as
+     * {@link ThumbnailFacts#absent(String)}.
+     */
+    public static ThumbnailFacts probe(File file, ServerLog log) {
+        RandomAccessFile raf = null;
+        String name = (file == null) ? "?" : file.getName();
+        try {
+            raf = new RandomAccessFile(file, "r");
+            long fileLen = raf.length();
+
+            Walk walk = walk(raf, fileLen, log, name);
+            if (walk.failStatus != null) {
+                return ThumbnailFacts.absent(walk.failStatus + ": " + walk.failDetail);
+            }
+            if (walk.cands.isEmpty()) {
+                return ThumbnailFacts.absent("no pointer in IFD or MakerNote");
+            }
+
+            Selection sel = select(walk.cands, raf, fileLen, log, name);
+            if (sel.best == null) {
+                return ThumbnailFacts.absent(sel.failDetail);
+            }
+            return ThumbnailFacts.present(ThumbnailFacts.PTP_FORMAT_JPEG, sel.best.length,
+                    sel.w, sel.h, sel.best.source + "/" + sel.best.where);
+
+        } catch (IOException ioe) {
+            return ThumbnailFacts.absent("read failed: " + ioe.getMessage());
+        } catch (Throwable t) {
+            return ThumbnailFacts.absent(t.getClass().getSimpleName());
+        } finally {
+            close(raf);
+        }
+    }
+
+    private static void close(RandomAccessFile raf) {
+        if (raf == null) return;
+        try { raf.close(); } catch (IOException ignored) { }
+    }
+
+    // ========================================================================
+    // The ladder: header → IFD0 → IFD1 → ExifIFD → MakerNote
+    // ========================================================================
+
+    /** Outcome of the ladder: either a failure, or the pointers it collected. */
+    private static final class Walk {
+        String failStatus;
+        String failDetail;
+        final List<Candidate> cands = new ArrayList<Candidate>();
+    }
+
+    private static Walk walk(RandomAccessFile raf, long fileLen,
+                             ServerLog log, String fileName) throws IOException {
+        Walk out = new Walk();
+
+        byte[] head = readAt(raf, 0, 16, fileLen);
+        if (head == null) {
+            out.failStatus = ThumbnailResult.IO_ERROR;
+            out.failDetail = "file shorter than TIFF header";
+            return out;
+        }
+
+        boolean le;
+        if ((head[0] & 0xFF) == 'I' && (head[1] & 0xFF) == 'I') {
+            le = true;
+        } else if ((head[0] & 0xFF) == 'M' && (head[1] & 0xFF) == 'M') {
+            le = false;
+        } else {
+            info(log, fileName + ": no TIFF byte-order mark ("
+                    + hex(head, 2) + ") — not an ARW container");
+            out.failStatus = ThumbnailResult.IO_ERROR;
+            out.failDetail = "not a TIFF container";
+            return out;
+        }
+
+        int magic = u16(head, 2, le);
+        if (magic != 42) {
+            info(log, fileName + ": TIFF magic " + magic + " != 42");
+            out.failStatus = ThumbnailResult.IO_ERROR;
+            out.failDetail = "bad TIFF magic";
+            return out;
+        }
+
+        long ifd0Offset = u32(head, 4, le);
+        if (ifd0Offset <= 0 || ifd0Offset >= fileLen) {
+            info(log, fileName + ": IFD0 offset " + ifd0Offset + " outside file");
+            out.failStatus = ThumbnailResult.IO_ERROR;
+            out.failDetail = "IFD0 offset out of range";
+            return out;
+        }
+
+        TiffState state = new TiffState();
+
+        // ---- Source 1: standard IFD0 / IFD1 ------------------------------
+        Ifd ifd0 = readIfd(raf, le, ifd0Offset, fileLen);
+        if (ifd0 == null) {
+            info(log, fileName + ": IFD0 at " + ifd0Offset + " unreadable");
+        } else {
+            scanIfd(ifd0, le, "IFD0", out.cands, state);
+            debug(log, fileName + ": IFD0 " + ifd0.count + " entries, "
+                    + out.cands.size() + " thumbnail pointer(s)");
+            if (ifd0.next > 0) {
+                Ifd ifd1 = readIfd(raf, le, ifd1Offset(ifd0), fileLen);
+                if (ifd1 == null) {
+                    info(log, fileName + ": IFD1 chain pointer " + ifd0.next + " unreadable");
+                } else {
+                    scanIfd(ifd1, le, "IFD1", out.cands, state);
+                    debug(log, fileName + ": IFD1 " + ifd1.count + " entries, "
+                            + out.cands.size() + " thumbnail pointer(s)");
+                }
             }
         }
+        if (out.cands.isEmpty()) {
+            info(log, fileName + ": no 0x0201/0x0202 in IFD0/IFD1");
+        }
+
+        // ---- Source 2: Sony MakerNote ------------------------------------
+        // 0x927C lives in the ExifIFD, which IFD0 pointed at via 0x8769.
+        if (state.exifIfd > 0 && state.makerNoteOffset <= 0) {
+            Ifd exif = readIfd(raf, le, state.exifIfd, fileLen);
+            if (exif == null) {
+                info(log, fileName + ": ExifIFD at " + state.exifIfd + " unreadable");
+            } else {
+                scanExifForMakerNote(exif, le, state);
+            }
+        }
+        scanMakerNote(raf, le, state, fileLen, out.cands, log, fileName);
+
+        if (out.cands.isEmpty()) {
+            info(log, fileName + ": MakerNote yielded no thumbnail pointer either");
+        }
+        return out;
     }
 
     // ========================================================================
     // Candidate selection
     // ========================================================================
+
+    /** What the ranking settled on, or why nothing was usable. */
+    private static final class Selection {
+        Candidate best;
+        int w;
+        int h;
+        boolean hasSof;
+        String failDetail;
+    }
 
     /**
      * Validates every candidate and picks one.
@@ -190,15 +305,22 @@ public final class ArwThumbnailExtractor {
      *       MakerNote.</li>
      * </ol>
      *
+     * <p>Validation reads at most {@link #SOF_PROBE_BYTES} per candidate: the
+     * JPEG magic and the SOF are both near the start, and the payload length
+     * comes from the IFD, not from the bytes. That is what lets
+     * {@link #probe(File, ServerLog)} answer {@code GetObjectInfo} without
+     * paying for 2 MB per photo.
+     *
      * <p>A candidate without a parsable SOF is still deliverable: the bytes are a
      * valid JPEG, only the dimension probe failed. It is used when nothing better
      * exists, and it is logged at INFO so the gap is visible in the field.
      */
-    private static ThumbnailResult choose(List<Candidate> candidates, RandomAccessFile raf,
-                                          long fileLen, ServerLog log, String fileName)
+    private static Selection select(List<Candidate> candidates, RandomAccessFile raf,
+                                    long fileLen, ServerLog log, String fileName)
             throws IOException {
+        Selection sel = new Selection();
+
         Candidate best = null;
-        byte[] bestBytes = null;
         int bestW = 0, bestH = 0;
         boolean bestSof = false;
         int bestEdge = Integer.MAX_VALUE;
@@ -218,24 +340,26 @@ public final class ArwThumbnailExtractor {
                 continue;
             }
 
-            byte[] bytes = readAt(raf, c.offset, c.length, fileLen);
-            if (bytes == null) {
+            int probeLen = Math.min(c.length, SOF_PROBE_BYTES);
+            byte[] head = readAt(raf, c.offset, probeLen, fileLen);
+            if (head == null) {
                 info(log, fileName + ": " + label + " unreadable at " + c.offset);
                 continue;
             }
-            if (!JpegSofParser.looksLikeJpeg(bytes)) {
+            if (!JpegSofParser.looksLikeJpeg(head)) {
                 info(log, fileName + ": " + label + " does not start with FFD8FF ("
-                        + hex(bytes, 3) + "), skipped");
+                        + hex(head, 3) + "), skipped");
                 continue;
             }
 
-            int[] wh = JpegSofParser.readSize(bytes);
+            int[] wh = JpegSofParser.readSize(head);
             boolean hasSof = wh != null && wh[0] > 0 && wh[1] > 0;
             int edge = hasSof ? Math.max(wh[0], wh[1]) : Integer.MAX_VALUE;
 
             debug(log, fileName + ": candidate " + label + " len=" + c.length
                     + (hasSof ? " sof=" + wh[0] + "x" + wh[1] + " longEdge=" + edge
-                              : " sof=MISSING"));
+                              : " sof=" + (probeLen < c.length ? "not in first " + probeLen + "B"
+                                                              : "MISSING")));
 
             boolean take;
             if (best == null) {
@@ -250,7 +374,6 @@ public final class ArwThumbnailExtractor {
 
             if (take) {
                 best = c;
-                bestBytes = bytes;
                 bestSof = hasSof;
                 bestW = hasSof ? wh[0] : 0;
                 bestH = hasSof ? wh[1] : 0;
@@ -259,14 +382,18 @@ public final class ArwThumbnailExtractor {
         }
 
         if (best == null) {
-            return ThumbnailResult.fail(ThumbnailResult.NO_THUMBNAIL, "no usable JPEG candidate");
+            sel.failDetail = "no usable JPEG candidate";
+            return sel;
         }
         if (!bestSof) {
             info(log, fileName + ": selected " + best.source + "/" + best.where
                     + " but SOF could not be parsed — dimensions unknown");
         }
-        return ThumbnailResult.ok(bestBytes, bestW, bestH, bestSof, best.source,
-                best.source + "/" + best.where);
+        sel.best = best;
+        sel.w = bestW;
+        sel.h = bestH;
+        sel.hasSof = bestSof;
+        return sel;
     }
 
     // ========================================================================

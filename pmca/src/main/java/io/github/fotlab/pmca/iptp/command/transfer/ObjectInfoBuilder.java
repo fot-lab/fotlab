@@ -10,6 +10,7 @@ import io.github.fotlab.pmca.dcim.DcimEntry.FileEntry;
 import io.github.fotlab.pmca.dcim.DcimEntry.DirectoryEntry;
 import io.github.fotlab.pmca.dcim.FileTypeMapper;
 import io.github.fotlab.pmca.iptp.command.opcodes.PtpStd;
+import io.github.fotlab.pmca.thumbnail.ThumbnailFacts;
 import io.github.fotlab.pmca.util.LittleEndianDataOutputStream;
 
 /**
@@ -73,14 +74,30 @@ public final class ObjectInfoBuilder {
     /**
      * Builds an ObjectInfo dataset for one DcimEntry.
      *
+     * <p>{@code thumb} carries what the responder knows about this object's
+     * printable thumbnail. Its values are written straight into offsets 12/14/18/22,
+     * so the size the client reads here is the size {@code GetThumb} will actually
+     * deliver — a mismatch makes the initiator under- or over-allocate.
+     *
+     * <p>Reporting {@code ThumbFormat = 0x0000} for an object that does own a
+     * thumbnail is not a harmless "we are shy" signal: per PIMA 15740 §5.5.2 that
+     * value means "non-image object", and per §10.4.8 the initiator decides whether
+     * to issue {@code GetThumb} from this dataset. A zero here means the request is
+     * never made. Hence a probed ARW reports its real JPEG thumbnail, and only a
+     * genuinely thumbnail-less object reports 0.
+     *
      * @param storageId       storage identifier (pmca uses 0x00010001)
-     * @param parentHandle    handle of the parent directory (obtained from PtpObjectCatalog)
+     * @param parentHandle    handle of the parent directory (from PtpObjectCatalog)
+     * @param thumb           probed thumbnail facts; null is treated as "none"
      * @param e               the file or directory to describe
      */
-    public static byte[] buildObjectInfo(long storageId, int parentHandle, DcimEntry e) {
+    public static byte[] buildObjectInfo(long storageId, int parentHandle,
+                                         ThumbnailFacts thumb, DcimEntry e) {
         boolean dir = e.isDirectory();
         long size = dir ? 0L : ((FileEntry) e).size;
         boolean size64 = !dir && size > SIZE_32_MAX;
+        // A folder never serves a thumbnail, whatever the probe said.
+        boolean hasThumb = !dir && thumb != null && thumb.present && thumb.byteSize > 0;
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream(128);
         try {
@@ -90,10 +107,10 @@ public final class ObjectInfoBuilder {
                                 : FileTypeMapper.objectFormatOf(e.name)); // 4
             w.writeLEUShort(0x0000);                      // 6 protection
             w.writeLEUInt(size64 ? SIZE_32_MAX : size);   // 8 UINT32
-            w.writeLEUShort(0x0000);                      // 12 ThumbFormat = none
-            w.writeLEUInt(0);                             // 14 ThumbCompressedSize
-            w.writeLEUInt(0);                             // 18 ThumbPixWidth
-            w.writeLEUInt(0);                             // 22 ThumbPixHeight
+            w.writeLEUShort(hasThumb ? thumb.formatCode : 0x0000);     // 12 ThumbFormat
+            w.writeLEUInt(hasThumb ? thumb.byteSize : 0L);             // 14 ThumbCompressedSize
+            w.writeLEUInt(hasThumb && thumb.width > 0 ? thumb.width : 0L);   // 18 ThumbPixWidth
+            w.writeLEUInt(hasThumb && thumb.height > 0 ? thumb.height : 0L); // 22 ThumbPixHeight
             w.writeLEUInt(0);                             // 26 ImagePixWidth — unknown
             w.writeLEUInt(0);                             // 30 ImagePixHeight
             w.writeLEUInt(0);                             // 34 ImageBitDepth — 0 = unknown

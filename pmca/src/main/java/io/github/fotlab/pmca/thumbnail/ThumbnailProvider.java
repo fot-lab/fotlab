@@ -1,6 +1,8 @@
 package io.github.fotlab.pmca.thumbnail;
 
 import java.io.File;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 
 import io.github.fotlab.pmca.server.ServerLog;
 
@@ -37,7 +39,20 @@ public final class ThumbnailProvider {
     /** Above this long edge the passthrough is logged at INFO instead of DEBUG. */
     public static final int LONG_EDGE_INFO_THRESHOLD = 1920;
 
+    /**
+     * Bounded facts cache. {@code GetObjectInfo} runs once per object on every
+     * listing, and a folder of a few hundred RAWs is normal, so a re-probe per
+     * request would mean hundreds of file opens per scroll. Keyed by path and
+     * invalidated by (mtime, length); each entry is a few dozen bytes, so the
+     * bound is entries, not bytes.
+     */
+    private static final int FACTS_CACHE_ENTRIES = 512;
+
     private final ServerLog log;
+
+    /** Access-ordered so the eldest (least recently used) entry falls out first. */
+    private final LinkedHashMap<String, CachedFacts> factsCache =
+            new LinkedHashMap<String, CachedFacts>(64, 0.75f, true);
 
     public ThumbnailProvider(ServerLog log) {
         this.log = log;
@@ -104,6 +119,111 @@ public final class ThumbnailProvider {
                     + LONG_EDGE_INFO_THRESHOLD + " — passthrough (" + dt + "ms)");
         }
         return r;
+    }
+
+    // ========================================================================
+    // ObjectInfo facts — what the dataset should claim about the thumbnail
+    // ========================================================================
+
+    /**
+     * Answers the {@code ObjectInfo} question: can this object serve a thumbnail,
+     * and of what size?
+     *
+     * <p>Why this exists at all: PIMA 15740 §5.5.2 says {@code ThumbFormat} and
+     * {@code ThumbCompressedSize} should be 0 only for non-image objects, and
+     * §10.4.8 makes that dataset the input an initiator uses to decide whether to
+     * issue {@code GetThumb}. Reporting 0 for an ARW that does own a thumbnail
+     * therefore means the request is never sent — the thumbnail code would be
+     * correct and still never run.
+     *
+     * <p>Cost control: the probe reads TIFF directories and at most 16 KB per
+     * candidate; the payload is never loaded here (that is {@link #getThumbnail}'s
+     * job). Results are cached per path and invalidated by (mtime, length).
+     * {@code GetObjectHandles} deliberately does no probing at all — only objects
+     * the client actually asks about are inspected.
+     *
+     * <p>Never throws and never returns null.
+     */
+    public ThumbnailFacts facts(String path, String name, String mimeType) {
+        if (path == null || name == null) {
+            return ThumbnailFacts.NONE;
+        }
+
+        boolean jpeg = looksJpeg(mimeType) || hasExt(name, "jpg") || hasExt(name, "jpeg");
+        boolean arw = looksArw(mimeType) || hasExt(name, "arw") || hasExt(name, "sr2");
+
+        if (jpeg) {
+            // Policy: a JPEG is served whole through GetObject; it offers no
+            // separate thumbnail, so the dataset honestly says so.
+            debug(name + ": jpeg — ObjectInfo claims no thumbnail (policy)");
+            return ThumbnailFacts.NONE;
+        }
+        if (!arw) {
+            debug(name + ": format not covered (mime=" + mimeType + ") — ObjectInfo claims none");
+            return ThumbnailFacts.NONE;
+        }
+
+        File file = new File(path);
+        if (!file.isFile() || !file.canRead()) {
+            info(name + ": unreadable at " + path + " — ObjectInfo claims no thumbnail");
+            return ThumbnailFacts.absent("unreadable");
+        }
+
+        long mtime = file.lastModified();
+        long length = file.length();
+
+        synchronized (this) {
+            CachedFacts hit = factsCache.get(path);
+            if (hit != null && hit.lastModified == mtime && hit.length == length) {
+                debug(name + ": thumb facts from cache — " + hit.facts);
+                return hit.facts;
+            }
+        }
+
+        long t0 = System.currentTimeMillis();
+        ThumbnailFacts f;
+        try {
+            f = ArwThumbnailExtractor.probe(file, log);
+        } catch (Throwable t) {
+            f = ThumbnailFacts.absent(t.getClass().getSimpleName());
+        }
+        long dt = System.currentTimeMillis() - t0;
+
+        synchronized (this) {
+            factsCache.put(path, new CachedFacts(mtime, length, f));
+            if (factsCache.size() > FACTS_CACHE_ENTRIES) {
+                Iterator<String> eldest = factsCache.keySet().iterator();
+                if (eldest.hasNext()) {
+                    eldest.next();
+                    eldest.remove();
+                }
+            }
+        }
+
+        if (f.present) {
+            debug(name + ": ObjectInfo thumb " + f.byteSize + "B"
+                    + (f.width > 0 ? " " + f.width + "x" + f.height : " size?")
+                    + " from " + f.detail + " (" + dt + "ms)");
+        } else {
+            // Absence is worth INFO: it is the difference between "client never
+            // asked" and "client asked and we had nothing", which is exactly what
+            // a field report has to distinguish.
+            info(name + ": ObjectInfo claims no thumbnail — " + f.detail + " (" + dt + "ms)");
+        }
+        return f;
+    }
+
+    /** One cached answer, keyed by path and invalidated by (mtime, length). */
+    private static final class CachedFacts {
+        final long lastModified;
+        final long length;
+        final ThumbnailFacts facts;
+
+        CachedFacts(long lastModified, long length, ThumbnailFacts facts) {
+            this.lastModified = lastModified;
+            this.length = length;
+            this.facts = facts;
+        }
     }
 
     // ========================================================================

@@ -304,9 +304,9 @@ ObjectInfo dataset 标准布局（**固定段 52 字节 + 4 个 counted string�
 | 4 | 2 | ObjectFormat | UINT16（目录 = 0x3001 Association，文件按扩展名） |
 | 6 | 2 | ProtectionStatus | UINT16 (0) |
 | 8 | 4 | ObjectCompressedSize | **UINT32**（>4GB 时写 0xFFFFFFFF，真实值放数据集末尾 UINT64） |
-| 12 | 2 | ThumbFormat | UINT16 (0) |
-| 14 | 4 | ThumbCompressedSize | UINT32 |
-| 18 | 4 | ThumbPixWidth | UINT32 |
+| 12 | 2 | ThumbFormat | UINT16（ARW 探测到内嵌 JPEG 时 `0x3801`，否则 0） |
+| 14 | 4 | ThumbCompressedSize | UINT32（= `GetThumb` 实发字节数；0 表示无缩略图） |
+| 18 | 4 | ThumbPixWidth | UINT32（SOF 解析失败则 0，字段可选） |
 | 22 | 4 | ThumbPixHeight | UINT32 |
 | 26 | 4 | ImagePixWidth | UINT32 |
 | 30 | 4 | ImagePixHeight | UINT32 |
@@ -319,6 +319,10 @@ ObjectInfo dataset 标准布局（**固定段 52 字节 + 4 个 counted string�
 
 早期实现写成固定 157 字节（内联 UINT64 尺寸、UINT16 位深、多余 ObjectType、定长填充字符串、
 ASCII 定长日期）→ 客户端整段错位，抛异常后回落到"名字=句柄数字、size=0"。
+
+缩略图 4 个字段不是装饰（PIMA 15740 §5.5.2 / §10.4.8）：图像对象报 0 等于声明"无缩略图"，
+initiator 依据该数据集决定是否发 `GetThumb`。当前实现对非目录对象调 `ThumbnailProvider.facts()`
+按 `jpg / arw-ifd / 其它` 探测；`GetObjectHandles` 阶段不探测。见 `getthumb-ladder.md` §8.2。
 
 ### 7.9 GetObject (0x1009) — I → R
 

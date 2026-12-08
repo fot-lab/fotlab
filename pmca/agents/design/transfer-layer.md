@@ -595,7 +595,19 @@ params = [objectHandle (UINT32)]
 
 **历史坑（已修复）**：本表曾是"157 字节定长 / ObjectSize UINT64 内联 / 文件名 55 字节 / 日期 15 字节 ASCII"的写法，按它实现出来的数据集会让客户端把文件名解析成数字、把对象大小读成一堆缩略图字段。当前实现见 `pmca/src/main/java/io/github/fotlab/pmca/iptp/command/transfer/ObjectInfoBuilder.java`（`OBJECT_INFO_FIXED_SIZE = 52`）。
 
-**ThumbFormat 取值**：当前恒为 `0x0000`（不声明缩略图）。`GetThumb` 仍可工作，客户端按 ObjectHandle 直接问即可；不填的原因（逐对象解析 IFD 的代价）见 [`getthumb-ladder.md`](getthumb-ladder.md) §8.1。
+**缩略图字段（12/14/18/22）不是"可以不填"的装饰**。PIMA 15740 §5.5.2 规定 `ThumbFormat` 与 `ThumbCompressedSize`"should only be 0x00000000 for the case of non-image objects"（理由是"图像对象必须能以缩略图响应请求"），§10.4.8 又明确 GetObjectInfo 的用途是让 initiator"在决定是否发起 GetThumb 之前"掌握信息。因此图像对象报 0 等于告诉客户端"我没有缩略图"，客户端不会发 `GetThumb`。
+
+当前取值：
+
+| 对象 | offset 12 `ThumbFormat` | offset 14 `ThumbCompressedSize` | offset 18/22 |
+|---|---|---|---|
+| 目录 | `0x0000` | 0 | 0 |
+| JPG | `0x0000` | 0 | 0 | 策略：JPEG 整体由 `GetObject` 提供，不单列缩略图 |
+| 其它格式 | `0x0000` | 0 | 0 |
+| ARW（探测到内嵌 JPEG） | `0x3801` | 该 JPEG 的真实字节数 | SOF 尺寸，解析失败则 0（字段可选，0 合法） |
+| ARW（探测不到） | `0x0000` | 0 | 0 | 此时 `GetThumb` 返回 `0x2005`，两条路径结论一致 |
+
+size 与 `GetThumb` 实发字节数由同一套候选选择逻辑产出，必然相等。探测时机、缓存与代价见 [`getthumb-ladder.md`](getthumb-ladder.md) §8.2。
 
 ### 5.9 GetObject (0x1009, data-in, 1 param) — 最核心的 opcode
 
@@ -720,6 +732,10 @@ object PtpResponseBuilder {
         modifyDate: String,
         imageWidth: Long = 0L,
         imageHeight: Long = 0L,
+        thumbPresent: Boolean = false,   // from ThumbnailProvider.facts(); folder/JPEG/其它 = false
+        thumbBytes: Long = 0L,           // MUST equal what GetThumb will send
+        thumbW: Long = 0L,               // SOF width, 0 when unparsed
+        thumbH: Long = 0L,
     ): ByteArray {
         val needs64 = sizeBytes > 0xFFFFFFFFL
         val out = ByteArrayOutputStream(128)
@@ -728,10 +744,10 @@ object PtpResponseBuilder {
         out.u16(if (isDirectory) 0x3001 else objectFormat)    // 4 ObjectFormat
         out.u16(0x0000)                                       // 6 protection
         out.u32(if (needs64) 0xFFFFFFFFL else sizeBytes)      // 8 UINT32, sentinel when 64-bit
-        out.u16(0x0000)                                       // 12 ThumbFormat = none
-        out.u32(0L)                                           // 14 ThumbCompressedSize
-        out.u32(0L)                                           // 18 ThumbPixWidth
-        out.u32(0L)                                           // 22 ThumbPixHeight
+        out.u16(if (thumbPresent) 0x3801 else 0x0000)          // 12 ThumbFormat
+        out.u32(if (thumbPresent) thumbBytes else 0L)          // 14 ThumbCompressedSize — 与 GetThumb 实发字节数一致
+        out.u32(if (thumbPresent and hasSof) thumbW else 0L)   // 18 ThumbPixWidth
+        out.u32(if (thumbPresent and hasSof) thumbH else 0L)   // 22 ThumbPixHeight
         out.u32(imageWidth)                                   // 26 ImagePixWidth
         out.u32(imageHeight)                                  // 30 ImagePixHeight
         out.u32(0L)                                           // 34 ImageBitDepth (UINT32, 0 = unknown)
@@ -976,3 +992,4 @@ Server 收到 CANCEL 后:
 | 2026-12-08 | 新增 §5.11 GetThumb (0x100A)：单参数、JPEG 原字节直传、四类 `0x2005` 分支与 `0x100A` 必须出现在 `DeviceInfo.OperationsSupported` 的要求。提取阶梯细节外链 [`getthumb-ladder.md`](getthumb-ladder.md) |
 | 2026-12-08 | 修正 §5.8 ObjectInfo 布局：删除"157 字节定长 / ObjectSize 内联 UINT64 / ObjectType 字段 / ImageBitDepth UINT16 / 文件名 55 字节 / 日期 15 字节 ASCII / Keywords 26 字节"七处错误，改为"52 字节固定头 + 4 个 PTP 计数式字符串 + 条件尾部 UINT64"，并说明目录由 `ObjectFormat=0x3001` + `AssociationType=0x0001` 表达。同步替换 §6 参考实现中的 `buildObjectInfo`（原按 157 字节分配） |
 | 2026-12-08 | 清理剩余失效描述：§5.1 DeviceInfo 改为"五个数组计数均为 UINT32 + 五个 PTP 计数串"（原文写 UINT16 计数、VendorExtensionDesc 64 字节、四个字符串各 40 字节定长，并给错了格式码 —— TIFF 应为 `0x380D`、`0x3804` 是 BMP、HEIF 是 `0x3812`）；§5.5 GetStorageInfo 与 §6 `buildStorageInfo` 改为"34 字节固定头 + 两个计数串"，`FilesystemType` 由 `0x0001` 更正为 `0x0002`，卷标更正为 `"FotLabSD"`，弃用 214 字节定长分配；§6 删除 `utf16le(s, fixedBytes)` / `ascii(s, fixedBytes)` 两个定宽字符串助手，避免再次被套用到这三个 dataset 上 |
+| 2026-12-08 | 修正 §5.8 缩略图字段语义：删除"`ThumbFormat` 恒为 `0x0000`，`GetThumb` 仍可工作"的说法（与 PIMA 15740 §5.5.2/§10.4.8 冲突，且客户端以 offset 14 的 size 决定是否发 `GetThumb`）。改为按对象类型分档：目录/JPG/其它格式写 0，ARW 探测到内嵌 JPEG 时写 `0x3801` + 真实字节数 + SOF 尺寸。同步更新 §6 参考实现的 `buildObjectInfo` 参数（新增 thumb 四项） |

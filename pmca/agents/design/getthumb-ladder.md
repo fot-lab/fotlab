@@ -181,6 +181,11 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | P26 | 完全失败 | INFO | `no thumbnail (status=…, detail) in Tms — PTP answers 0x2005` | 总账 |
 | P27 | PTP 层：handle 无效 | WARN | `GetThumb handle=N not in catalog / is a directory` | 客户端传错 handle |
 | P28 | PTP 层：成功发送 | DEBUG | `GetThumb '<name>' NB <detail> WxH` | 与 P23–P25 对齐 |
+| P29 | ObjectInfo 探测命中缓存 | DEBUG | `<name>: thumb facts from cache — <facts>` | 缓存是否生效 |
+| P30 | ObjectInfo：ARW 有缩略图 | DEBUG | `<name>: ObjectInfo thumb NB WxH from <src>/<where> (Tms)` | 客户端应当据此发 GetThumb |
+| P31 | ObjectInfo：ARW 无缩略图 | INFO | `<name>: ObjectInfo claims no thumbnail — <reason> (Tms)` | 与"客户端没问"区分开 |
+| P32 | ObjectInfo：JPG / 非 ARW | DEBUG | `<name>: jpeg — ObjectInfo claims no thumbnail (policy)` / `format not covered` | 策略性为 0，非异常 |
+| P33 | ObjectInfo：文件不可读 | INFO | `<name>: unreadable at <path> — ObjectInfo claims no thumbnail` | 权限/挂载问题 |
 
 **两级可读性设计**：DEBUG 面向"我在调这个功能"，能看到每个候选与每次探测；INFO 面向"现场用户报了个问题"，只看异常路径和结果，不会刷屏。
 
@@ -190,10 +195,11 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 
 | 文件 | 职责 | 对外 |
 |---|---|---|
+| `thumbnail/ThumbnailFacts.java` | ObjectInfo 用的"事实"值对象：formatCode / byteSize / width / height / present / detail（**不带字节**） | 数据 |
 | `thumbnail/ThumbnailResult.java` | 结果值对象：status / jpeg / width / height / dimsFromSof / source / detail | 数据 |
 | `thumbnail/JpegSofParser.java` | `looksLikeJpeg(byte[])`、`readSize(byte[])` —— 纯字节算术 | 工具 |
-| `thumbnail/ArwThumbnailExtractor.java` | TIFF/IFD 遍历、MakerNote 探测、候选校验与排序 | 机制 |
-| `thumbnail/ThumbnailProvider.java` | 格式分支、阈值日志、计时；**PTP 栈唯一需要知道的类** | 入口 |
+| `thumbnail/ArwThumbnailExtractor.java` | `probe(File, ServerLog)` → `ThumbnailFacts`；`read(File, ServerLog)` → `ThumbnailResult`。两者共用同一套阶梯与排序 | 机制 |
+| `thumbnail/ThumbnailProvider.java` | 格式分支、阈值日志、计时、`facts()` 缓存；**PTP 栈唯一需要知道的类** | 入口 |
 
 分层意图：`ThumbnailProvider` 放**策略**（什么格式给不给、什么尺寸记什么级别），`ArwThumbnailExtractor` 放**机制**（怎么从 TIFF 里挖出字节）。策略变更不需要动解析器，反之亦然。
 
@@ -205,9 +211,43 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | `PtpCommandHandler.handleGetThumb` | 取 `catalog.getEntry(handle)` → `FileEntry` → `ThumbnailProvider.getThumbnail(path, name, mimeType)` → 成功则 `sendInMemoryAndRespond(jpeg)`，失败则 `0x2005` |
 | `ObjectInfoBuilder.buildDeviceInfo` | `OperationsSupported` 增加 `GET_THUMB` —— 不在 DeviceInfo 里声明，规范的客户端根本不会来问 |
 
+| `PtpCommandHandler.handleGetObjectInfo` | 非目录对象调用 `ThumbnailProvider.facts(path, name, mimeType)`，把 `ThumbnailFacts` 交给 `ObjectInfoBuilder.buildObjectInfo(...)` |
+| `ObjectInfoBuilder.buildObjectInfo` | 签名变为 `(storageId, parentHandle, ThumbnailFacts, DcimEntry)`；offset 12/14/18/22 写 `formatCode` / `byteSize` / `width` / `height` |
+| `PtpCommandHandler.handleGetObjectHandles` | **不改**：列目录阶段不做任何探测 |
+
 `GetThumb` 不占用单事务槽（`beginTransaction`）：数据量上限 2 MB，走 `sendInMemoryAndRespond` 与其他小数据集一致；`GetObject`/`GetPartialObject` 的流式槽位语义不受影响。
 
-`GetObjectInfo` 的 `ThumbFormat`/`ThumbPixWidth`/`ThumbPixHeight` **仍然填 0**：填它们需要为每个对象做一次 IFD + SOF 解析，`GetObjectInfo` 是逐对象调用，100 个对象就是 100 次文件读，代价与收益不成比例。客户端按 ObjectHandle 直接 `GetThumb` 即可。
+### 8.2 ObjectInfo 为什么必须声明缩略图（链路接通）
+
+早期版本把 `ThumbFormat` / `ThumbCompressedSize` / `ThumbPixWidth` / `ThumbPixHeight` 全部填 0，理由是"逐对象解析 IFD 代价高"。这条理由站不住，而且写 0 不是"少说一句"，是**说错话**：
+
+- PIMA 15740 §5.5.2 对这两个字段的措辞是"**In order for an object to be referred to as an image, it must be able to produce a thumbnail as the response to a request. Therefore, this value should only be 0x00000000 for the case of non-image objects.**"——图像对象报 0 等于声明自己不是图像。
+- §10.4.8 明确 GetObjectInfo 的用途是"obtain information ... **before deciding whether to retrieve that object or its thumbnail with a succeeding GetThumb or GetObject operation**"。也就是说，客户端是否发 `GetThumb` 由这份数据集决定。
+
+实测的客户端行为与此一致：initiator 读 `ThumbCompressedSize`（offset 14），`== 0` 就认为无缩略图，连 `GetThumb` 都不发。于是缩略图代码即使完全正确，也永远收不到请求——这正是"客户端没缩略图、SystemLog 也没有一条 THUMB 日志"的成因。
+
+**接通方案：同一套选择逻辑，两个出口。**
+
+| 出口 | 用途 | 代价 |
+|---|---|---|
+| `ArwThumbnailExtractor.probe()` | 回答"有没有、多大、多少像素" | TIFF 头 + IFD0/IFD1 + ExifIFD + MakerNote(≤64 KB) + 每候选 ≤16 KB 头部读 |
+| `ArwThumbnailExtractor.read()` | 回答"给我字节" | 上面那些 + 选中候选的一次整段读（≤2 MB） |
+
+两者走**完全相同的** `walk()`（阶梯）与 `select()`（校验与排序），因此 `ObjectInfo` 报的 `ThumbCompressedSize` 与 `GetThumb` 实际发出的字节数**必然相等**。这一点不能打折：客户端会按 dataset 里的长度预分配/校验，若声明 30 KB 实际发 8 KB，行为取决于客户端实现，属于自找的兼容性问题。
+
+**16 KB 头部读的含义。** `select()` 只读每个候选的前 `SOF_PROBE_BYTES = 16 KB`：JPEG magic 在前 3 字节，SOF 通常在前几百字节，而长度来自 IFD 而不是来自字节本身流。所以"有多大"不需要读负载——这是 `probe()` 能在列目录场景存活的前提。若某候选大于 16 KB 且 SOF 落在窗口之后，它仍是可交付的合法 JPEG，只是像素尺寸未知：排序时"有 SOF"优先于"无 SOF"，两者都没有 SOF 时按出现顺序。
+
+**探测范围与缓存。**
+
+| 时机 | 行为 |
+|---|---|
+| `GetObjectHandles` | 不探测。列 500 个文件不产生任何文件读 |
+| `GetObjectInfo`（每个对象一次） | JPG → 直接 `NONE`（策略：JPEG 不提供缩略图）；非 ARW → `NONE`；ARW → `probe()` |
+| 重复 `GetObjectInfo` | 命中缓存，键为 `path`，失效条件 `(lastModified, length)`；上限 512 条，access-order，淘汰最久未用 |
+
+**"没有"也要如实说。** ARW 探测失败（无 IFD 指针 / MakerNote 也无 / 全部候选校验不过 / 读失败）时返回 `ThumbnailFacts.absent(reason)`，ObjectInfo 写 0——此时 `GetThumb` 也会返回 `0x2005`，两条路径结论一致。日志上区分得很清楚：`GetObjectInfo claims no thumbnail — <reason>`（INFO）说明"我们查过了，确实没有"；如果连这条日志都没有，说明客户端根本没问——这两种现场完全不同，不能混。
+
+**未动的字段。** `ImagePixWidth` / `ImagePixHeight` / `ImageBitDepth`（offset 26/30/34）仍为 0：那需要解析图像本体（ARW 主 IFD 的 `0x0100/0x0101`，或 JPEG 的 SOF），与本模块"只挖缩略图"的边界无关，属独立改动。
 
 ---
 
@@ -217,8 +257,13 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 |---|---|---|
 | 元数据读 | 每次 2–4 次 `readFully`，各 16 B–6 KB | TIFF 头、IFD0、IFD1、ExifIFD |
 | MakerNote 读 | 1 次，≤ 64 KB | 上限由 `MAX_MAKER_NOTE_BYTES` 截断 |
-| 候选读 | 每候选 ≤ 2 MB | 实际缩略图通常 5–50 KB |
-| 峰值堆 | 一份被选中候选的 `byte[]` | 不加载原图、不解码像素、不建 Bitmap |
+| `probe()` 候选读 | 每候选 ≤ 16 KB（不读负载） | `SOF_PROBE_BYTES`；只取 magic + SOF |
+| `read()` 候选读 | 每候选 ≤ 16 KB 头部 + 选中者一次 ≤ 2 MB | 实际缩略图通常 5–50 KB |
+| 峰值堆（`read`） | 一份被选中候选的 `byte[]` | 不加载原图、不解码像素、不建 Bitmap |
+| 峰值堆（`probe`） | 单个 ≤ 16 KB 的 `byte[]` + `ThumbnailFacts` | 逐对象丢弃，不累积 |
+| `probe()` 缓存 | ≤ 512 条 × 几十字节 ≈ 几十 KB | 键为 path，失效 `(mtime, length)` |
+
+**列目录的量级对比**：`GetObjectHandles` 0 次文件读；客户端逐对象问 `GetObjectInfo` 时，每个 ARW 约 5–8 次小 seek + 1–3 次 16 KB 读（缓存失效时）。旧方案（`choose()` 对每个候选整段读 ≤2 MB）在 500 个 ARW 的目录上会读近 1 GB，这正是 `probe()` 必须只读头部的原因。
 
 **没有 Bitmap，没有 BitmapFactory，没有全文件读入。** 这也是 B4（不重编码）带来的额外收益。
 
@@ -237,6 +282,9 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | 读取异常 / 畸形文件 | `OPERATION_NOT_SUPPORTED` | INFO（catch `Throwable`，绝不让命令线程崩） |
 | SOF 解析不到但有 JPEG | **OK**，原字节 | INFO (P22/P25) |
 | 长边 > 1920 | **OK**，原字节 | INFO (P24) |
+| `GetObjectInfo`：JPG / 非 ARW | dataset 写 0 | DEBUG |
+| `GetObjectInfo`：ARW 探测成功 | dataset 写 `0x3801` + 真实字节数 + SOF 尺寸 | DEBUG |
+| `GetObjectInfo`：ARW 探测失败 | dataset 写 0，`GetThumb` 同样 `0x2005` | INFO（带原因） |
 
 数据阶段先行、`COMMAND_RESPONSE` 后行，顺序与既有 `sendInMemoryAndRespond` 一致（CIPA DC-X005 Figure 14）。
 
@@ -260,3 +308,4 @@ G1–G4 可在 PC 上对样本目录离线跑（提取器只依赖 `java.io`）�
 ## Change History
 
 - 2026-12-08: 首次创建。确立格式分支（JPEG/其它一律 `0x2005`，仅 ARW 走阶梯）、三段提取阶梯（IFD0 → IFD1 → MakerNote `0xB028/0x0088`）、候选校验四项、全局排序三条（有 SOF 优先 / 长边最短优先 / 同长边按阶梯顺序）、长边 1920 的"仅影响日志级别"定位、P01–P28 探针表，以及"尺寸只读不假设"的证据链（`Sony.pm:0xb02c`、`sony.cpp:1539-1546`、合成样本不可用于统计）。
+- 2026-12-08: 新增 §8.2，接通 ObjectInfo 链路。原 §8 断言"`ThumbFormat`/`ThumbPixWidth`/`ThumbPixHeight` 仍填 0，客户端按句柄直接问即可"——该断言与 PIMA 15740 §5.5.2/§10.4.8 冲突，且与实测客户端行为冲突（客户端读 offset 14 的 `ThumbCompressedSize`，为 0 就不发 `GetThumb`）。改为：`GetObjectHandles` 不探测，`GetObjectInfo` 对非目录对象调 `ThumbnailProvider.facts()`，按 jpg / arw-ifd / 其它分支；`ArwThumbnailExtractor` 拆成 `probe()`（≤16 KB 头部读）与 `read()`（取字节）共用同一套 `walk()`+`select()`，保证声明的 size 与实发字节数相等；新增按 `path + (mtime, length)` 失效的 512 条 facts 缓存；新增 P29–P33 探针。

@@ -12,6 +12,7 @@ import io.github.fotlab.pmca.iptp.command.transfer.ObjectInfoBuilder;
 import io.github.fotlab.pmca.iptp.command.transfer.PacketWriter;
 import io.github.fotlab.pmca.server.ServerLog;
 import io.github.fotlab.pmca.state.BridgeEvent;
+import io.github.fotlab.pmca.thumbnail.ThumbnailFacts;
 import io.github.fotlab.pmca.thumbnail.ThumbnailProvider;
 import io.github.fotlab.pmca.thumbnail.ThumbnailResult;
 import io.github.fotlab.pmca.state.BridgeState;
@@ -455,8 +456,16 @@ public class PtpCommandHandler {
             writeResponse(PtpStd.INVALID_OBJECT_HANDLE, tid);
             return;
         }
+        // Probe this one object only; GetObjectHandles stays probe-free so listing
+        // a folder costs nothing. The facts come from the same candidate ladder
+        // GetThumb uses, so the advertised size always matches the payload.
+        ThumbnailFacts facts = null;
+        if (!e.isDirectory()) {
+            DcimEntry.FileEntry fe = (DcimEntry.FileEntry) e;
+            facts = thumbs.facts(fe.path, fe.name, fe.mimeType);
+        }
         byte[] payload = ObjectInfoBuilder.buildObjectInfo(
-                0x00010001L, catalog.parentHandleOf(handle), e);
+                0x00010001L, catalog.parentHandleOf(handle), facts, e);
         sendInMemoryAndRespond(payload, tid, PtpStd.OK);
     }
 
