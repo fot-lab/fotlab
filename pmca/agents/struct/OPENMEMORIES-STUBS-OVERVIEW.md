@@ -35,6 +35,7 @@
 | [OPENMEMORIES-API-CAMERA-HARDWARE.md](OPENMEMORIES-API-CAMERA-HARDWARE.md) | 拍摄/传感器/DSP | `CameraEx`、`CameraSequence`、`DSP`、`DeviceBuffer`/`DeviceMemory`、`YUVPlaneExtractor`、`MemoryMapConfig` |
 | [OPENMEMORIES-API-GRAPHICS-DISPLAY.md](OPENMEMORIES-API-GRAPHICS-DISPLAY.md) | 影像处理/显示 | `OptimizedImage(Factory)`、`JpegExporter`、`imagefilter.*`（9 种滤镜）、`ImageAnalyzer`、`OptimizedImageView`、`avio.DisplayManager`、`Cec`、`indicator.Light`/`SubLCD`、`AvindexGraphics` |
 | [OPENMEMORIES-API-MEDIA-AVINDEX.md](OPENMEMORIES-API-MEDIA-AVINDEX.md) | 媒体/内容库 | `MediaPlayer`、`MediaRecorder`、`AudioRecord`/`AudioTrack`/`AudioManager`、`HighlightMovieMaker`、`AvindexStore`（内容数据库 ContentProvider）、`AvindexContentInfo`、`MediaInfo` |
+| [OPENMEMORIES-AVINDEX-RAW-PAYLOAD.md](OPENMEMORIES-AVINDEX-RAW-PAYLOAD.md) | 媒体/内容库（专题） | avindex 三个边界：缩略图是否受载体格式限制、目录可见性、RAW 载荷访问（无 `getRawImage`，只能走 `_data`） |
 | [OPENMEMORIES-API-SYSTEM-SETTINGS.md](OPENMEMORIES-API-SYSTEM-SETTINGS.md) | 系统/设置/外设 | `ScalarProperties`、`ScalarInput`/`KeyStatus`、`TimeUtil`、`didep.*`（Power/Gps/Nfc/Bluetooth/Media 格式化/Settings/Status 抑制/Temperature/Caution 提示/Gpelibrary/ScalarSystemManager/Kikilog）、`android.app` 私有管理器、SSDP |
 | [OPENMEMORIES-API-WIFI.md](OPENMEMORIES-API-WIFI.md) | 网络 | `wifi.direct.DirectManager`/`DirectDevice`/`DirectConfiguration`/`DirectError`、`wifi.p2p.WifiP2pExtManager`、`wifi.wps.WpsManager`/`Credential`、`android.app.WifiSettingManager` |
 
@@ -64,3 +65,4 @@ dependencies {
 
 - 2026-12-07: 首次创建。基于对 `stubs` 322 个 `.j` 文件全量签名提取（`tmp/stubs_api_dump.txt`）的调研，梳理 stubs vs framework wrapper 的覆盖差与分类索引。
 - 2026-12-08: 新增同目录 [`PMCADEMO-API-INVENTORY.md`](PMCADEMO-API-INVENTORY.md) 并在 §3 置顶引用 —— 该表回答的是另一个问题：PMCADemo 到底调用过哪些组件、各自属于 wrapper / stub / Android 哪一层，每条附文件行号。本文件继续只负责"stubs 覆盖了什么"。
+- 2026-12-08: §3 分类表新增 [`OPENMEMORIES-AVINDEX-RAW-PAYLOAD.md`](OPENMEMORIES-AVINDEX-RAW-PAYLOAD.md) —— avindex 专题（缩略图格式约束 / 目录可见性 / RAW 载荷访问）。

@@ -204,7 +204,7 @@ public final class ObjectInfoBuilder {
                 PtpStd.GET_STORAGE_IDS, PtpStd.GET_STORAGE_INFO,
                 PtpStd.GET_NUM_OBJECTS, PtpStd.GET_OBJECT_HANDLES,
                 PtpStd.GET_OBJECT_INFO, PtpStd.GET_OBJECT,
-                PtpStd.GET_PARTIAL_OBJECT,
+                PtpStd.GET_PARTIAL_OBJECT, PtpStd.GET_THUMB,
         };
         int[] formats = {
                 PtpStd.FORMAT_UNDEFINED, PtpStd.FORMAT_JPEG, PtpStd.FORMAT_PNG,

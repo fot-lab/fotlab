@@ -549,41 +549,51 @@ UINT32 Handle[N-1]
 params = [objectHandle (UINT32)]
 ```
 
-**响应 payload** (ObjectInfo dataset, PIMA 15740 §5.1.4):
+**响应 payload** (ObjectInfo dataset, PIMA 15740 §5.1.4): **变长数据集，不是定长 157 字节**。固定部分 52 字节，其后是 4 个计数式 PTP 字符串，末尾可能再挂一个 8 字节 UINT64。
 
 | Offset | Size | Field | Type |
 |--------|------|-------|------|
 | 0 | 4 | StorageID | UINT32 |
 | 4 | 2 | ObjectFormat | UINT16 |
-| 6 | 2 | ObjectProtectionStatus | UINT16 (0x0000) |
-| 8 | 4 | ObjectSize | UINT64 LE — 8 字节 |
-| 16 | 2 | ThumbFormat | UINT16 (0x0000, 无) |
-| 18 | 4 | ThumbCompressedSize | UINT32 (0x00000000) |
-| 22 | 4 | ThumbWidth | UINT32 (0x00000000) |
-| 26 | 4 | ThumbHeight | UINT32 (0x00000000) |
-| 30 | 4 | ImageWidth | UINT32 |
-| 34 | 4 | ImageHeight | UINT32 |
-| 38 | 2 | ImageBitDepth | UINT16 (8 / 16 / etc.) |
-| 40 | 4 | ParentObjectHandle | UINT32 |
-| 44 | 2 | ObjectType | UINT16 (0x3001=目录, 0x0000=文件) |
-| 46 | 55 | ObjectFileName | UTF-16LE + null, 55 字节固定 |
-| 101 | 15 | CaptureDate | "YYYYMMDDTHHMMSS" + null (15 字节, ASCII) |
-| 116 | 15 | ModificationDate | 同上 |
-| 131 | 26 | Keywords | UTF-16LE + null, 26 字节 |
-| **总计** | **157 字节** | | |
+| 6 | 2 | ObjectProtectionStatus | UINT16 (0x0000 = normal) |
+| 8 | 4 | ObjectCompressedSize | UINT32 — 见下方哨兵规则 |
+| 12 | 2 | ThumbFormat | UINT16 (0x0000 = none) |
+| 14 | 4 | ThumbCompressedSize | UINT32 |
+| 18 | 4 | ThumbPixWidth | UINT32 |
+| 22 | 4 | ThumbPixHeight | UINT32 |
+| 26 | 4 | ImagePixWidth | UINT32 |
+| 30 | 4 | ImagePixHeight | UINT32 |
+| 34 | 4 | ImageBitDepth | UINT32 — 4 字节，不是 UINT16 |
+| 38 | 4 | ParentObject | UINT32 |
+| 42 | 2 | AssociationType | UINT16 (0x0001 = generic folder) |
+| 44 | 4 | AssociationDesc | UINT32 (reserved, 0) |
+| 48 | 4 | SequenceNumber | UINT32 (0) |
+| 52 | … | Filename | PTP string |
+| … | … | CaptureDate | PTP string |
+| … | … | ModificationDate | PTP string |
+| … | … | Keywords | PTP string（空串） |
+| tail | 8 | ObjectCompressedSize64 | UINT64 — **仅当** offset 8 写了 `0xFFFFFFFF` |
 
-**ObjectFileName 编码**: UTF-16LE, null-terminated, 固定 55 字节。
-55 字节 = 最多 27 个字符 + 2 字节 null terminator。
-如果文件名不足 27 字符, 用 0x0000 填充剩余位置。
+**没有 ObjectType 字段**。数据集在 `SequenceNumber` 之后直接进入字符串区，任何"ObjectType"都是凭空的额外 word —— 多写它会把后面每个字段整体后移 2 字节。
 
-**CaptureDate / ModificationDate**: **ASCII** (不是 UTF-16LE!), "YYYYMMDDTHHMMSS" 格式, 末尾 null。
-15 字节 = 14 个 ASCII 字符 + 1 null。
+**目录如何表达**：`ObjectFormat = 0x3001`（Association）且 `AssociationType = 0x0001`；普通文件是 `ObjectFormat = 0x3000`/`0x3801`/`0xB100`… 加 `AssociationType = 0x0000`。
 
-**ObjectType 值** (PIMA 15740 §5.1.4):
-- 0x0000 = Undefined (普通文件用这个)
-- 0x3001 = Association (目录必须用这个!)
+**字符串编码**：PTP 计数式字符串，不是定长字段、不是 NUL 扫描。
 
-**ObjectSize**: **UINT64**, 用 8 字节 little-endian 写。
+```
+1 字节 count（UTF-16 码元数，含终止符）+ count × UTF-16LE 码元
+空串 = 01 00 00
+```
+
+所以文件名不是"55 字节固定、不足补 0x0000"，日期也不是"15 字节 ASCII" —— 三个日期/名称字段全部是同一个计数式编码，长度随内容变化。
+
+**ObjectCompressedSize 的两段式**：offset 8 只有一个 UINT32。对象大于 4 GiB 时写 `0xFFFFFFFF` 作哨兵，真实 64 位值放在数据集**末尾**（所有字符串之后）。把 UINT64 直接内联在 offset 8，会让 offset 12 之后的每个字段错位。
+
+**`ImageBitDepth` 是 UINT32**：写成 UINT16 会吃掉后面 2 字节，ParentObjectHandle 从此读错。
+
+**历史坑（已修复）**：本表曾是"157 字节定长 / ObjectSize UINT64 内联 / 文件名 55 字节 / 日期 15 字节 ASCII"的写法，按它实现出来的数据集会让客户端把文件名解析成数字、把对象大小读成一堆缩略图字段。当前实现见 `pmca/src/main/java/io/github/fotlab/pmca/iptp/command/transfer/ObjectInfoBuilder.java`（`OBJECT_INFO_FIXED_SIZE = 52`）。
+
+**ThumbFormat 取值**：当前恒为 `0x0000`（不声明缩略图）。`GetThumb` 仍可工作，客户端按 ObjectHandle 直接问即可；不填的原因（逐对象解析 IFD 的代价）见 [`getthumb-ladder.md`](getthumb-ladder.md) §8.1。
 
 ### 5.9 GetObject (0x1009, data-in, 1 param) — 最核心的 opcode
 
@@ -627,6 +637,28 @@ params = [objectHandle (UINT32), offset (UINT32), maxBytes (UINT32)]
 我们的实现: 如果不支持, 回 `OPERATION_NOT_SUPPORTED (0x2005)`。
 如果支持: `RandomAccessFile.seek(offset)` 然后读 maxBytes 字节。
 
+### 5.11 GetThumb (0x100A, data-in, 1 param) — 缩略图
+
+**客户端发送**:
+```
+params = [objectHandle (UINT32)]
+```
+
+**响应 payload**: 一段 JPEG 原字节（非重编码），走一次 `sendInMemoryAndRespond`。
+
+| 对象 | 结果 |
+|---|---|
+| ARW（有内嵌缩略图） | `0x2001 OK` + JPEG 原字节 |
+| ARW（无内嵌缩略图） | `0x2005 OPERATION_NOT_SUPPORTED` |
+| JPEG | `0x2005 OPERATION_NOT_SUPPORTED`（策略：本体已可由 GetObject 直接取走） |
+| 其它格式 | `0x2005 OPERATION_NOT_SUPPORTED` |
+| handle 无效 / 是目录 | `0x2009 INVALID_OBJECT_HANDLE` |
+
+**无尺寸协商**：本 opcode 只有 ObjectHandle，没有目标尺寸，因此服务端不缩放、不转正、不重编码。
+`DeviceInfo.OperationsSupported` 必须包含 0x100A，否则规范的客户端不会调用。
+
+提取阶梯、候选排序、SystemLog 探针与阈值见 [`getthumb-ladder.md`](getthumb-ladder.md)。
+
 ---
 
 ## 6. 完整 Binary Response Builder 参考实现
@@ -650,7 +682,38 @@ object PtpResponseBuilder {
         put(copy)
     }
 
-    /** Build ObjectInfo dataset (157 bytes). */
+    // Little-endian appenders for the variable-length datasets below.
+    private fun ByteArrayOutputStream.u16(v: Int) {
+        write(v and 0xFF); write((v shr 8) and 0xFF)
+    }
+    private fun ByteArrayOutputStream.u32(v: Long) {
+        for (i in 0 until 4) write(((v shr (8 * i)) and 0xFF).toInt())
+    }
+    private fun ByteArrayOutputStream.u64(v: Long) {
+        for (i in 0 until 8) write(((v shr (8 * i)) and 0xFF).toInt())
+    }
+
+    /**
+     * PTP counted string: 1 byte element count (UTF-16 code units INCLUDING the
+     * terminator) + that many UTF-16LE units. Empty string = 01 00 00.
+     * NOT a fixed-width field and NOT NUL-terminated ASCII.
+     */
+    private fun ByteArrayOutputStream.ptpString(s: String) {
+        write((s.length + 1) and 0xFF)
+        for (i in s.indices) {
+            val c = s[i].code
+            write(c and 0xFF)
+            write((c shr 8) and 0xFF)
+        }
+        write(0)
+        write(0)
+    }
+
+    /**
+     * Build ObjectInfo dataset — VARIABLE length (PIMA 15740 §5.1.4).
+     * 52-byte fixed part → four counted strings → optional trailing UINT64.
+     * Never allocate "157 bytes": that size belongs to a different, wrong layout.
+     */
     fun buildObjectInfo(
         storageId: Long,
         objectFormat: Int,
@@ -658,28 +721,35 @@ object PtpResponseBuilder {
         parentHandle: Int,
         isDirectory: Boolean,
         fileName: String,
-        captureDate: String,     // "YYYYMMDDTHHMMSS"
+        captureDate: String,     // PTP string, "YYYYMMDDThhmmss"
         modifyDate: String,
+        imageWidth: Long = 0L,
+        imageHeight: Long = 0L,
     ): ByteArray {
-        val buf = ByteBuffer.allocate(157).order(ByteOrder.LITTLE_ENDIAN)
-        buf.u32(storageId)                       // StorageID
-        buf.u16(objectFormat)                    // ObjectFormat
-        buf.u16(0x0000)                          // ProtectionStatus
-        buf.u64(sizeBytes)                       // ObjectSize (UINT64!)
-        buf.u16(0x0000)                          // ThumbFormat = none
-        buf.u32(0L)                              // ThumbCompressedSize
-        buf.u32(0L)                              // ThumbWidth
-        buf.u32(0L)                              // ThumbHeight
-        buf.u32(0L)                              // ImageWidth (RAW 不知道, 0)
-        buf.u32(0L)                              // ImageHeight
-        buf.u16(8)                               // ImageBitDepth
-        buf.u32(parentHandle.toLong())           // ParentObjectHandle
-        buf.u16(if (isDirectory) 0x3001 else 0x0000) // ObjectType
-        buf.utf16le(fileName, 55)                // ObjectFileName (UTF-16LE)
-        buf.ascii(captureDate, 15)               // CaptureDate (ASCII!)
-        buf.ascii(modifyDate, 15)                // ModificationDate
-        buf.utf16le("", 26)                      // Keywords (空)
-        return buf.array()
+        val needs64 = sizeBytes > 0xFFFFFFFFL
+        val out = ByteArrayOutputStream(128)
+
+        out.u32(storageId)                                    // 0
+        out.u16(if (isDirectory) 0x3001 else objectFormat)    // 4 ObjectFormat
+        out.u16(0x0000)                                       // 6 protection
+        out.u32(if (needs64) 0xFFFFFFFFL else sizeBytes)      // 8 UINT32, sentinel when 64-bit
+        out.u16(0x0000)                                       // 12 ThumbFormat = none
+        out.u32(0L)                                           // 14 ThumbCompressedSize
+        out.u32(0L)                                           // 18 ThumbPixWidth
+        out.u32(0L)                                           // 22 ThumbPixHeight
+        out.u32(imageWidth)                                   // 26 ImagePixWidth
+        out.u32(imageHeight)                                  // 30 ImagePixHeight
+        out.u32(0L)                                           // 34 ImageBitDepth (UINT32, 0 = unknown)
+        out.u32(parentHandle.toLong() and 0xFFFFFFFFL)        // 38
+        out.u16(if (isDirectory) 0x0001 else 0x0000)          // 42 AssociationType
+        out.u32(0L)                                           // 44 AssociationDesc
+        out.u32(0L)                                           // 48 SequenceNumber
+        out.ptpString(fileName)                               // 52 … variable
+        out.ptpString(captureDate)
+        out.ptpString(modifyDate)
+        out.ptpString("")                                     // Keywords — empty, NOT padded
+        if (needs64) out.u64(sizeBytes)                       // trailing 64-bit size
+        return out.toByteArray()
     }
 
     /** Build StorageInfo dataset (214 bytes). */
@@ -898,3 +968,5 @@ Server 收到 CANCEL 后:
 | 日期 | 变更 |
 |------|------|
 | 2026-12-07 | 初版。完整覆盖 PTP/IP server 端 transfer 层: 全部 packet wire formats、所有 opcode 的完整 transfer 序列、ObjectInfo/StorageInfo/DeviceInfo 等 dataset 的二进制布局、streaming 实现、Cancel 处理 |
+| 2026-12-08 | 新增 §5.11 GetThumb (0x100A)：单参数、JPEG 原字节直传、四类 `0x2005` 分支与 `0x100A` 必须出现在 `DeviceInfo.OperationsSupported` 的要求。提取阶梯细节外链 [`getthumb-ladder.md`](getthumb-ladder.md) |
+| 2026-12-08 | 修正 §5.8 ObjectInfo 布局：删除"157 字节定长 / ObjectSize 内联 UINT64 / ObjectType 字段 / ImageBitDepth UINT16 / 文件名 55 字节 / 日期 15 字节 ASCII / Keywords 26 字节"七处错误，改为"52 字节固定头 + 4 个 PTP 计数式字符串 + 条件尾部 UINT64"，并说明目录由 `ObjectFormat=0x3001` + `AssociationType=0x0001` 表达。同步替换 §6 参考实现中的 `buildObjectInfo`（原按 157 字节分配） |

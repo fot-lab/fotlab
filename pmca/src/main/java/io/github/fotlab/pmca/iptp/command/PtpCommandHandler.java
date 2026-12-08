@@ -12,6 +12,8 @@ import io.github.fotlab.pmca.iptp.command.transfer.ObjectInfoBuilder;
 import io.github.fotlab.pmca.iptp.command.transfer.PacketWriter;
 import io.github.fotlab.pmca.server.ServerLog;
 import io.github.fotlab.pmca.state.BridgeEvent;
+import io.github.fotlab.pmca.thumbnail.ThumbnailProvider;
+import io.github.fotlab.pmca.thumbnail.ThumbnailResult;
 import io.github.fotlab.pmca.state.BridgeState;
 import io.github.fotlab.pmca.state.StateStore;
 
@@ -32,6 +34,8 @@ public class PtpCommandHandler {
     private final PtpObjectCatalog catalog;
     private final PacketWriter writer;
     private final ServerLog log;
+    /** Thumbnail extraction for GetThumb (0x100A) — own package, no avindex. */
+    private final ThumbnailProvider thumbs;
     /** Single source of truth — session/transaction phases live HERE, not in fields. */
     private final StateStore store;
 
@@ -57,6 +61,7 @@ public class PtpCommandHandler {
         this.writer = writer;
         this.log = log;
         this.store = store;
+        this.thumbs = new ThumbnailProvider(log);
     }
 
     private void lInfo(String msg)  { if (log != null) log.info("PTP", msg); }
@@ -217,6 +222,7 @@ public class PtpCommandHandler {
             case PtpStd.GET_NUM_OBJECTS:    handleGetNumObjects(tid, params); break;
             case PtpStd.GET_OBJECT_HANDLES: handleGetObjectHandles(tid, params); break;
             case PtpStd.GET_OBJECT_INFO:    handleGetObjectInfo(tid, params); break;
+            case PtpStd.GET_THUMB:          handleGetThumb(tid, params); break;
             case PtpStd.GET_OBJECT:         handleGetObject(tid, params); break;
             case PtpStd.GET_PARTIAL_OBJECT: handleGetPartialObject(tid, params); break;
             default:
@@ -452,6 +458,46 @@ public class PtpCommandHandler {
         byte[] payload = ObjectInfoBuilder.buildObjectInfo(
                 0x00010001L, catalog.parentHandleOf(handle), e);
         sendInMemoryAndRespond(payload, tid, PtpStd.OK);
+    }
+
+    // ========================================================================
+    // GET_THUMB — data phase, small in-memory payload, never re-encoded
+    // ========================================================================
+
+    /**
+     * PIMA 15740 §10.5.8 — GetThumb takes exactly ONE parameter (ObjectHandle)
+     * and returns a JPEG dataset. There is no size request, so nothing is
+     * resized: the file's own embedded thumbnail goes out verbatim.
+     *
+     * <p>Every "no thumbnail" outcome — JPEG object, other format, ARW without a
+     * usable embedded JPEG — is answered with {@code OPERATION_NOT_SUPPORTED
+     * (0x2005)}, never with an empty data phase and never with a placeholder:
+     * a placeholder would be cached by the client as a real thumbnail.
+     */
+    private void handleGetThumb(int tid, long[] params) {
+        if (params.length < 1) {
+            writeResponse(PtpStd.PARAMETER_NOT_SUPPORTED, tid);
+            return;
+        }
+        int handle = (int) params[0];
+        DcimEntry e = (handle == 0) ? null : catalog.getEntry(handle);
+        if (e == null || e.isDirectory()) {
+            lWarn("GetThumb handle=" + handle + (e == null ? " not in catalog" : " is a directory"));
+            writeResponse(PtpStd.INVALID_OBJECT_HANDLE, tid);
+            return;
+        }
+
+        DcimEntry.FileEntry fe = (DcimEntry.FileEntry) e;
+        ThumbnailResult r = thumbs.getThumbnail(fe.path, fe.name, fe.mimeType);
+        if (!r.isOk()) {
+            // ThumbnailProvider已按原因打过日志（格式不合规/无内嵌缩略图/读失败）。
+            writeResponse(PtpStd.OPERATION_NOT_SUPPORTED, tid);
+            return;
+        }
+
+        lDebug("GetThumb '" + fe.name + "' " + r.size() + "B " + r.detail
+                + (r.dimsFromSof ? " " + r.width + "x" + r.height : " (no SOF)"));
+        sendInMemoryAndRespond(r.jpeg, tid, PtpStd.OK);
     }
 
     // ========================================================================
