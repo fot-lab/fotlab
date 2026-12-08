@@ -40,12 +40,12 @@ public final class FileTypeMapper {
         add("jp2",  PtpStd.FORMAT_JPEG2000,  "image/jpeg2000");
         add("jpx",  PtpStd.FORMAT_JPEG2000_PART2, "image/jpeg2000");
 
-        // Video
-        add("mp4",  PtpStd.FORMAT_MULTI_PICTURE, "video/mp4"); // generic video group
+        // Video (0x300D = QuickTime/ISO-BMFF family; MP4 is that container)
+        add("mp4",  PtpStd.FORMAT_QUICKTIME, "video/mp4");
         add("mov",  PtpStd.FORMAT_QUICKTIME, "video/quicktime");
 
-        // DNG — container is TIFF/EP, use that format code
-        add("dng",  PtpStd.FORMAT_TIFF_EP,   "image/tiff");
+        // DNG — its own format code (0x3811) since the PTP extension registered it
+        add("dng",  PtpStd.FORMAT_DNG,       "image/tiff");
 
         // ——— Vendor RAW formats (0xB000–0xBFFF) ———
         add("arw",  PtpStd.FORMAT_SONY_ARW,  "image/x-sony-arw");     // verified

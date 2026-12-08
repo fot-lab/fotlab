@@ -13,8 +13,13 @@ import io.github.fotlab.pmca.iptp.command.opcodes.PtpStd;
  * No buffering is performed here — if higher throughput is needed, wrap the
  * underlying stream in a {@link java.io.BufferedOutputStream}.
  *
- * <p>Thread safety: NOT safe for concurrent writes. One PacketWriter per
- * TCP connection. Each PacketWriter wraps one underlying socket stream.
+ * <p>Thread safety: every public method holds this object's monitor for the
+ * whole packet, so two threads may share one writer without interleaving the
+ * bytes of a packet (and without corrupting the underlying stream). That is
+ * required because the command connection has two write sites: the worker
+ * writes responses and data, and the reader answers Probe Requests inline —
+ * CIPA DC-X005 §2.3.13 demands an immediate Probe Response even while a
+ * transaction is running. One PacketWriter per TCP connection.
  *
  * <p>Compatibility: Java 6.
  */
@@ -33,7 +38,7 @@ public class PacketWriter {
     }
 
     /** Writes raw bytes immediately. */
-    public void writeRaw(byte[] data) throws IOException {
+    public synchronized void writeRaw(byte[] data) throws IOException {
         out.write(data);
         out.flush();
     }
@@ -65,7 +70,7 @@ public class PacketWriter {
      *                         the PTP/IP session (returned by the initiator in
      *                         the Init Event Request)
      */
-    public void writeInitCommandAck(int connectionNumber, byte[] guid, String name) throws IOException {
+    public synchronized void writeInitCommandAck(int connectionNumber, byte[] guid, String name) throws IOException {
         byte[] nameUtf16 = friendlyName(name);
         byte[] guid16 = new byte[16];
         System.arraycopy(guid, 0, guid16, 0, Math.min(guid.length, 16));
@@ -101,7 +106,7 @@ public class PacketWriter {
      * connection (CIPA DC-X005 §2.3.4). The packet carries no payload: only
      * the 8-byte header.
      */
-    public void writeInitEventAck() throws IOException {
+    public synchronized void writeInitEventAck() throws IOException {
         out.writeLEInt(8);
         out.writeLEInt(PtpStd.INIT_EVENT_ACK);
         out.flush();
@@ -112,7 +117,7 @@ public class PacketWriter {
      * UINT32 reason. May be sent on either TCP connection; the initiator must
      * then tear the whole PTP/IP connection down.
      */
-    public void writeInitFail(int reason) throws IOException {
+    public synchronized void writeInitFail(int reason) throws IOException {
         out.writeLEInt(12);
         out.writeLEInt(PtpStd.INIT_FAIL);
         out.writeLEInt(reason);
@@ -120,7 +125,7 @@ public class PacketWriter {
     }
 
     /** Answer to a Probe Request (§2.3.14): bare header, type 0x0000000E. */
-    public void writeProbeResponse() throws IOException {
+    public synchronized void writeProbeResponse() throws IOException {
         out.writeLEInt(8);
         out.writeLEInt(PtpStd.PROBE_RESPONSE);
         out.flush();
@@ -143,7 +148,7 @@ public class PacketWriter {
      * ResponseParams[] = UINT32 × N  (may be zero)
      * </pre>
      */
-    public void writeCommandResponse(int responseCode,
+    public synchronized void writeCommandResponse(int responseCode,
                                      int transactionId,
                                      long[] responseParams) throws IOException {
         int paramCount = (responseParams == null) ? 0 : responseParams.length;
@@ -159,12 +164,12 @@ public class PacketWriter {
         out.flush();
     }
 
-    public void writeCommandResponse(int responseCode, int transactionId) throws IOException {
+    public synchronized void writeCommandResponse(int responseCode, int transactionId) throws IOException {
         writeCommandResponse(responseCode, transactionId, new long[0]);
     }
 
     /** Convenience overload for single-param responses. */
-    public void writeCommandResponse(int responseCode, int transactionId, long singleParam) throws IOException {
+    public synchronized void writeCommandResponse(int responseCode, int transactionId, long singleParam) throws IOException {
         writeCommandResponse(responseCode, transactionId, new long[]{singleParam});
     }
 
@@ -183,7 +188,7 @@ public class PacketWriter {
      * TotalBytes   = UINT64 LE
      * </pre>
      */
-    public void writeStartData(int transactionId, long totalBytes) throws IOException {
+    public synchronized void writeStartData(int transactionId, long totalBytes) throws IOException {
         out.writeLEInt(20);
         out.writeLEInt(PtpStd.START_DATA);
         out.writeLEInt(transactionId);
@@ -196,7 +201,7 @@ public class PacketWriter {
      * for streaming GetObject payloads. This is a generic helper; the caller
      * builds each chunk from a FileInputStream.
      */
-    public void writeDataChunk(int transactionId, byte[] chunk, int len) throws IOException {
+    public synchronized void writeDataChunk(int transactionId, byte[] chunk, int len) throws IOException {
         int packetLength = 12 + len;
         out.writeLEInt(packetLength);
         out.writeLEInt(PtpStd.DATA);
@@ -211,7 +216,7 @@ public class PacketWriter {
      * want to signal end, with the final status in the subsequent
      * COMMAND_RESPONSE).
      */
-    public void writeEndData(int transactionId, byte[] lastChunk, int len) throws IOException {
+    public synchronized void writeEndData(int transactionId, byte[] lastChunk, int len) throws IOException {
         int packetLength = 12 + len;
         out.writeLEInt(packetLength);
         out.writeLEInt(PtpStd.END_DATA);
@@ -221,7 +226,7 @@ public class PacketWriter {
     }
 
     /** Convenience: empty END_DATA. Used when all payload is in prior DATA chunks. */
-    public void writeEndDataEmpty(int transactionId) throws IOException {
+    public synchronized void writeEndDataEmpty(int transactionId) throws IOException {
         writeEndData(transactionId, new byte[0], 0);
     }
 
@@ -229,7 +234,7 @@ public class PacketWriter {
      * END_DATA with explicit offset — used by DataPhaseSender.sendInMemory
      * when the last chunk is a slice of a larger buffer.
      */
-    public void writeEndData(int transactionId, byte[] buf, int offset, int len) throws IOException {
+    public synchronized void writeEndData(int transactionId, byte[] buf, int offset, int len) throws IOException {
         int packetLength = 12 + len;
         out.writeLEInt(packetLength);
         out.writeLEInt(PtpStd.END_DATA);
@@ -239,7 +244,7 @@ public class PacketWriter {
     }
 
     /** DATA chunk with explicit offset. */
-    public void writeDataChunk(int transactionId, byte[] buf, int offset, int len) throws IOException {
+    public synchronized void writeDataChunk(int transactionId, byte[] buf, int offset, int len) throws IOException {
         int packetLength = 12 + len;
         out.writeLEInt(packetLength);
         out.writeLEInt(PtpStd.DATA);

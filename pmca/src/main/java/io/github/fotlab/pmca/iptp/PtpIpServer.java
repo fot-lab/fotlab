@@ -38,10 +38,17 @@ import io.github.fotlab.pmca.state.StateStore;
  * alone never did. All accepted client sockets are tracked and closed too.
  *
  * <p>Concurrency contract (fixes audit A2): the command connection has TWO
- * threads — a reader that consumes every packet and handles CANCEL inline, and
- * a worker that executes commands. The reader stays alive while the worker is
- * blocked in {@code DataPhaseSender.stream()}, so CANCEL is no longer
- * unreachable. Only the worker writes to the socket (single writer).
+ * threads — a reader that consumes every packet and resolves the channel-level
+ * packets inline (CANCEL, PROBE), and a worker that executes commands. The
+ * reader stays alive while the worker is blocked in
+ * {@code DataPhaseSender.stream()}, so CANCEL and PROBE stay reachable during a
+ * long transfer. Two write sites therefore exist (worker + reader), and
+ * {@link PacketWriter} serialises them per packet so frames never interleave.
+ *
+ * <p>Packet routing is closed by design: the command/data channel accepts only
+ * Command Request, Cancel and Probe Request; the event channel accepts only
+ * Cancel and Probe Request. Any other type is a protocol violation and ends the
+ * connection rather than being guessed at.
  *
  * <p>Java 6 / API 10 compatible.
  */
@@ -248,10 +255,14 @@ public class PtpIpServer implements Resource {
         private final Socket socket;
         private final LinkedBlockingQueue<IpPacket> queue = new LinkedBlockingQueue<IpPacket>();
         private volatile PtpCommandHandler handler;
+        /** Writer of this connection — shared by the worker and the reader (Probe). */
+        private volatile PacketWriter writer;
         private volatile Thread readerThread;
         private volatile Thread workerThread;
         /** Connection Number this runner owns (command connection only; 0 = none). */
         private volatile int connectionNumber;
+        /** True once an event connection has been associated with this Connection Number. */
+        private boolean eventAttached;
 
         ConnectionRunner(Socket s) { this.socket = s; }
 
@@ -259,9 +270,16 @@ public class PtpIpServer implements Resource {
             final String clientAddr = String.valueOf(socket.getRemoteSocketAddress());
             if (log != null) log.info("PTP", "client connected: " + clientAddr);
             try {
+                // §2.2.3.2 — a PTP/IP TCP connection is required to run with
+                // KeepAlive on and Nagle disabled: the protocol is a tight
+                // request/response exchange, and delayed small packets are the
+                // classic reason a camera session appears to stall.
+                socket.setKeepAlive(true);
+                socket.setTcpNoDelay(true);
                 socket.setSoTimeout(120000);
                 final PacketReader reader = new PacketReader(socket.getInputStream());
                 final PacketWriter writer = new PacketWriter(socket.getOutputStream());
+                this.writer = writer;
 
                 // DC-X005 §2.2: the first packet on a freshly accepted TCP
                 // connection decides what the connection is for. Init Command
@@ -303,11 +321,34 @@ public class PtpIpServer implements Resource {
 
         /**
          * Command/data channel: acknowledge the init, then run the reader (which
-         * keeps CANCEL reachable) plus the single-writer worker loop.
+         * keeps CANCEL and PROBE reachable) plus the worker that executes
+         * commands one at a time.
          */
         private void runCommandConnection(IpPacket initPkt, PacketReader reader,
                                           PacketWriter writer, String clientAddr) throws IOException {
-            String clientName = readInitiatorName(initPkt.payload);
+            // §2.3.1 — Initiator GUID(16) + NUL-terminated friendly name +
+            // Protocol Version(4). A payload that cannot hold all three is not
+            // an Init Command Request and must be refused, not half-accepted.
+            byte[] initPayload = initPkt.payload;
+            if (initPayload == null || initPayload.length < 16 + 2 + 4) {
+                if (log != null) log.warn("PTP", "malformed init command request ("
+                        + (initPayload == null ? 0 : initPayload.length)
+                        + " bytes) from " + clientAddr);
+                writer.writeInitFail(PtpStd.INIT_FAIL_UNSPECIFIED);
+                return;
+            }
+            // §3 — the version is the LAST field, after the variable-length
+            // name, so it is read from the end of the packet; a major version we
+            // do not implement means we must not pretend to speak it.
+            int peerVersion = readLEInt(initPayload, initPayload.length - 4);
+            if ((peerVersion >>> 16) != (PtpStd.PTP_IP_BINARY_PROTOCOL_VERSION >>> 16)) {
+                if (log != null) log.warn("PTP", "init from " + clientAddr
+                        + ": unsupported PTP/IP version 0x" + Integer.toHexString(peerVersion)
+                        + " (this responder speaks 0x00010000)");
+                writer.writeInitFail(PtpStd.INIT_FAIL_REJECTED_INITIATOR);
+                return;
+            }
+            String clientName = readInitiatorName(initPayload);
             int number = connectionCounter.incrementAndGet();
             connectionNumber = number;
 
@@ -360,6 +401,15 @@ public class PtpIpServer implements Resource {
                 writer.writeInitFail(PtpStd.INIT_FAIL_REJECTED_INITIATOR);
                 return;
             }
+            // §2.3.3 — the Connection Number associates exactly one event
+            // connection with the command connection; a second Init Event
+            // Request for the same number is a duplicate and is refused.
+            if (!owner.attachEventChannel()) {
+                if (log != null) log.warn("PTP", "duplicate init event request for connection number "
+                        + number + " from " + clientAddr);
+                writer.writeInitFail(PtpStd.INIT_FAIL_REJECTED_INITIATOR);
+                return;
+            }
             writer.writeInitEventAck();
             if (log != null) log.info("PTP", "event channel established conn=" + number
                     + " from " + clientAddr);
@@ -379,21 +429,42 @@ public class PtpIpServer implements Resource {
                 if (pkt == null) break;
 
                 if (pkt.type == PtpStd.CANCEL) {
-                    if (log != null) log.info("PTP", "CANCEL received on event channel conn=" + number);
+                    int tid = (pkt.payload != null && pkt.payload.length >= 4)
+                            ? readLEInt(pkt.payload, 0) : -1;
+                    if (log != null) log.info("PTP", "CANCEL received on event channel conn="
+                            + number + " tid=" + tid);
                     PtpCommandHandler h = owner.handler;
-                    if (h != null) h.cancelCurrentTransaction();
+                    if (h != null) h.cancelCurrentTransaction(tid);
                 } else if (pkt.type == PtpStd.PROBE_REQUEST) {
                     // §2.3.13/§2.3.14 — an unanswered probe lets the initiator
                     // conclude the session died.
                     writer.writeProbeResponse();
-                } else if (log != null) {
-                    log.debug("PTP", "ignored event-channel packet type 0x"
-                            + Integer.toHexString(pkt.type));
+                } else {
+                    if (log != null) log.error("PTP", "unexpected packet type 0x"
+                            + Integer.toHexString(pkt.type) + " on event channel — closing");
+                    break;
                 }
             }
+
+            // §2.2.3.3 / §2.5 — losing either channel ends the PTP/IP connection,
+            // so the command connection is torn down with the event channel.
+            if (log != null) log.info("PTP", "event channel ended — closing PTP/IP connection conn=" + number);
+            owner.shutdown();
         }
 
-        /** Reads EVERY packet; CANCEL is consumed here, never queued. */
+        /** §2.3.3 — a Connection Number may own only one event connection. */
+        private synchronized boolean attachEventChannel() {
+            if (eventAttached) return false;
+            eventAttached = true;
+            return true;
+        }
+
+        /** §2.2.3.3 / §2.5 — one broken channel tears the whole connection down. */
+        void shutdown() {
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+
+        /** Reads EVERY packet; CANCEL and PROBE are answered/resolved here, never queued. */
         private void readerLoop(PacketReader reader) {
             while (isAcquired() && !Thread.currentThread().isInterrupted()) {
                 IpPacket pkt;
@@ -407,11 +478,54 @@ public class PtpIpServer implements Resource {
                     break;
                 }
                 if (pkt == null) break;
+
+                // §2.3.12 — Cancel carries the TransactionID it targets and may
+                // travel on either channel; it is consumed here so it is
+                // reachable even while the worker is blocked streaming.
                 if (pkt.type == PtpStd.CANCEL) {
-                    if (log != null) log.info("PTP", "CANCEL packet received");
+                    int tid = (pkt.payload != null && pkt.payload.length >= 4)
+                            ? readLEInt(pkt.payload, 0) : -1;
+                    if (log != null) log.info("PTP", "CANCEL packet received tid=" + tid);
                     PtpCommandHandler h = handler;
-                    if (h != null) h.cancelCurrentTransaction();
+                    if (h != null) h.cancelCurrentTransaction(tid);
                     continue;
+                }
+
+                // §2.3.13 — a Probe Request must get an immediate Probe Response,
+                // including while a data phase is running. PacketWriter serialises
+                // this write against the worker's, so frames cannot interleave.
+                if (pkt.type == PtpStd.PROBE_REQUEST) {
+                    PacketWriter w = writer;
+                    if (w != null) {
+                        try { w.writeProbeResponse(); }
+                        catch (IOException ioe) {
+                            if (log != null) log.warn("PTP", "probe response failed: " + ioe.getMessage());
+                            break;
+                        }
+                    }
+                    continue;
+                }
+
+                // §2.7.2.1 — data packets of a data-out phase we refused with
+                // OPERATION_NOT_SUPPORTED must be read and discarded, or the
+                // stream would be parsed as commands from then on.
+                if (pkt.type == PtpStd.START_DATA
+                        || pkt.type == PtpStd.DATA
+                        || pkt.type == PtpStd.END_DATA) {
+                    if (log != null && pkt.type == PtpStd.END_DATA) {
+                        log.debug("PTP", "discarded a refused data-out phase");
+                    }
+                    continue;
+                }
+
+                // §2.3 — the packet-type table is closed: on the command/data
+                // channel only a Command Request may arrive here. Anything else
+                // is a protocol violation, and guessing past it would desync the
+                // stream (§2.5 — a broken channel ends the connection).
+                if (pkt.type != PtpStd.COMMAND_REQUEST) {
+                    if (log != null) log.error("PTP", "unexpected packet type 0x"
+                            + Integer.toHexString(pkt.type) + " on command channel — closing");
+                    break;
                 }
                 try { queue.put(pkt); }
                 catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
@@ -419,7 +533,7 @@ public class PtpIpServer implements Resource {
             queue.offer(STOP_PACKET);
         }
 
-        /** The ONLY writer. Commands execute one at a time, in arrival order. */
+        /** The ONLY writer of responses/data. Commands execute one at a time, in order. */
         private void workerLoop() {
             PtpCommandHandler h = handler;
             if (h == null) return;
@@ -428,7 +542,7 @@ public class PtpIpServer implements Resource {
                 try { pkt = queue.take(); }
                 catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
                 if (pkt == STOP_PACKET) break;
-                dispatchCommand(pkt, h);
+                if (!dispatchCommand(pkt, h)) break;
             }
         }
 
@@ -445,7 +559,8 @@ public class PtpIpServer implements Resource {
      * Reads the Initiator Friendly Name out of an Init Command Request payload
      * (CIPA DC-X005 §2.3.1): 16-byte GUID, then a NULL-terminated UTF-16LE name,
      * then the UINT32 protocol version. Used for logging only — the name is
-     * variable length, so it must be scanned, never assumed.
+     * variable length, so it must be scanned, never assumed. The version is
+     * validated separately, from the tail of the packet.
      */
     private String readInitiatorName(byte[] payload) {
         if (payload == null || payload.length <= 16) return "";
@@ -456,15 +571,6 @@ public class PtpIpServer implements Resource {
             off += 2;
             if (unit == 0) break;
             name.append((char) unit);
-        }
-        // §2.3.1 — the version follows the terminator; a different major version
-        // is a compatibility problem worth flagging, but not worth refusing.
-        if (log != null && off + 4 <= payload.length) {
-            int peerVersion = readLEInt(payload, off);
-            if (peerVersion != 0 && (peerVersion >>> 16) != (PtpStd.PTP_IP_BINARY_PROTOCOL_VERSION >>> 16)) {
-                log.warn("PTP", "init request: peer PTP/IP version 0x"
-                        + Integer.toHexString(peerVersion) + " (we speak 0x00010000)");
-            }
         }
         return name.toString();
     }
@@ -482,17 +588,28 @@ public class PtpIpServer implements Resource {
      * Treating offset 0 as the transaction id (and the low half of the real id
      * as a data-phase flag) made every first transaction look like a data-out
      * request and answered OPERATION_NOT_SUPPORTED.
+     *
+     * @return false when the packet is malformed, which is a protocol violation:
+     *         the caller stops the worker and the connection is closed instead
+     *         of leaving the initiator waiting for a response that cannot name
+     *         a transaction.
      */
-    private void dispatchCommand(IpPacket pkt, PtpCommandHandler handler) {
+    private boolean dispatchCommand(IpPacket pkt, PtpCommandHandler handler) {
         byte[] payload = pkt.payload;
         if (payload == null || payload.length < 10) {
-            if (log != null) log.error("PTP", "short COMMAND_REQUEST (" +
-                    (payload == null ? 0 : payload.length) + " bytes)");
-            return;
+            if (log != null) log.error("PTP", "malformed COMMAND_REQUEST (" +
+                    (payload == null ? 0 : payload.length) + " bytes) — closing connection");
+            return false;
         }
         int dataPhaseInfo = readLEInt(payload, 0);
         int opcode = (payload[4] & 0xFF) | ((payload[5] & 0xFF) << 8);
         int tid = readLEInt(payload, 6);
+
+        int extra = (payload.length - 10) % 4;
+        if (extra != 0 && log != null) {
+            log.warn("PTP", "COMMAND_REQUEST carries " + extra
+                    + " trailing byte(s) that are not a whole parameter — ignored");
+        }
 
         java.util.ArrayList<Long> params = new java.util.ArrayList<Long>();
         for (int off = 10; off + 4 <= payload.length; off += 4) {
@@ -504,6 +621,7 @@ public class PtpIpServer implements Resource {
         if (log != null) log.debug("PTP", "opcode=0x" + Integer.toHexString(opcode)
                 + " tid=" + tid + " dataPhase=" + dataPhaseInfo);
         handler.handle(opcode, tid, arr, dataPhaseInfo);
+        return true;
     }
 
     /** Reads one little-endian UINT32 at {@code off}. */

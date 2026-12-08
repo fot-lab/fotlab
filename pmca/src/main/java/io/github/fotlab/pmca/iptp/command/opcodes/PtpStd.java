@@ -108,25 +108,19 @@ public final class PtpStd {
     public static final int SEND_OBJECT_INFO          = 0x100C;
     /** SendObject — client-to-server data phase, we don't support. */
     public static final int SEND_OBJECT               = 0x100D;
-    /** Copy object on device — not supported. */
-    public static final int COPY_OBJECT               = 0x100F;
-    /** Invalidate object — not supported. */
-    public static final int INVALIDATE_OBJECT         = 0x1010;
-    /** Format storage — not supported. */
-    public static final int FORMAT_STORE              = 0x1015;
-    /** Get device capability list — equivalent to GetDeviceInfo, alias in PTP v1.1. */
-    public static final int GET_DEVICE_CAPABILITIES   = 0x1016;
+    /** Format storage — not supported (PIMA 15740 §10.5.15 = 0x100F). */
+    public static final int FORMAT_STORE              = 0x100F;
+    /** Reset device — not supported. */
+    public static final int RESET_DEVICE              = 0x1010;
+    /** Copy object on device — not supported (PIMA 15740 §10.5.25 = 0x101A). */
+    public static final int COPY_OBJECT               = 0x101A;
     /** Partial read — same as GetObject but with offset + max bytes. */
     public static final int GET_PARTIAL_OBJECT        = 0x101B;
-    /** Get file properties — pmca doesn't track. */
-    public static final int GET_PROPERTY_LIST         = 0x101C;
-    /** Get one property's value. */
-    public static final int GET_PROPERTY_OBJ_DESC     = 0x101D;
-    /** Get property object value. */
-    public static final int GET_PROPERTY_VALUE        = 0x101E;
 
     // ========================================================================
     // PIMA 15740 §12 — Standard Response Codes
+    // (values verified against the standard table; every entry here carries the
+    //  number the standard assigns it, no local renumbering)
     // ========================================================================
 
     public static final int OK                        = 0x2001;
@@ -138,22 +132,22 @@ public final class PtpStd {
     public static final int OPERATION_NOT_SUPPORTED   = 0x2005;
     /** Client sent wrong parameter count / type for an opcode. */
     public static final int PARAMETER_NOT_SUPPORTED   = 0x2006;
-    public static final int INSUFFICIENT_MEMORY       = 0x2007;
-    public static final int NO_INFORMATION            = 0x2008;
+    /** Data phase ended before the declared size arrived. */
+    public static final int INCOMPLETE_TRANSFER       = 0x2007;
+    /** StorageID does not exist on this responder (0x2008 — NOT 0x200C). */
+    public static final int INVALID_STORAGE_ID        = 0x2008;
     /** ObjectHandle does not exist in catalog. */
     public static final int INVALID_OBJECT_HANDLE     = 0x2009;
-    public static final int INVALID_DEVICE_FORMAT     = 0x200A;
-    public static final int INVALID_STORAGE_ID        = 0x200C;
-    public static final int INVALID_OBJECT_FORMAT_CODE = 0x200D;
+    public static final int INVALID_OBJECT_FORMAT_CODE = 0x200B;
     /** Storage not present (e.g. DCIM mount failed). */
     public static final int STORE_NOT_AVAILABLE       = 0x2013;
     /** Device is busy with another operation (single-transaction gate). */
     public static final int DEVICE_BUSY               = 0x2019;
+    /** A parameter value is outside its valid range (e.g. offset past EOF). */
+    public static final int INVALID_PARAMETER         = 0x201D;
     /** A session is already open on this responder (PIMA 15740). */
     public static final int SESSION_ALREADY_OPEN      = 0x201E;
     public static final int TRANSACTION_CANCELLED     = 0x201F;
-    /** Operation not possible in current device state. */
-    public static final int SPECIFICATION_BY_DEPENDENT_CLASS         = 0x6000;
 
     // ========================================================================
     // Special ObjectHandle values (PIMA 15740 §5.2.3 / §10.4.7)
@@ -179,22 +173,27 @@ public final class PtpStd {
     public static final int FORMAT_UNDEFINED           = 0x3000;
     public static final int FORMAT_ASSOCIATION         = 0x3001; // directory
 
-    // Video
-    public static final int FORMAT_MULTI_PICTURE       = 0x300A; // generic group, also video
+    // Video (PIMA 15740 §6.3)
+    public static final int FORMAT_AVI                 = 0x300A;
     public static final int FORMAT_MPEG                = 0x300B;
     public static final int FORMAT_QUICKTIME           = 0x300D;
 
-    // Standard images
+    // Standard images (PIMA 15740 §6.3)
     public static final int FORMAT_JPEG                = 0x3801;
-    public static final int FORMAT_TIFF_EP             = 0x3802; // DNG container
-    public static final int FORMAT_TIFF                = 0x3804;
-    public static final int FORMAT_BMP                 = 0x3806;
+    public static final int FORMAT_TIFF_EP             = 0x3802; // TIFF/EP container
+    /** BMP is 0x3804; 0x3806 is a reserved code, not BMP. */
+    public static final int FORMAT_BMP                 = 0x3804;
     public static final int FORMAT_GIF                 = 0x3807;
-    /** PIMA 15740 Appendix D — PNG is 0x380B, NOT 0x3802 (that's TIFF/EP). */
+    /** PNG is 0x380B, NOT 0x3802 (that's TIFF/EP). */
     public static final int FORMAT_PNG                 = 0x380B;
-    public static final int FORMAT_HEIF                = 0x380D; // HEIC uses HEIF container
+    /** TIFF is 0x380D; 0x3804 is BMP. */
+    public static final int FORMAT_TIFF                = 0x380D;
     public static final int FORMAT_JPEG2000            = 0x380F;
     public static final int FORMAT_JPEG2000_PART2      = 0x3810;
+    /** DNG — added after 15740:2000 (§6.3 extension, 0x3811). */
+    public static final int FORMAT_DNG                 = 0x3811;
+    /** HEIF/HEIC — added after 15740:2000 (§6.3 extension, 0x3812). */
+    public static final int FORMAT_HEIF                = 0x3812;
 
     // Vendor range (bit 15 = 0x8000 set). We know ONE value from real devices.
     /** Sony ARW RAW — verified against fotlab client and real ILCE-7 hardware. */

@@ -175,7 +175,7 @@ public final class ObjectInfoBuilder {
         int[] formats = {
                 PtpStd.FORMAT_UNDEFINED, PtpStd.FORMAT_JPEG, PtpStd.FORMAT_PNG,
                 PtpStd.FORMAT_TIFF, PtpStd.FORMAT_BMP, PtpStd.FORMAT_GIF,
-                PtpStd.FORMAT_HEIF, PtpStd.FORMAT_SONY_ARW,
+                PtpStd.FORMAT_HEIF, PtpStd.FORMAT_DNG, PtpStd.FORMAT_SONY_ARW,
         };
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream(512);

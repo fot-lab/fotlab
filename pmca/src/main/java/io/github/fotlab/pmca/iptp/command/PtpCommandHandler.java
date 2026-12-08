@@ -74,6 +74,12 @@ public class PtpCommandHandler {
     private volatile int activeTid = -1;
     /** 本连接成功打开的 sessionId（若持有）— 连接意外断开时用于释放全局会话槽。 */
     private volatile int ownedSessionId = 0;
+    /**
+     * CANCEL 先于 worker 到达时暂存的事务号（单槽即可：PTP 一个会话同一时刻只有
+     * 一个事务在途）。{@link #handle} 见到该 tid 会直接用 TRANSACTION_CANCELLED
+     * 收尾，而不是把命令真的执行一遍。
+     */
+    private volatile int pendingCancelTid = -1;
 
     /**
      * Handles one decoded command. Returns the transaction status; caller
@@ -86,10 +92,28 @@ public class PtpCommandHandler {
      *                           header (CIPA DC-X005 §2.3.6)
      */
     public void handle(int opcode, int transactionId, long[] params, int dataPhaseInfo) {
+        // §2.7.1.3 — 该事务在开始前就被 CANCEL 了：不要再执行它。
+        if (transactionId == pendingCancelTid) {
+            pendingCancelTid = -1;
+            lInfo("tid=" + transactionId + " cancelled before execution — TRANSACTION_CANCELLED");
+            writeResponse(PtpStd.TRANSACTION_CANCELLED, transactionId);
+            return;
+        }
+
+        // 规范 §2.3.6 只定义了 1（无数据阶段 / data-in）和 2（data-out）两个取值。
+        // 其它值属于报文格式错误：不要猜测语义，回答 GENERAL_ERROR。
+        if (dataPhaseInfo != PtpStd.DATA_PHASE_IN_OR_NONE
+                && dataPhaseInfo != PtpStd.DATA_PHASE_OUT) {
+            lWarn("opcode 0x" + Integer.toHexString(opcode) + " tid=" + transactionId
+                    + " has undefined DataPhaseInfo 0x" + Integer.toHexString(dataPhaseInfo));
+            writeResponse(PtpStd.GENERAL_ERROR, transactionId);
+            return;
+        }
+
         // 规范 §2.3.6：DataPhaseInfo=2 表示 client→server data phase (data out)。
         // pmca 不支持任何写入类 opcode (SendObject/SendObjectInfo 等)。
         // 客户端如果宣称要给我们发 data phase，直接在 command 阶段拒绝，
-        // 不等整个 data phase 发完才发现没 handler。
+        // 不等整个 data phase 发完才发现没 handler（剩下的 data 包由连接层丢弃）。
         if (dataPhaseInfo == PtpStd.DATA_PHASE_OUT) {
             lWarn("opcode 0x" + Integer.toHexString(opcode) +
                     " declared a data-out phase, not supported");
@@ -114,23 +138,37 @@ public class PtpCommandHandler {
     }
 
     /**
-     * Called by PtpIpServer when a CANCEL packet (type=0x0000000B) arrives
-     * mid-data-phase. We stop the current streaming transaction and return
-     * so the command loop can send TRANSACTION_CANCELLED.
+     * Called by PtpIpServer when a CANCEL packet (type=0x0000000B) arrives — on
+     * the command/data channel or on the event channel (§2.3.12).
      *
-     * <p>CIPA DC-X005 §2.3.13 — 服务器收到 CANCEL 后，应终止当前事务
-     * 并回复 TRANSACTION_CANCELLED。
+     * <p>CIPA DC-X005 §2.7.1 — the Cancel packet carries the TransactionID it
+     * targets, so only THAT transaction may be aborted. Three cases:
+     * <ul>
+     *   <li>it names the transaction that is streaming right now → abort the
+     *       data phase, the caller answers TRANSACTION_CANCELLED;</li>
+     *   <li>it names a transaction still waiting in the worker queue → record
+     *       it, and {@link #handle} answers TRANSACTION_CANCELLED without
+     *       executing it (§2.7.1.3 "取消当前事务");</li>
+     *   <li>it names anything else (already finished) → ignore, exactly as the
+     *       standard's "如果取消的是当前的事务" qualifier implies.</li>
+     * </ul>
+     *
+     * @param transactionId the TransactionID carried by the CANCEL packet, or
+     *                      a negative value when the packet had no payload
      */
-    public void cancelCurrentTransaction() {
+    public void cancelCurrentTransaction(int transactionId) {
         DataPhaseSender sender = activeDataSender;
-        if (sender != null) {
-            lInfo("CANCEL received — cancelling active transaction tid=" + activeTid);
+        if (sender != null && activeTid == transactionId) {
+            lInfo("CANCEL for tid=" + transactionId + " — aborting active data phase");
             sender.cancel();
-        } else {
-            // No transaction in flight: late CANCEL — drop it instead of
-            // corrupting the protocol stream (it was consumed by the reader).
-            lInfo("CANCEL received — no active transaction, ignored");
+            return;
         }
+        if (transactionId < 0) {
+            lWarn("CANCEL without a TransactionID — ignored (the standard requires one)");
+            return;
+        }
+        pendingCancelTid = transactionId;
+        lInfo("CANCEL for tid=" + transactionId + " recorded (no matching data phase in flight)");
     }
 
     // ========================================================================
@@ -202,8 +240,11 @@ public class PtpCommandHandler {
             return;
         }
         int hint = (params.length > 0) ? (int) params[0] : 0;
-        // Positive UINT32 session id — hint wins, else a time-based fallback.
+        // PIMA 15740 §10.5.2 — the SessionID the initiator passed IS the session
+        // id; the responder adopts it. Only a caller that sent 0 (which the
+        // standard forbids) gets a locally allocated id as a last resort.
         int sessionId = hint != 0 ? hint : (int) (System.currentTimeMillis() & 0x7FFFFFFFL);
+        pendingCancelTid = -1;
         BridgeState after = store.dispatch(BridgeEvent.sessionOpened(sessionId));
         if (after.ptpSession() != BridgeState.PtpSessionPhase.OPEN) {
             lError("OpenSession rejected by state machine (phase="
@@ -225,7 +266,9 @@ public class PtpCommandHandler {
             lInfo("OpenSession sessionId=" + sessionId +
                     " (DCIM available=" + provider.isAvailable() + ")");
         }
-        writeResponse(PtpStd.OK, tid, sessionId);
+        // PIMA 15740 §10.5.2 — the OpenSession RESPONSE carries no parameters:
+        // the session id is the one the initiator sent, not a value we hand back.
+        writeResponse(PtpStd.OK, tid);
     }
 
     private void handleCloseSession(int tid, long[] params) {
@@ -484,13 +527,16 @@ public class PtpCommandHandler {
     // ========================================================================
 
     private void handleGetPartialObject(int tid, long[] params) {
-        if (params.length < 3) {
+        // PIMA 15740 §10.5.26 — ObjectHandle + Offset are required, MaxBytes is
+        // optional; without it the rest of the object from Offset is returned.
+        if (params.length < 2) {
             writeResponse(PtpStd.PARAMETER_NOT_SUPPORTED, tid);
             return;
         }
         int handle = (int) params[0];
         long offset = params[1];
-        long maxBytes = params[2];
+        boolean hasMax = params.length >= 3;
+        long maxBytes = hasMax ? params[2] : 0;
 
         DcimEntry e = catalog.getEntry(handle);
         if (e == null) {
@@ -503,11 +549,13 @@ public class PtpCommandHandler {
         }
 
         long fileSize = ((DcimEntry.FileEntry) e).size;
-        if (offset >= fileSize) {
-            writeResponse(PtpStd.INVALID_TRANSACTION_ID, tid); // convention: EOF offset
+        if (offset > fileSize) {
+            // An offset past the end is not a transaction-id problem: it is an
+            // out-of-range parameter (§12 response code 0x201D).
+            writeResponse(PtpStd.INVALID_PARAMETER, tid);
             return;
         }
-        long realLen = Math.min(maxBytes, fileSize - offset);
+        long realLen = hasMax ? Math.min(maxBytes, fileSize - offset) : (fileSize - offset);
 
         // Single-transaction gate — a second concurrent stream gets DEVICE_BUSY.
         if (!beginTransaction(tid)) {

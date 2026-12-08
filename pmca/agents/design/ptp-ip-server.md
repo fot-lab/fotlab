@@ -424,64 +424,43 @@ PIMA 15740 标准没禁止多 session，但实际相机通常限制。我们支�
 
 ## 10. ServerSocket 监听配置
 
-```kotlin
-class PtpIpServer {
-    companion object {
-        const val PORT = 15740
-    }
-    
-    private var serverSocket: ServerSocket? = null
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    
-    fun start() {
-        serverSocket = ServerSocket(PORT, 50, InetAddress.getByName("0.0.0.0"))
-        scope.launch {
-            while (isActive) {
-                val socket = serverSocket!!.accept()
-                scope.launch { handleCommandConnection(socket) }
-            }
-        }
-    }
-    
-    fun stop() {
-        serverSocket?.close()
-        scope.cancel()
-    }
-}
-```
+| 项 | 值 | 说明 |
+|----|----|------|
+| 端口 | 15740 | PTP/IP 固定端口 |
+| 绑定 | 0.0.0.0 | AP hotspot 下所有接口可达 |
+| backlog | 50 | |
+| 每连接线程 | 1 个 `ConnectionRunner` | accept 后独立线程，崩溃不影响监听 |
+| TCP 选项 | `setKeepAlive(true)`、`setTcpNoDelay(true)`、`setSoTimeout(120000)` | DC-X005 §2.2.3.2 明确要求开 KeepAlive、关 Nagle |
 
-**注意**: 在某些 Android 设备上，需要 `INTERNET` 权限且需要 WiFi 已连接。
-PMCA 设备默认有 root，通常无问题。
+`stop()` 关闭 ServerSocket 并中断所有存活连接（`clients` 集合逐个 close）。
 
 ---
 
 ## 11. Command → Response 分发
 
-```kotlin
-class PtpCommandHandler(
-    private val session: PtpSession,
-    private val catalog: PtpObjectCatalog,
-    private val provider: DcimProvider,
-    private val transaction: PtpTransaction,
-) {
-    suspend fun handle(opcode: Int, params: List<Long>) {
-        when (opcode) {
-            PtpStd.GET_DEVICE_INFO     -> getDeviceInfo()
-            PtpStd.OPEN_SESSION        -> openSession(params)
-            PtpStd.CLOSE_SESSION       -> closeSession()
-            PtpStd.GET_STORAGE_IDS     -> getStorageIds()
-            PtpStd.GET_STORAGE_INFO    -> getStorageInfo(params)
-            PtpStd.GET_NUM_OBJECTS     -> getNumObjects(params)
-            PtpStd.GET_OBJECT_HANDLES  -> getObjectHandles(params)
-            PtpStd.GET_OBJECT_INFO     -> getObjectInfo(params)
-            PtpStd.GET_OBJECT          -> getObject(params)
-            PtpStd.GET_THUMB           -> respond(OPERATION_NOT_SUPPORTED)
-            PtpStd.GET_PARTIAL_OBJECT  -> getPartialObject(params)
-            else                       -> respond(OPERATION_NOT_SUPPORTED)
-        }
-    }
+`PtpIpServer.dispatchCommand()` 只做"拆包 + 交给 handler"，语义判断全部落在
+`PtpCommandHandler.handle()`，顺序固定：
+
+| 顺序 | 判断 | 动作 |
+|------|------|------|
+| 1 | 该 tid 已被 CANCEL 提前取消 | `TRANSACTION_CANCELLED`，不执行 |
+| 2 | `DataPhaseInfo` 不在 {1,2} | `GENERAL_ERROR` |
+| 3 | `DataPhaseInfo == 2`（data-out） | `OPERATION_NOT_SUPPORTED` |
+| 4 | OpenSession / CloseSession / GetDeviceInfo | 直接处理（会话门禁豁免） |
+| 5 | 其它 opcode 且会话未 OPEN | `SESSION_NOT_OPEN` |
+| 6 | 其它 opcode | `handleOp()` 分派；未知 → `OPERATION_NOT_SUPPORTED` |
+
+```java
+// 已实现的标准 opcode
+switch (opcode) {
+    case GET_DEVICE_INFO, OPEN_SESSION, CLOSE_SESSION,
+         GET_STORAGE_IDS, GET_STORAGE_INFO, GET_NUM_OBJECTS,
+         GET_OBJECT_HANDLES, GET_OBJECT_INFO, GET_OBJECT, GET_PARTIAL_OBJECT;
+    default -> OPERATION_NOT_SUPPORTED;   // 含 GetThumb / SendObject / 厂商码
 }
 ```
+
+不支持的 opcode 一律 `0x2005`，不出现在 `OperationsSupported` 里 —— 声明与行为一致。
 
 ---
 
@@ -494,10 +473,14 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 
 1. 读第一个包，`type == 0x00000003` → 取 payload 前 4 字节的 Connection Number；
 2. 能在连接表里找到该 Connection Number → 回 **Init Event Ack（8 字节，无 payload）**；找不到 → 回 Init Fail（reason 1）；
-3. 之后该 socket 常驻，只做两件事:
-   - 收到 `PROBE_REQUEST (13)` → 回 `PROBE_RESPONSE (14)`（不回会让客户端判定会话已死）；
-   - 收到 `CANCEL (11)` → 中断对应连接上正在进行的流式传输。
+   同一个 Connection Number 已经有事件连接在用时，第二条 Init Event Request 属于重复关联（§2.3.3，一个 PTP/IP 连接只对应一条事件连接），同样回 Init Fail（reason 1）；
+3. 之后该 socket 常驻，只接受两类包:
+   - `PROBE_REQUEST (13)` → 回 `PROBE_RESPONSE (14)`（不回会让客户端判定会话已死）；
+   - `CANCEL (11)` → 取 payload 的 TransactionID，命中当前流式事务才中断，否则转交命令连接按 §2.7.1.3 处理；
+   - 其它类型 → 协议违例，直接断开（不去猜语义）。
 4. pmca 不主动推送 event；空闲是正常状态。
+5. **通道联动**（§2.2.3.3 / §2.5）：命令连接与事件连接是同一 PTP/IP 连接的两条通道，
+   任意一条断开即视为整条连接结束 —— 事件连接结束时命令连接一并关闭（`ConnectionRunner.shutdown()`）。
 
 命令连接结束（TCP 断开）时要把 Connection Number 从连接表移除，客户端重连才能拿到新的号码。
 
@@ -508,11 +491,17 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 | 错误场景 | 处理 |
 |---------|------|
 | 收到未实现的 opcode | 回 `OPERATION_NOT_SUPPORTED (0x2005)` |
-| 参数不正确 (StorageID / ObjectHandle) | 回 `PARAMETER_NOT_SUPPORTED (0x2006)` 或 `INVALID_*` |
-| `DataPhaseInfo == 2`（客户端要写数据） | 命令阶段直接回 `OPERATION_NOT_SUPPORTED (0x2005)`，不等 data phase |
+| 参数不正确 (StorageID / ObjectHandle) | 回 `PARAMETER_NOT_SUPPORTED (0x2006)` 或 `INVALID_*`；StorageID 用 **0x2008**、ObjectHandle 用 0x2009、offset 越界用 `INVALID_PARAMETER (0x201D)` |
+| `DataPhaseInfo == 2`（客户端要写数据） | 命令阶段直接回 `OPERATION_NOT_SUPPORTED (0x2005)`，不等 data phase；随后到达的 data 包按 §2.7.2.1 读掉丢弃 |
+| `DataPhaseInfo` 不是 1 也不是 2 | 报文不合规，回 `GENERAL_ERROR (0x2002)`（不猜语义，保持连接可用） |
+| COMMAND_REQUEST payload < 10 字节 | 无法确定 TransactionID，回不出响应 → 记日志并关闭连接 |
+| 命令通道收到 COMMAND_REQUEST / CANCEL / PROBE / data 之外的包类型 | 协议违例，关闭连接（§2.3 包类型是闭集） |
+| 事件通道收到 CANCEL / PROBE 之外的包类型 | 协议违例，关闭事件通道并连带关闭整条 PTP/IP 连接 |
 | 首个包不是 init 包 | 记录日志后关闭该 TCP 连接 |
-| Init Event Request 的 Connection Number 未知 | 回 `INIT_FAIL`（reason 1） |
-| 网络断开 | catch IOException，关闭 session，清理状态，注销 Connection Number |
+| Init Command Request payload < 22 字节（GUID+名字+版本） | 回 `INIT_FAIL`（reason 3 Unspecified），关闭该 TCP 连接 |
+| Init Request/Ack 的 PTP/IP 主版本不是 1 | 回 `INIT_FAIL`（reason 1 Rejected Initiator），不假装支持 |
+| Init Event Request 的 Connection Number 未知 / 已被占用 | 回 `INIT_FAIL`（reason 1） |
+| 网络断开 / 任一通道结束 | catch IOException，关闭 session，清理状态，注销 Connection Number；两条通道一起收尾 |
 | 并发问题 | 每次 TCP 连接独立 transaction loop；共享状态 (catalog) 需同步 |
 | Catalog Miss | ObjectHandle 找不到 → `INVALID_OBJECT_HANDLE (0x2009)` |
 | DCIM 不存在 | `STORE_NOT_AVAILABLE (0x2013)` |
@@ -536,9 +525,59 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 
 ---
 
+## 15. 规范符合性对照 (CIPA DC-X005 + PIMA 15740)
+
+原则：**功能可以少，行为必须准**。不支持的能力一律用标准响应码明确拒绝
+（`OPERATION_NOT_SUPPORTED` / `INIT_FAIL`），绝不"半支持"；已支持的能力按标准字段
+序、标准包类型、标准响应码实现。
+
+### 15.1 PTP/IP 层 (DC-X005)
+
+| 条款 | 要求 | pmca 实现 | 状态 |
+|------|------|-----------|------|
+| §2.2.3.2 | TCP 连接必须开 KeepAlive、关 Nagle | `setKeepAlive(true)` + `setTcpNoDelay(true)` | ✅ |
+| §2.2.3.1 | 事件连接必需，与命令连接成对 | 两通道 + Connection Number 关联 | ✅ |
+| §2.2.3.3 §2.5 | 任一通道断开即整条连接结束 | 事件通道结束时 `owner.shutdown()` | ✅ |
+| §2.3.1 | Init Command Request = GUID(16)+Name(NUL 结尾)+Version(4) | 变长解析，版本从包尾读，短包/缺字段拒绝 | ✅ |
+| §3 | 不支持的 PTP/IP 版本必须拒绝 | 主版本≠1 → Init Fail(reason 1) | ✅ |
+| §2.3.2 | Init Command Ack = Connection Number+GUID+Name+Version(UINT32) | 按标准排布，名字 ≤40 字节 | ✅ |
+| §2.3.4 | Init Event Ack 为 8 字节纯头 | `writeInitEventAck()` | ✅ |
+| §2.3.5 | Init Fail 后关闭被拒绝的连接 | 直接 return，由 `finally` 关 socket | ✅ |
+| §2.3.6 | DataPhaseInfo(4)+OpCode(2)+TID(4)+params | `dispatchCommand` 按此解析，响应回显 TID | ✅ |
+| §2.3.7 | COMMAND_RESPONSE = Length+Type+Code+TID+params（无 DataPhaseInfo） | `writeCommandResponse` | ✅ |
+| §2.3.12 §2.7.1 | Cancel 携带 TID，只取消该事务 | 单槽 pending cancel + 流中断 | ✅ |
+| §2.3.13 | Probe 必须立即应答（含传输进行中） | reader 内联应答，`PacketWriter` 同步保证帧不交错 | ✅ |
+| §2.3 包类型表 | 类型是闭集，未定义类型属违例 | 命令通道/事件通道各自白名单，其它断开 | ✅ |
+| §2.7.2.1 | 拒绝的 data-out 剩余数据包要读掉丢弃 | readerLoop 丢弃 Start/Data/End Data | ✅ |
+| §2.6 | 不主动推 Event（本实现无事件源） | 不发 Event 包，DevInfo 事件表为空 | ✅ |
+
+### 15.2 PTP 层 (PIMA 15740)
+
+| 项 | 要求 | pmca 实现 |
+|----|------|-----------|
+| §12 响应码 | 数值必须用标准分配值 | 全表核对，`INVALID_STORAGE_ID` 由 0x200C 改回 **0x2008**，删掉 0x6000 等非标准码 |
+| §10.5.2 OpenSession | 采用 initiator 传入的 SessionID；响应无参数 | 已改（原来多回一个 SessionID 参数） |
+| §10.5.26 GetPartialObject | MaxBytes 可选 | 2 参数（读到结尾）/ 3 参数均支持；offset 越界回 0x201D |
+| §6.3 ObjectFormatCode | 格式码用标准值 | TIFF 0x3804→**0x380D**、BMP 0x3806→**0x3804**、HEIF→**0x3812**、新增 DNG **0x3811**、mp4→QuickTime 0x300D |
+| §10.5.x Opcode 编号 | 编号必须标准 | `COPY_OBJECT` 0x100F→**0x101A**、`FORMAT_STORE` 0x1015→**0x100F**，删除不存在的 `GET_PROPERTY_*` 等条目 |
+| §10.5.3 GetDeviceInfo | 允许无会话调用 | 会话门禁豁免 OpenSession/CloseSession/GetDeviceInfo |
+| §10.5.7 GetObject | 数据先于响应，End Data 无状态码 | DataPhaseSender + 随后 Command Response |
+
+### 15.3 明确"不支持"的能力（用标准码拒绝，不是缺陷）
+
+| 能力 | 响应 |
+|------|------|
+| SendObjectInfo / SendObject 等写入类 | `0x2005`（cmd 阶段，data-out 直接拒） |
+| GetThumb / DeleteObject / FormatStore / CopyObject / ResetDevice | `0x2005` |
+| DeviceProp 相关 | `0x2005`（未在 OperationsSupported 中声明） |
+| 事件推送 | 不支持（无事件源，EventsSupported 为空） |
+
+---
+
 ## 变更记录
 
 | 日期 | 变更 |
 |------|------|
 | 2026-12-07 | 初版，覆盖 PTP/IP type-12 server 架构 + 所有标准 opcode 实现细节 |
 | 2026-12-08 | 按 CIPA DC-X005 订正协议层：§2 生命周期补事件通道握手；§3 Init 报文去掉虚构的 TransactionID 字段、版本改为 UINT32 0x00010000 且位于 name 之后、新增 Connection Number 语义；§4 包类型改为标准 1..14（START/DATA/END 由 0x100/0x101/0x102 改为 9/10/12，补 probe 13/14）；新增 §5 COMMAND_REQUEST/COMMAND_RESPONSE 字段顺序与 DataPhaseInfo 语义；§6/§7.9 修正数据阶段顺序（数据先于响应）与 END_DATA 不携带状态码；§12 补事件通道应答与 probe/CANCEL 处理；§13 补 data-out 与 init 异常的响应策略 |
+| 2026-12-08 | 全栈合规复查：新增 §15 对照表。§12 补"重复 Init Event Request 拒绝""通道联动断开""事件通道未定义包类型断开""Cancel 按 TID 生效"；§13 补 DataPhaseInfo 非法值、短包、未定义包类型、版本不匹配、offset 越界等处理；响应码表/操作码表/格式码表逐项对齐标准；OpenSession 响应去掉多余参数；GetPartialObject 支持 2 参数形式 |
