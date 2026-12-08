@@ -1,14 +1,14 @@
 package io.github.fotlab.pmca.keymap;
 
 /**
- * Semantic keyboard actions exposed by {@link CameraKeyDispatcher} and
- * consumed by the UI / business logic. The keymap layer (scan codes →
- * actions) is fully decoupled — the rest of the code never references raw
- * scan codes.
+ * Semantic keyboard actions produced by {@link CameraKeyDispatcher}.
  *
- * <p>Add new actions here when the product needs new input semantics.
- * Existing scan-code → action mappings are in {@link KeymapTable}
- * implementations.
+ * <p>Deliberately tiny: only keys the current UI actually reacts to are listed.
+ * Anything else resolves to {@link #UNKNOWN}, which the Activity passes on to
+ * the platform (PMCADemo does the same — its default handlers return false).
+ *
+ * <p>MENU is its own action. We do NOT copy PMCADemo's "DELETE acts as back"
+ * behaviour: delete stays unmapped, menu is the only exit key.
  */
 public enum KeymapAction {
     // Navigation
@@ -16,23 +16,13 @@ public enum KeymapAction {
     NAV_DOWN,
     NAV_LEFT,
     NAV_RIGHT,
-    /** "Enter / Set / OK" — confirm selection, drill into a folder. */
+
+    /** Enter / Play — confirm / activate the focused control. */
     SELECT,
-    /** "Menu / Back" — go up one level, cancel, exit current screen. */
-    BACK,
 
-    // Mode switching
-    TOGGLE_PTP_SERVER,
-    TOGGLE_WIFI_MODE,
-    TOGGLE_MDNS,
-    SHOW_LOG,
+    /** The MENU key (and its SK1 soft-key alias). Meaning depends on screen state. */
+    MENU,
 
-    // Media controls (future)
-    PLAY_PAUSE,
-    SKIP_NEXT,
-    SKIP_PREV,
-    DELETE_CURRENT,
-
-    /** Any key we don't have a mapping for — UI can safely ignore. */
+    /** Any key we do not react to — UI passes it to the platform. */
     UNKNOWN
 }

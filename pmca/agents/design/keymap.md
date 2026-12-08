@@ -4,6 +4,32 @@
 
 ---
 
+## 0. 实现现状（权威，优先于下文所有示意）
+
+下方 §3–§10 的 Kotlin 片段是早期设计稿（含已废弃的 `Back`、`TOGGLE_*` 动作）；**真实实现是 Java，位于 `pmca/src/main/java/io/github/fotlab/pmca/keymap/`**，且从 2026-12-08 起改为**三层链路**：
+
+```
+scanCode ──KeymapTable.resolve──▶ KeymapAction ──VirtualKey.from──▶ VirtualKey
+         ──UiKeyRouter.resolve(mode, focus)──▶ UiAction ──▶ MainActivity 执行
+```
+
+- `KeymapAction`（现有取值）：`NAV_UP / NAV_DOWN / NAV_LEFT / NAV_RIGHT / SELECT / MENU / UNKNOWN`。**`Back`、`TOGGLE_WIFI_MODE`、`TOGGLE_PTP_SERVER`、`SHOW_LOG`、`PLAY_PAUSE` 已全部删除**。
+- `VirtualKey`（`keymap/VirtualKey.java`）：`FOCUS_UP / FOCUS_DOWN / FOCUS_LEFT / FOCUS_RIGHT / CONFIRM / MENU`。
+- `SonyIlce7KeymapTable` 现表：
+
+  | 扫描码 | KeymapAction |
+  |--------|--------------|
+  | UP / DOWN / LEFT / RIGHT（103/108/105/106） | `NAV_*` |
+  | ENTER / PLAY（232/207） | `SELECT` |
+  | **MENU / SK1（514/229）** | **`MENU`** |
+  | DELETE / SK2 / FN / C1 / STASTOP / 快门 / AEL / 拨盘 / 模式拨盘 | `UNKNOWN`（不映射，交回平台） |
+
+- **MENU 是唯一退出键**。PMCADemo 用 DELETE 当 back 是它自己的手动实现、不是平台行为，本项目**不抄**；DELETE/SK2 现在完全不参与退出。
+- 语义由 `ui/UiKeyRouter` 按 `UiMode` 决定：`STANDBY + MENU → EXIT_APP`，`HOTAP + MENU → STOP_AP`。换物理键只改 keymap 表；改某态语义只改 router；两者互不影响——这就是"先把 MENU 映射成虚拟键、再关联到不同状态动作"的落点。
+- 拦截点：`MainActivity.dispatchKeyEvent()`，早于 view 树，并对 mapped 键的 `ACTION_UP` 与 auto-repeat 一并吞掉（`CameraKeyDispatcher.isMapped()`）。
+
+---
+
 ## 1. 目标
 
 将相机物理按键的 **扫描码 (scancode)** → **高层语义动作** 的映射解耦:
@@ -356,3 +382,4 @@ keymap/
 |------|------|
 | 2026-12-07 | 初版，完整解耦设计：scancode → 语义动作 → UI |
 | 2026-12-08 | **扫描码全部改为 stub 原值**（103/105/106/108/232/514…，旧版 `0x0001xxxx` 位域值无效）；映射对齐 PMCADemo `BaseActivity`（ENTER/PLAY=Select，MENU/SK1/DELETE/SK2=Back，FN/C1/STASTOP=菜单快捷方式，快门与拨轮不映射）；实际实现为 Java（`pmca/src/main/java/io/github/fotlab/pmca/keymap/`），文中 Kotlin 片段仅表达语义 |
+| 2026-12-08 | 新增 §0「实现现状（权威）」：改为 `scanCode → KeymapAction → VirtualKey → UiAction` 四步链路；`KeymapAction` 收敛为 `NAV_*/SELECT/MENU/UNKNOWN`，删除 `Back` 与所有 `TOGGLE_*/SHOW_LOG/PLAY_PAUSE`；**MENU/SK1 为唯一退出与停止键**，DELETE/SK2 不再参与（不抄 PMCADemo 的 delete=back）；拦截点改为 `dispatchKeyEvent()` 并吞掉 mapped 键的 UP/repeat |

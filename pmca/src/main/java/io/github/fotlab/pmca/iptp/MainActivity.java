@@ -5,6 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.sony.jp.androidsystemstateservice.AndroidSystemStateService;
@@ -16,6 +19,7 @@ import io.github.fotlab.pmca.dcim.FileSystemDcimProvider;
 import io.github.fotlab.pmca.dcim.PtpObjectCatalog;
 import io.github.fotlab.pmca.keymap.CameraKeyDispatcher;
 import io.github.fotlab.pmca.keymap.KeymapAction;
+import io.github.fotlab.pmca.keymap.VirtualKey;
 import io.github.fotlab.pmca.lifecycle.LifecycleScope;
 import io.github.fotlab.pmca.lifecycle.Resource;
 import io.github.fotlab.pmca.mdns.MdnsAnnouncer;
@@ -25,58 +29,51 @@ import io.github.fotlab.pmca.state.BridgeEvent;
 import io.github.fotlab.pmca.state.BridgeState;
 import io.github.fotlab.pmca.state.Effect;
 import io.github.fotlab.pmca.state.StateStore;
+import io.github.fotlab.pmca.ui.UiAction;
+import io.github.fotlab.pmca.ui.UiKeyRouter;
+import io.github.fotlab.pmca.ui.UiMode;
 import io.github.fotlab.pmca.util.StateText;
 import io.github.fotlab.pmca.wifi.WifiModeController;
 
 /**
- * PMCA Dashboard Activity — Activity-only + PMCADemo-verified widgets only.
+ * PMCA Dashboard Activity.
  *
- * <p>WIDGET RULES (strict PMCA compliance):
- * <ul>
- *   <li>ONLY {@code android.widget.TextView} — PMCADemo uses it everywhere
- *       (log.xml, activity_wifi.xml, camera.xml). Zero other widget types.</li>
- *   <li>Layout root: {@code RelativeLayout} — PMCADemo 6/6 layouts use it.</li>
- *   <li>NO {@code Button} / {@code ScrollView} / {@code LinearLayout} /
- *       {@code ListView}: PMCADemo's list screens pull in ArrayAdapter,
- *       LayoutInflater and {@code android.R.layout.*}; we reproduce the same
- *       interaction with plain TextViews instead.</li>
- * </ul>
- *
- * <p>UI MODEL — a five-row menu rendered into ONE TextView (see
- * {@link StateText#menuText}). This is PMCADemo's D-pad list behaviour without
- * the AdapterView: D-pad moves a '&gt;' cursor, ENTER "clicks" the row
- * (PMCADemo's {@code onItemClick}), MENU/SK1 backs out. Every row is wired to a
- * real subsystem; nothing here is decorative.
- *
- * <p>Physical keys (scan codes verbatim from the OpenMemories
- * {@code ScalarInput.j} stub — see {@code keymap/KeyScanCodes}):
+ * <p>SCREEN — three fixed bands, no scrolling (embedded camera LCD):
  * <pre>
- *   UP / DOWN      → move the menu cursor
- *   ENTER / PLAY   → activate the highlighted row
- *   MENU / SK1     → back: stop everything and exit
- *   FN             → shortcut: WiFi AP row
- *   C1             → shortcut: PTP server row
- *   MOVIE (STASTOP)→ shortcut: jump the log to the newest line
+ *   status bar : "Press MENU to exit." + ● WiFi / IP / PTP
+ *   log        : tail of ServerLog,  weight 1
+ *   operation  : standby buttons or hot-AP info, weight 1 (same height as log)
  * </pre>
  *
- * <p>LIFECYCLE RULES — full parity with PMCADemo BaseActivity:
+ * <p>TWO STATES (see {@link UiMode}):
  * <pre>
- *   onResume → DisplayManager.create + Gpelibrary.setColorDepth(HIGH)
- *             → notifyPmcaAppInfo
- *             → StateStore: SERVICE_CREATE + SERVICE_START (the reducers that
- *               make UI_AP_REQUEST legal; effects drive PTP/monitor)
- *             → LifecycleScope.acquire: wifiMonitor → ptp → mdns → displayHold → apo
- *             → sendApo(false)
- *
- *   onPause  → Gpelibrary.setColorDepth(LOW) + DisplayManager.release
- *             → LifecycleScope.release (reverse order) → sendApo(true)
+ *   STANDBY — WiFi off. Operation area: [AP] [STA]. Hint "Press MENU to exit."
+ *             MENU → leave the app.  AP + CONFIRM → bring the Direct group up.
+ *   HOTAP   — Direct GO up. Operation area: SSID / PASS / endpoint.
+ *             Hint "Press MENU to stop."  MENU → drop the group, back to STANDBY.
  * </pre>
  *
- * <p>ALL Android WiFi API calls (WifiManager, WifiInfo, SupplicantState,
- * NetworkInfo) are removed. ALL Sony WiFi is via DirectManager stub only —
- * which is Wi-Fi Direct (P2P) and can only act as Group Owner here; there is
- * no infrastructure-STA path in DirectManager (see OPENMEMORIES-API-WIFI.md).
- * NO Service / Binder / startService / bindService.
+ * <p>KEY ROUTING — three explicit layers so the physical key can be swapped
+ * without touching UI logic:
+ * <pre>
+ *   scan code → KeymapAction (SonyIlce7KeymapTable, per camera model)
+ *             → VirtualKey   (keymap/VirtualKey)
+ *             → UiAction     (ui/UiKeyRouter, depends on UiMode + focus)
+ * </pre>
+ * MENU is the ONLY exit key. We deliberately do not copy PMCADemo's
+ * "DELETE acts as back" behaviour.
+ *
+ * <p>FOCUS — only the two standby buttons are focusable. D-pad LEFT/UP focuses
+ * AP, RIGHT/DOWN focuses STA; repeat stays on the same button. Nothing else on
+ * screen can take focus, so the camera's D-pad can never wander off the pane.
+ *
+ * <p>WIDGETS — LinearLayout / TextView are the ones PMCADemo demonstrably uses;
+ * Button is the single product-approved exception for this screen. No
+ * ScrollView anywhere: the two weighted panes split the height, so the layout
+ * cannot overflow.
+ *
+ * <p>ALL Android WiFi API calls are removed. Sony WiFi is DirectManager only
+ * (AP / Group Owner); there is no infrastructure-STA path in the firmware.
  */
 public class MainActivity extends Activity implements StateStore.EffectExecutor {
 
@@ -104,22 +101,31 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
     private Resource apoResource;
 
     // ========================================================================
-    // UI — PMCADemo-verified widgets only (TextView only)
+    // UI
     // ========================================================================
-    private TextView statusLine;
-    private TextView menuView;
+    private TextView statusHint;
+    private TextView statusInfo;
     private TextView logView;
 
-    /**
-     * Log view capacity in lines. Deliberately equal to
-     * {@link ServerLog#DEFAULT_CAPACITY}: the ring and the view keep the same
-     * number of entries, so nothing retained is left unrenderable and nothing
-     * rendered has already been dropped.
-     */
-    private static final int LOG_VIEW_MAX_LINES = ServerLog.DEFAULT_CAPACITY;
+    private LinearLayout standbyPane;
+    private LinearLayout hotapPane;
+    private Button btnAp;
+    private Button btnSta;
+    private TextView apSsidView;
+    private TextView apPskView;
+    private TextView apEndpointView;
 
-    /** Menu cursor — always in [0, StateText.ROW_COUNT). */
-    private int menuIndex = StateText.ROW_WIFI;
+    /**
+     * Visible log lines. The log pane and the operation pane share the leftover
+     * height 1:1, so a dozen monospace lines is what fits on the ILCE-7 LCD.
+     */
+    private static final int LOG_VIEW_MAX_LINES = 12;
+
+    /** Current screen state — derived from the bridge, never stored elsewhere. */
+    private UiMode mode = UiMode.STANDBY;
+
+    /** Which standby button owns the D-pad: {@link UiKeyRouter#FOCUS_AP} or STA. */
+    private int focusIndex = UiKeyRouter.FOCUS_AP;
 
     // ========================================================================
     // Thread safety
@@ -159,13 +165,34 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
 
         setContentView(R.layout.activity_home);
 
-        // UI widgets — only TextView (PMCADemo-verified)
-        statusLine = (TextView) findViewById(R.id.status_line);
-        menuView   = (TextView) findViewById(R.id.menu_view);
-        logView    = (TextView) findViewById(R.id.log_view);
+        // UI widgets
+        statusHint      = (TextView) findViewById(R.id.status_hint);
+        statusInfo      = (TextView) findViewById(R.id.status_info);
+        logView         = (TextView) findViewById(R.id.log_view);
+        standbyPane     = (LinearLayout) findViewById(R.id.op_standby);
+        hotapPane       = (LinearLayout) findViewById(R.id.op_hotap);
+        btnAp           = (Button) findViewById(R.id.btn_ap);
+        btnSta          = (Button) findViewById(R.id.btn_sta);
+        apSsidView      = (TextView) findViewById(R.id.ap_ssid);
+        apPskView       = (TextView) findViewById(R.id.ap_psk);
+        apEndpointView  = (TextView) findViewById(R.id.ap_endpoint);
+
+        btnAp.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startAp("button"); }
+        });
+        btnSta.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                // STA is intentionally not wired: Sony PMCA WiFi is DirectManager
+                // (Group Owner) only — there is no infrastructure-STA path.
+                log.warn("UI", "STA mode is not available on this firmware (Direct AP only)");
+            }
+        });
 
         // Bridge subsystems
         dcimProvider = new FileSystemDcimProvider();
+        // Record the DCIM root the provider picked: GetObjectHandles depends on it,
+        // and this line is how a device run turns the choice into evidence.
+        log.info("DCIM", "root=" + dcimProvider.getRootPath());
         catalog = new PtpObjectCatalog(dcimProvider);
         ptpServer = new PtpIpServer(dcimProvider, catalog, log);
         ptpServer.setStore(store);
@@ -200,7 +227,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         dispatcher = new CameraKeyDispatcher();
         dispatcher.addListener(new CameraKeyDispatcher.KeyActionListener() {
             @Override public boolean onAction(KeymapAction action) {
-                return handleSemanticAction(action);
+                return handleKeymapAction(action);
             }
         });
 
@@ -281,6 +308,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         log.info("PMCA", "PTP/IP server listening on port " + PtpIpServer.PTP_PORT);
 
         render(store.snapshot());
+        restoreFocus();
     }
 
     /**
@@ -407,7 +435,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             case ACTIVITY_EXIT:
                 if (!isFinishing()) finish();
                 break;
-            case UI_RENDER: case NONE: default: break;
+            case NONE: default: break;
         }
     }
 
@@ -450,146 +478,137 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         logSubscribed = true;
     }
 
+    // ========================================================================
+    // Render — pure function of the bridge snapshot
+    // ========================================================================
+
     private void render(BridgeState s) {
-        statusLine.setText(StateText.statusLine(s));
-        menuView.setText(StateText.menuText(s, menuIndex));
-    }
+        mode = UiMode.from(s.wifi());
 
-    private void renderMenu() {
-        menuView.setText(StateText.menuText(store.snapshot(), menuIndex));
-    }
+        statusHint.setText(mode.isHotAp() ? R.string.hint_menu_stop : R.string.hint_menu_exit);
+        statusInfo.setText(StateText.statusSummary(s));
 
-    // ========================================================================
-    // Key dispatch — D-pad navigation + ENTER "click", PMCADemo semantics
-    // ========================================================================
+        boolean hotap = mode.isHotAp();
+        standbyPane.setVisibility(hotap ? View.GONE : View.VISIBLE);
+        hotapPane.setVisibility(hotap ? View.VISIBLE : View.GONE);
 
-    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (dispatcher != null && dispatcher.dispatchKeyDown(event)) return true;
-        return super.onKeyDown(keyCode, event);
-    }
-
-    @Override
-    public boolean onKeyUp(int keyCode, KeyEvent event) {
-        if (dispatcher != null && dispatcher.dispatchKeyUp(event)) return true;
-        return super.onKeyUp(keyCode, event);
+        if (hotap) {
+            String ssid = wifiController.currentSsid();
+            String psk = wifiController.currentPsk();
+            apSsidView.setText(getString(R.string.ap_ssid_fmt, ssid == null ? "--" : ssid));
+            apPskView.setText(getString(R.string.ap_psk_fmt, psk == null ? "--" : psk));
+            apEndpointView.setText(getString(R.string.ap_endpoint_off));
+        } else {
+            // While the group is coming up the buttons are inert; MENU still exits.
+            boolean pending = s.wifi() == BridgeState.WifiPhase.ENABLE_PENDING
+                    || s.wifi() == BridgeState.WifiPhase.GROUP_PENDING;
+            btnAp.setEnabled(!pending);
+            btnSta.setEnabled(!pending);
+        }
     }
 
     /**
-     * @return true when the key was consumed. Returning false lets the platform
-     *         handle it (and matches PMCADemo's per-key return values).
+     * Re-applies the D-pad cursor. Called after layout because a view that was
+     * just made VISIBLE cannot take focus before it is attached.
      */
-    private boolean handleSemanticAction(KeymapAction action) {
-        switch (action) {
-            case NAV_UP:
-                moveCursor(-1);
-                return true;
-            case NAV_DOWN:
-                moveCursor(1);
-                return true;
-            case NAV_LEFT:
-            case NAV_RIGHT:
-                // Reserved: page the log by ±1 screen once we add paging.
-                return true;
-            case SELECT:
-                activateRow(menuIndex);
-                return true;
-            case BACK:
+    private void restoreFocus() {
+        if (mode.isHotAp()) return;
+        final Button target = focusIndex == UiKeyRouter.FOCUS_STA ? btnSta : btnAp;
+        target.post(new Runnable() {
+            @Override public void run() { if (!destroyed) target.requestFocus(); }
+        });
+    }
+
+    private void moveFocus(int index) {
+        focusIndex = index < 0 ? 0 : (index >= UiKeyRouter.FOCUS_COUNT ? UiKeyRouter.FOCUS_COUNT - 1 : index);
+        Button target = focusIndex == UiKeyRouter.FOCUS_STA ? btnSta : btnAp;
+        if (mode.isHotAp() || !target.isEnabled()) return;
+        target.requestFocus();
+    }
+
+    // ========================================================================
+    // Key dispatch — intercept BEFORE the view tree so a focused Button can
+    // never consume CONFIRM/MENU twice, and stop/exit semantics stay ours.
+    // ========================================================================
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (dispatcher != null) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                // Swallow auto-repeat for mapped keys: holding MENU must not
+                // exit the app on the second repeat.
+                if (event.getRepeatCount() == 0 && dispatcher.dispatchKeyDown(event)) {
+                    return true;
+                }
+                if (dispatcher.isMapped(event)) return true;
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                if (dispatcher.isMapped(event)) return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    /**
+     * Layer 2+3 of the key chain: KeymapAction → VirtualKey → UiAction.
+     *
+     * @return true when this screen claimed the key
+     */
+    private boolean handleKeymapAction(KeymapAction action) {
+        VirtualKey key = VirtualKey.from(action);
+        if (key == null) return false;
+
+        UiAction uiAction = UiKeyRouter.resolve(key, mode, focusIndex);
+        switch (uiAction) {
+            case EXIT_APP:
                 requestExit();
-                return true;
-            case TOGGLE_WIFI_MODE:
-                toggleWifiAp();
-                return true;
-            case TOGGLE_PTP_SERVER:
-                togglePtpServer();
-                return true;
-            case SHOW_LOG:
-                logView.scrollBy(0, 100000);   // jump to the newest line
-                return true;
-            case TOGGLE_MDNS:
-                toggleMdns();
-                return true;
-            default:
-                return false;
-        }
-    }
-
-    private void moveCursor(int delta) {
-        menuIndex = (menuIndex + delta + StateText.ROW_COUNT) % StateText.ROW_COUNT;
-        renderMenu();
-    }
-
-    /** "Click" the highlighted row — PMCADemo's onItemClick equivalent. */
-    private void activateRow(int row) {
-        switch (row) {
-            case StateText.ROW_WIFI:  toggleWifiAp(); break;
-            case StateText.ROW_PTP:   togglePtpServer(); break;
-            case StateText.ROW_MDNS:  toggleMdns(); break;
-            case StateText.ROW_CLEAR:
-                logView.setText("");
-                log.info("UI", "log view cleared (ring buffer kept)");
                 break;
-            case StateText.ROW_EXIT:  requestExit(); break;
-            default: break;
+            case STOP_AP:
+                stopApFromMenu();
+                break;
+            case START_AP:
+                startAp("confirm key");
+                break;
+            case FOCUS_AP:
+                moveFocus(UiKeyRouter.FOCUS_AP);
+                break;
+            case FOCUS_STA:
+                moveFocus(UiKeyRouter.FOCUS_STA);
+                break;
+            case NONE:
+            default:
+                break;
         }
+        return true;
     }
 
     // ========================================================================
-    // Row actions — every row maps to a real subsystem call
+    // Actions
     // ========================================================================
 
-    private void toggleWifiAp() {
+    /** STANDBY: bring the Sony Direct group owner up (AP mode / hotspot). */
+    private void startAp(String source) {
         BridgeState s = store.snapshot();
-        if (wifiController.isApActive()) {
-            log.info("UI", "WiFi AP → stopping (GO down, app stays)");
-            wifiController.stopAp();
+        if (mode.isHotAp() || s.wifi() == BridgeState.WifiPhase.ENABLE_PENDING
+                || s.wifi() == BridgeState.WifiPhase.GROUP_PENDING) {
             return;
         }
+        log.info("UI", "AP mode requested (" + source + ")");
         if (!wifiController.startAp()) {
-            log.warn("UI", "WiFi AP request rejected — bridge is " + s.service());
+            log.warn("UI", "AP request rejected — bridge is " + s.service());
         }
     }
 
-    private void togglePtpServer() {
-        if (ptpServer.isAcquired()) {
-            log.info("UI", "PTP server → stopping");
-            ptpServer.release();          // callback dispatches PTP_STOPPED
-            return;
+    /** HOTAP + MENU: drop the group and return to STANDBY (app stays open). */
+    private void stopApFromMenu() {
+        log.info("UI", "MENU in hot-AP → stopping Direct group");
+        if (!wifiController.stopAp()) {
+            log.warn("UI", "stop requested but WiFi is " + store.snapshot().wifi());
         }
-        BridgeState s = store.snapshot();
-        if (s.ptp() != BridgeState.PtpPhase.STOPPED) {
-            log.warn("UI", "PTP server busy (" + s.ptp() + ")");
-            return;
-        }
-        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.PTP_STARTING));
-        ptpServer.acquire();              // callback dispatches PTP_LISTENING
-        log.info("UI", "PTP server → starting on :" + PtpIpServer.PTP_PORT);
     }
 
-    private void toggleMdns() {
-        if (mdnsAnnouncer.isAcquired()) {
-            log.info("UI", "mDNS → stopping");
-            mdnsAnnouncer.release();      // callback dispatches MDNS_STOPPED
-            return;
-        }
-        BridgeState s = store.snapshot();
-        String ip = s.ip();
-        if (ip == null) {
-            log.warn("UI", "mDNS needs an IP — start WiFi AP first");
-            return;
-        }
-        if (s.mdns() != BridgeState.MdnsPhase.STOPPED) {
-            log.warn("UI", "mDNS busy (" + s.mdns() + ")");
-            return;
-        }
-        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_STARTING));
-        mdnsAnnouncer.configure("FotLab", "fotlab-pmca", PtpIpServer.PTP_PORT, ip);
-        mdnsAnnouncer.acquire();
-        log.info("UI", "mDNS → announcing fotlab-pmca at " + ip);
-    }
-
+    /** STANDBY + MENU: leave the app. */
     private void requestExit() {
-        log.info("UI", "exit requested");
+        log.info("UI", "MENU in standby → exit requested");
         store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
         if (!isFinishing()) finish();
     }

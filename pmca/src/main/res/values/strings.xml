@@ -8,9 +8,22 @@
     <string name="status_wifi">● WiFi</string>
     <string name="status_dcim">● DCIM</string>
     <string name="status_ip_ssid_off">WiFi: OFF  |  IP: --</string>
+    <string name="status_wifi_off">WiFi: OFF  |  IP: --  |  PTP: OFF</string>
 
-    <!-- Action buttons -->
-    <string name="btn_ptp_on">PTP ON</string>
-    <string name="btn_ap_mode">AP MODE</string>
-    <string name="btn_stop_all">STOP ALL</string>
+    <!-- Screen-state hint at the far left of the status bar. The MENU key is
+         the only exit: "exit" leaves the app in standby, "stop" drops the
+         Direct group in hot-AP mode. -->
+    <string name="hint_menu_exit">Press MENU to exit.</string>
+    <string name="hint_menu_stop">Press MENU to stop.</string>
+
+    <!-- Standby operation area -->
+    <string name="btn_ap">AP</string>
+    <string name="btn_sta">STA</string>
+
+    <!-- Hot-AP operation area -->
+    <string name="ap_ssid_unknown">SSID: --</string>
+    <string name="ap_psk_unknown">PASS: --</string>
+    <string name="ap_endpoint_off">PTP: 192.168.122.1:15740</string>
+    <string name="ap_ssid_fmt">SSID: %1$s</string>
+    <string name="ap_psk_fmt">PASS: %1$s</string>
 </resources>

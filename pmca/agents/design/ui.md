@@ -9,11 +9,27 @@
 **本文第 4–12 节的 Compose / 多屏幕 / 通知栏内容是早期设想，未实现，也不得照抄**：
 
 - PMCA 运行时**没有 Compose**（无 JUnit/Robolectric/Compose 运行时，AGP 2.2.3 也不支持）。实际代码是 **Java 6 + Activity + XML 布局**。
-- 实装 UI（`pmca/src/main/res/layout/activity_home.xml` + `iptp/MainActivity.java`）只有三个 `TextView`：
-  `status_line`（WiFi/IP/PTP/mDNS 一行）、`menu_view`（5 行菜单）、`log_view`（日志尾）。
-- 没有独立的多屏幕、没有 `WifiSetupScreen`、没有 Notification。所有操作都在这一屏的菜单里完成。
-- **禁止 `Button`**：菜单是把 5 行文本塞进一个 `TextView`，`> ` 前缀标出光标行。等价于 PMCADemo 的 `ListView + onItemClick`，但不引入 `AdapterView / ArrayAdapter / LayoutInflater / android.R.layout`（这些类在 PMCA 上是否可用未经验证）。
-- **日志容量两层统一为 300**：`ServerLog.DEFAULT_CAPACITY = 300` 是 ring 上限，`MainActivity.LOG_VIEW_MAX_LINES = ServerLog.DEFAULT_CAPACITY` 是 `log_view` 可见行上限；初次回填与逐条追加都走 `StateText.truncateTail(..., LOG_VIEW_MAX_LINES)`。改一处即改两层，见 `pmca/agents/design/ui.md` 与 `server/ServerLog.java` 注释。
+- 实装 UI（`pmca/src/main/res/layout/activity_home.xml` + `iptp/MainActivity.java`）是**三分带、不滚动**的单屏：
+
+  ```
+  ┌───────────────────────────────────────────────┐
+  │ Press MENU to exit.  ● WiFi: OFF | IP: -- ... │  status_hint + status_info
+  ├───────────────────────────────────────────────┤
+  │ 日志尾部（最多 12 行）                        │  log_view，weight 1
+  ├───────────────────────────────────────────────┤
+  │ [ AP ]  [ STA ]                               │  op_standby（weight 1，与日志等高）
+  │ SSID: …  PASS: …  PTP: 192.168.122.1:15740    │  op_hotap（同区域，互斥显示）
+  └───────────────────────────────────────────────┘
+  ```
+
+  `log_view` 与 `op_area` 各 `layout_weight=1`，两者平分剩余高度；根布局 `match_parent` 且**不含 `ScrollView`**——嵌入式 LCD 上基本不可能滚动，所有内容必须在屏内一次显示完。
+- **两态**（`ui/UiMode`，由 `BridgeState.WifiPhase` 派生，不重复存储）：
+  - `STANDBY`：WiFi 未启动。操作区显示 AP/STA 两个按钮；提示 "Press MENU to exit."；MENU = 退出 App。
+  - `HOTAP`：Sony Direct GO 已就绪。操作区改为展示 SSID / PASS / PTP 端点；提示 "Press MENU to stop."；MENU = 关闭 Direct 组、回到 STANDBY（不退出 App）。
+- **`Button` 已获用户破例（2026-12-08）**：本屏允许使用 `android.widget.Button`，且只允许 `op_standby` 里的两个按钮。此前"禁止 Button、用 `> ` 光标行"的限制作废。其他组件若需破例（例如将来想用 `ListView`），**必须先问用户**，不得自行引用未在 `review/PMCA-API-COMPLIANCE.md` 中证明可用的类。
+- 组件证据：`LinearLayout` 📄（PMCADemo `image_list_item.xml`）、`TextView` 📄、`RelativeLayout` 📄、`ListView` 📄；`Button`/`ScrollView` 为 ❔ 未验证 —— `Button` 经用户批准使用，`ScrollView` **不使用**（也就不需要验证）。
+- **日志容量两层**：`ServerLog.DEFAULT_CAPACITY = 300` 是 ring 上限；`MainActivity.LOG_VIEW_MAX_LINES = 12` 是屏上可见行上限（一行日志 ≈ 12dip 高，半屏可容纳），初次回填与逐条追加都走 `StateText.truncateTail(..., LOG_VIEW_MAX_LINES)`。
+- **焦点**：只有 `btn_ap` / `btn_sta` 可聚焦。方向键 LEFT/UP → AP，RIGHT/DOWN → STA，HOTAP 态下除 MENU 外全部无效。屏幕上没有第三个可聚焦控件，相机 D-pad 不会跑偏。
 
 ---
 
@@ -50,31 +66,48 @@ UI 设计必须:
 
 ```
 ┌──────────────────────────────────────────────┐
-│ WiFi: AP(DIRECT-xxxx) | IP: 192.168.122.1    │  status_line
-│   | PTP: LISTEN | mDNS: ON                    │
+│ Press MENU to exit. ● WiFi: AP(DIRECT-xxxx)  │  status_hint / status_info
+│                       | IP: 192.168.122.1 …   │
 ├──────────────────────────────────────────────┤
-│ > WiFi AP       ON (GO)                       │  menu_view
-│   PTP server    LISTEN :15740                 │  （> = 当前行）
-│   mDNS beacon   ON                            │
-│   Clear log                                   │
-│   Exit                                        │
+│ 12:31:07 INFO WiFi DirectManager state → ENA… │  log_view（尾部对齐，12 行）
+│ 12:31:08 INFO WiFi AP mode ready SSID=…       │
 ├──────────────────────────────────────────────┤
-│ 12:31:07 INFO WiFi DirectManager state → ENA… │  log_view
-│ 12:31:08 INFO WiFi Group created SSID=…       │  （尾部对齐）
+│ ┌───────────────┐ ┌───────────────┐           │  op_standby（STANDBY）
+│ │      AP       │ │      STA      │           │
+│ └───────────────┘ └───────────────┘           │
 └──────────────────────────────────────────────┘
 ```
 
-按键语义（列 = 菜单行，值 = 激活后的真实动作）：
+HOTAP 态同一片区域换成展示：
 
-| 行 | 激活后 |
-|----|--------|
-| WiFi AP | OFF→`UI_AP_REQUEST`（enable → startGo）；ON→`UI_AP_STOP`（只关 GO，不退出 App） |
-| PTP server | 停止/启动 15740 监听（`PtpIpServer.acquire/release`） |
-| mDNS beacon | 有 IP 才可开；无 IP 时行内提示 `needs AP` |
-| Clear log | 清空 `log_view`（ring buffer 保留） |
-| Exit | `SERVICE_STOP` → 全量释放 → `finish()` |
+```
+┌──────────────────────────────────────────────┐
+│ Press MENU to stop. ● WiFi: AP(DIRECT-xxxx)  │
+├──────────────────────────────────────────────┤
+│ 12:31:05 INFO WiFi WiFi Monitor acquired      │  log_view
+│ 12:31:08 INFO WiFi AP mode ready SSID=…       │
+├──────────────────────────────────────────────┤
+│ SSID: DIRECT-xxxx:FotLab-PMCA                 │  op_hotap
+│ PASS: xxxxxxxxxxxx                            │
+│ PTP: 192.168.122.1:15740                      │
+└──────────────────────────────────────────────┘
+```
 
-导航：D-pad UP/DOWN 循环移动 `>`；ENTER/PLAY 激活；MENU/SK1 退出；FN/C1/MOVIE 为前三行的快捷方式。
+按键语义（唯一可聚焦控件 = 两个按钮）：
+
+| 状态 | 按键 | 动作 |
+|------|------|------|
+| STANDBY | MENU / SK1 | `EXIT_APP` → `SERVICE_STOP` + `finish()` |
+| STANDBY | LEFT / UP | 焦点 → AP |
+| STANDBY | RIGHT / DOWN | 焦点 → STA |
+| STANDBY | ENTER / PLAY | 焦点在 AP → `START_AP`（`UI_AP_REQUEST`）；焦点在 STA → 无动作 |
+| HOTAP | MENU / SK1 | `STOP_AP` → `UI_AP_STOP`，回 STANDBY，App 不退出 |
+| HOTAP | 其余 | 无动作（展示区无焦点） |
+
+- **STA 未接通**：Sony PMCA 的 WiFi 栈只有 `DirectManager`（Group Owner），没有 infrastructure-STA 通路，所以 STA 按钮只写一条 warn 日志。
+- **DELETE 不再退出**：PMCADemo 用 DELETE 当 back 是它自己的手动实现，不是平台行为；本项目统一只认 MENU，`SonyIlce7KeymapTable` 里 DELETE 映射为 `UNKNOWN`。
+- **按键三层链路**：`scanCode → KeymapAction（per-model 表）→ VirtualKey → UiAction`。换物理键只改 keymap 表；改某态下 MENU 的语义只改 `ui/UiKeyRouter`。详见 [`keymap.md`](keymap.md)。
+- **按键拦截位置**：`MainActivity.dispatchKeyEvent()` 在 view 树之前拦截，避免获得焦点的 `Button` 把 ENTER 吃掉造成"按钮点击 + UiAction 执行"双触发；mapped 键的 `ACTION_UP` 与 auto-repeat 一并吞掉。
 
 ---
 
@@ -332,3 +365,4 @@ fun HomeScreen() {
 |------|------|
 | 2026-12-07 | 初版，覆盖 4 个核心屏幕 + Compose 键盘导航 + 硬编码输入策略 |
 | 2026-12-08 | 新增 §0「实现现状（权威）」并重写 §3：实装为 Java + 3 个 TextView（status/menu/log），菜单 5 行由 D-pad 移动 `>`、ENTER 点按，**不用 Button / ListView**；Compose 与多屏幕、通知栏章节标注为未实现设想 |
+| 2026-12-08 | UI 规范化：改为**状态栏（"Press MENU to exit./stop." + 状态信息）+ 日志区 + 等高操作区**的三分带不滚动布局；引入 STANDBY / HOTAP 两态与 `ui/UiMode`、`ui/UiAction`、`ui/UiKeyRouter`、`keymap/VirtualKey` 三层按键链路；MENU 成为唯一退出/停止键（DELETE 退出作废）；**用户破例允许 `Button`**，仅限 standby 的 AP/STA 两个按钮；`LOG_VIEW_MAX_LINES` 由 300 降为 12 |

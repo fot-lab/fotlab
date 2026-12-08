@@ -82,6 +82,10 @@ public class WifiModeController {
         }
     }
 
+    /** SSID / passphrase of the last group that came up — shown in the hot-AP pane. */
+    private volatile String lastSsid;
+    private volatile String lastPsk;
+
     /** Internal Listener — bridges DirectManager broadcasts to StateStore events. */
     private final WifiStateMonitor.Listener listener = new WifiStateMonitor.Listener() {
         @Override public void onDirectStateChanged(int state) { }
@@ -89,10 +93,13 @@ public class WifiModeController {
             emit(BridgeEvent.of(BridgeEvent.Kind.WIFI_DIRECT_ENABLED));
         }
         @Override public void onGroupCreated(String ssid, String psk, String goIp) {
+            lastSsid = ssid;
+            lastPsk = psk;
             emit(BridgeEvent.groupOk(ssid, goIp));
             if (log != null) log.info("WiFi", "AP mode ready SSID=" + ssid + " IP=" + goIp);
         }
         @Override public void onGroupCreateFailed() {
+            lastPsk = null;
             emit(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
             if (log != null) log.error("WiFi", "AP mode FAILED — Group create failed");
         }
@@ -184,6 +191,11 @@ public class WifiModeController {
         BridgeState.WifiPhase w = snap().wifi();
         if (w == BridgeState.WifiPhase.OFF || w == BridgeState.WifiPhase.FAILED) return false;
         emit(BridgeEvent.of(BridgeEvent.Kind.UI_AP_STOP));
+        // The group is gone, so its credentials are gone too: leaving them cached
+        // would show a stale SSID/PASS on the next standby→hot-AP cycle if the
+        // new broadcast were missed.
+        lastSsid = null;
+        lastPsk = null;
         return true;
     }
 
@@ -222,8 +234,25 @@ public class WifiModeController {
     public String currentSsid() {
         BridgeState s = snap();
         if (s.ssid() != null) return s.ssid();
+        if (lastSsid != null) return lastSsid;
         if (s.wifi() == BridgeState.WifiPhase.AP_READY) return readSsid();
         return null;
+    }
+
+    /** Passphrase of the active Direct group (PMCADemo reads the same getter). */
+    public String currentPsk() {
+        if (lastPsk != null) return lastPsk;
+        return readPsk();
+    }
+
+    /** Last DirectConfiguration.getPreSharedKey() — fallback when no broadcast was seen. */
+    public String readPsk() {
+        if (!initDirect() || directManager == null) return null;
+        try {
+            List<DirectConfiguration> configs = directManager.getConfigurations();
+            if (configs == null || configs.isEmpty()) return null;
+            return configs.get(configs.size() - 1).getPreSharedKey();
+        } catch (Throwable t) { return null; }
     }
 
     // EffectExecutor hooks — called by StateStore.execute() from MainActivity (different package).

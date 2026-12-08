@@ -3,29 +3,19 @@ package io.github.fotlab.pmca.keymap;
 /**
  * Default scan-code → {@link KeymapAction} table for Sony ILCE-7 / ILCE-7 a.
  *
- * <p>Scan codes come from {@link KeyScanCodes} (verbatim from the OpenMemories
- * {@code ScalarInput.j} stub). The mapping mirrors PMCADemo's
- * {@code BaseActivity.onKeyDown} switch, which is the only reference
- * implementation that is known to work on this firmware:
+ * <p>Scan codes come from {@link KeyScanCodes}, copied verbatim from the
+ * OpenMemories {@code ScalarInput.j} stub (the same values PMCADemo switches
+ * on). KeyEvent.getScanCode() returns those small integers directly.
  *
  * <pre>
- *   ISV_KEY_UP/DOWN/LEFT/RIGHT  → NAV_*        (D-pad moves the menu cursor)
- *   ISV_KEY_ENTER               → SELECT       (centre OK = "click" the row)
- *   ISV_KEY_MENU, ISV_KEY_SK1   → BACK         (PMCADemo: onMenuKeyDown)
- *   ISV_KEY_PLAY                → SELECT       (playback doubles as OK)
- *   ISV_KEY_DELETE, ISV_KEY_SK2 → BACK         (PMCADemo: onDeleteKeyUp → onBackPressed)
- *   ISV_KEY_FN                  → TOGGLE_WIFI_MODE
- *   ISV_KEY_CUSTOM1             → TOGGLE_PTP_SERVER
- *   ISV_KEY_STASTOP             → SHOW_LOG
+ *   UP / DOWN / LEFT / RIGHT    → NAV_*   (D-pad focus movement)
+ *   ENTER / PLAY                → SELECT  (confirm)
+ *   MENU / SK1                  → MENU    (SK1 is the menu soft-key alias)
+ *   DELETE / SK2 / FN / C1 / ...→ UNKNOWN (deliberately unbound)
  * </pre>
  *
- * <p>Deliberately NOT mapped: shutter (S1_1/S2) and the dials. In PMCA the app
- * replaces the shooting UI, so half/full press carry no meaning here; mapping
- * them to SELECT would fire menu actions while the user grabs the camera.
- * Dials stay free for a future "scroll the log" binding.
- *
- * <p>Override this in flavor-specific source sets — flavor classes with the
- * same simple name shadow this one via normal Java classpath resolution.
+ * <p>This table is the single place to change when the physical key layout
+ * differs between camera bodies. The UI never sees scan codes.
  */
 public class SonyIlce7KeymapTable implements KeymapTable {
 
@@ -41,18 +31,22 @@ public class SonyIlce7KeymapTable implements KeymapTable {
             case KeyScanCodes.ISV_KEY_ENTER: return KeymapAction.SELECT;
             case KeyScanCodes.ISV_KEY_PLAY:  return KeymapAction.SELECT;
 
-            // --- Back / menu --------------------------------------------------
-            case KeyScanCodes.ISV_KEY_MENU:  return KeymapAction.BACK;
-            case KeyScanCodes.ISV_KEY_SK1:   return KeymapAction.BACK;
-            case KeyScanCodes.ISV_KEY_DELETE: return KeymapAction.BACK;
-            case KeyScanCodes.ISV_KEY_SK2:   return KeymapAction.BACK;
+            // --- The one and only "menu" key ---------------------------------
+            // SK1 is the soft-key alias of MENU in PMCADemo; treat it the same.
+            case KeyScanCodes.ISV_KEY_MENU: return KeymapAction.MENU;
+            case KeyScanCodes.ISV_KEY_SK1:  return KeymapAction.MENU;
 
-            // --- Direct shortcuts for the menu rows ---------------------------
-            case KeyScanCodes.ISV_KEY_FN:      return KeymapAction.TOGGLE_WIFI_MODE;
-            case KeyScanCodes.ISV_KEY_CUSTOM1: return KeymapAction.TOGGLE_PTP_SERVER;
-            case KeyScanCodes.ISV_KEY_STASTOP: return KeymapAction.SHOW_LOG;
-
-            // --- Not bound on purpose (see class javadoc) ---------------------
+            // --- Explicitly NOT mapped ---------------------------------------
+            // DELETE / SK2: PMCADemo makes delete behave as "back". We do not
+            // copy that — MENU is the only exit key, and a stray delete press
+            // must never tear down the bridge.
+            // FN / C1 / MOVIE / shutter / AEL / dials: no meaning in this screen;
+            // leaving them unmapped keeps the event with the platform.
+            case KeyScanCodes.ISV_KEY_DELETE:
+            case KeyScanCodes.ISV_KEY_SK2:
+            case KeyScanCodes.ISV_KEY_FN:
+            case KeyScanCodes.ISV_KEY_CUSTOM1:
+            case KeyScanCodes.ISV_KEY_STASTOP:
             case KeyScanCodes.ISV_KEY_S1_1:
             case KeyScanCodes.ISV_KEY_S2:
             case KeyScanCodes.ISV_KEY_AEL:

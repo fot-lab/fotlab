@@ -52,6 +52,15 @@ public class CameraKeyDispatcher {
         return false;
     }
 
+    /**
+     * True when this key is claimed by the keymap. Used by the Activity to
+     * swallow the matching ACTION_UP (and auto-repeat) so the same physical
+     * press cannot also reach the view tree.
+     */
+    public boolean isMapped(KeyEvent event) {
+        return table.resolve(event.getScanCode()) != KeymapAction.UNKNOWN;
+    }
+
     // ========================================================================
 
     public interface KeyActionListener {

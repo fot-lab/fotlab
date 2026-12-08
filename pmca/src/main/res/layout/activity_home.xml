@@ -2,67 +2,147 @@
 <!--
   pmca/src/main/res/layout/activity_home.xml
 
-  PMCA-compliant UI — only widget classes that PMCADemo demonstrably uses in
-  its own layouts: RelativeLayout + TextView. No Button, no LinearLayout, no
-  ScrollView, no ListView (PMCADemo's ListView is driven by ArrayAdapter +
-  LayoutInflater + android.R.layout.* — far more framework surface than a
-  TextView menu needs, and PMCA compliance forbids assuming those exist).
+  Screen structure (fixed height, NO scrolling — this is an embedded camera LCD,
+  everything must fit on screen):
 
-  Three stacked TextViews:
-    status_line  ← StateText.statusLine(snapshot)
-    menu_view    ← StateText.menuText(snapshot, cursor)   "buttons", see below
-    log_view     ← ring-buffer tail
+    ┌───────────────────────────────────────────────┐
+    │ Press MENU to exit.  ● WiFi: OFF | IP: -- ... │  status bar
+    ├───────────────────────────────────────────────┤
+    │ log tail (last N lines)                       │  weight 1
+    ├───────────────────────────────────────────────┤
+    │ [ AP ]  [ STA ]   ← standby pane              │  weight 1 (same height)
+    │ SSID: ... PASS: ...  ← hot-AP pane            │
+    └───────────────────────────────────────────────┘
 
-  Interaction model (PMCADemo BaseActivity semantics, reproduced without
-  AdapterView):
-    D-pad UP/DOWN   → move the '>' cursor over the menu rows
-    ENTER / PLAY    → "click" the highlighted row (PMCADemo onItemClick)
-    MENU / SK1      → back: stop everything and exit
-    FN / C1 / MOVIE → shortcuts for the WiFi AP / PTP server / log rows
+  Widget justification (evidence in pmca/agents/review/):
+    LinearLayout — 📄 PMCADemo image_list_item.xml uses it.
+    TextView     — 📄 PMCADemo log.xml / activity_wifi.xml.
+    Button       — ❔ not used by PMCADemo, explicitly allowed for this screen
+                   by the product requirement (exception granted 2026-12-08).
+  No ScrollView: the two weighted panes split the remaining height exactly in
+  half, so the layout never needs to scroll.
 -->
-<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:orientation="vertical"
     android:background="#101010"
-    android:padding="8dip">
+    android:padding="6dip">
 
-    <!-- Row 1: status — WiFi / IP / PTP / mDNS in one line -->
-    <TextView
-        android:id="@+id/status_line"
+    <!-- ================= Status bar ================= -->
+    <LinearLayout
+        android:id="@+id/status_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="@string/status_ip_ssid_off"
-        android:textColor="#CCCCCC"
-        android:textSize="12dip"
-        android:paddingBottom="4dip"/>
+        android:orientation="horizontal">
 
-    <!-- Row 2: the menu itself. One TextView holding all rows keeps the
-         widget surface at TextView and gives us full control over which row
-         is "focused" (the '>' prefix) without relying on Android focus
-         traversal, which the camera's key driver does not drive. -->
-    <TextView
-        android:id="@+id/menu_view"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_below="@+id/status_line"
-        android:background="#181818"
-        android:text=""
-        android:textColor="#FFFFFF"
-        android:textSize="12dip"
-        android:paddingTop="4dip"
-        android:paddingBottom="4dip"/>
+        <!-- Fixed hint at the far left. Text switches with the screen state:
+             standby = "Press MENU to exit.", hot-AP = "Press MENU to stop." -->
+        <TextView
+            android:id="@+id/status_hint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingRight="8dip"
+            android:text="@string/hint_menu_exit"
+            android:textColor="#FFCC33"
+            android:textSize="11dip" />
 
-    <!-- Row 3: log tail — gravity bottom, matches PMCADemo log.xml pattern -->
+        <!-- Existing status content, moved to the right of the hint. -->
+        <TextView
+            android:id="@+id/status_info"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="@string/status_wifi_off"
+            android:textColor="#CCCCCC"
+            android:textSize="11dip" />
+    </LinearLayout>
+
+    <!-- ================= Log (tail only) ================= -->
     <TextView
         android:id="@+id/log_view"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:layout_below="@+id/menu_view"
+        android:layout_height="0dip"
+        android:layout_weight="1"
+        android:layout_marginTop="4dip"
         android:background="#000000"
+        android:gravity="bottom"
+        android:maxLines="12"
+        android:padding="3dip"
         android:text=""
         android:textColor="#00FF00"
-        android:textSize="11dip"
-        android:gravity="bottom"
-        android:padding="4dip"/>
+        android:textSize="10dip" />
 
-</RelativeLayout>
+    <!-- ================= Operation area (same height as the log) ================= -->
+    <LinearLayout
+        android:id="@+id/op_area"
+        android:layout_width="match_parent"
+        android:layout_height="0dip"
+        android:layout_weight="1"
+        android:layout_marginTop="4dip"
+        android:background="#181818"
+        android:orientation="vertical">
+
+        <!-- STANDBY: two focusable buttons, nothing else is focusable. -->
+        <LinearLayout
+            android:id="@+id/op_standby"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btn_ap"
+                android:layout_width="0dip"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:text="@string/btn_ap" />
+
+            <Button
+                android:id="@+id/btn_sta"
+                android:layout_width="0dip"
+                android:layout_height="match_parent"
+                android:layout_marginLeft="8dip"
+                android:layout_weight="1"
+                android:text="@string/btn_sta" />
+        </LinearLayout>
+
+        <!-- HOT-AP: read-only connection info replaces the buttons. -->
+        <LinearLayout
+            android:id="@+id/op_hotap"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:padding="8dip"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/ap_ssid"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/ap_ssid_unknown"
+                android:textColor="#FFFFFF"
+                android:textSize="13dip" />
+
+            <TextView
+                android:id="@+id/ap_psk"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dip"
+                android:text="@string/ap_psk_unknown"
+                android:textColor="#FFFFFF"
+                android:textSize="13dip" />
+
+            <TextView
+                android:id="@+id/ap_endpoint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dip"
+                android:text="@string/ap_endpoint_off"
+                android:textColor="#AAAAAA"
+                android:textSize="11dip" />
+        </LinearLayout>
+    </LinearLayout>
+
+</LinearLayout>
