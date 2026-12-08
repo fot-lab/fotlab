@@ -56,25 +56,61 @@ public final class ServerEvent {
     }
 
     /**
-     * Formats as {@code "14:32:05 I [PTP  ] OpenSession tid=42"}.
+     * RECORD form — the full-fidelity line, used by the (currently unimplemented)
+     * file/syslog sink.
      *
-     * <p>Column order follows the RFC 5424 header order (TIMESTAMP before the
-     * identifying field), with severity pulled out of PRI and placed right after
-     * the timestamp — the whole PRI/facility concept is dropped because we have
-     * no syslog transport. Single-letter severity on purpose: "[ERROR]" costs
-     * four extra columns on a 3" LCD where a whole line is ~30 characters
-     * (pmca/agents/design/logging.md §5).
+     * <p>Follows the RFC 5424 header order, keeping only the three fields this
+     * product needs and dropping the rest:
+     * <pre>
+     *   &lt;PRI&gt; TIMESTAMP APP-NAME MSG
+     *   &lt;3&gt; 2026-12-08T14:32:05.123+0800 WiFi AP mode FAILED — Group create failed
+     * </pre>
+     * Dropped on purpose: VERSION (always 1), HOSTNAME (one device), PROCID,
+     * MSGID, STRUCTURED-DATA (no syslog consumer parses them).
+     *
+     * <p>PRI here is the real RFC PRI numeral (severity only, facility 0), NOT the
+     * one-letter display tag — a numeral is what any syslog reader expects in the
+     * record, while the letter is a screen-space compromise.
      */
     public String format() {
-        StringBuilder sb = new StringBuilder(64);
-        java.util.Date d = new java.util.Date(timestamp);
-        // Simplified TIMESTAMP: RFC 5424 uses full ISO 8601 with offset; a camera
-        // session never spans midnight and has no transport, so HH:MM:SS is enough.
-        sb.append(String.format("%02d:%02d:%02d ",
-                d.getHours(), d.getMinutes(), d.getSeconds()));
-        sb.append(tag(level)).append(' ');
-        sb.append(String.format("%-5s ", "[" + source + "]"));
+        StringBuilder sb = new StringBuilder(96);
+        sb.append('<').append(level).append("> ");
+        sb.append(recordTimestamp(timestamp)).append(' ');
+        sb.append(source == null || source.length() == 0 ? "-" : source).append(' ');
         sb.append(message);
         return sb.toString();
+    }
+
+    /**
+     * DISPLAY form — what the camera LCD shows: {@code "I 14:32:05 OpenSession
+     * tid=42"}.
+     *
+     * <p>Same field order as the record (priority first, then time, then text),
+     * but only three fields survive: the priority is a single letter instead of
+     * the {@code <PRI>} numeral, the timestamp is cut to {@code HH:MM:SS}, and
+     * APP-NAME is not shown at all (it stays in the record). On a 3" LCD where a
+     * whole line is ~30 characters, dropping the module column buys back the words
+     * that actually matter.
+     */
+    public String formatDisplay() {
+        StringBuilder sb = new StringBuilder(64);
+        sb.append(tag(level)).append(' ');
+        java.util.Date d = new java.util.Date(timestamp);
+        sb.append(String.format("%02d:%02d:%02d ",
+                d.getHours(), d.getMinutes(), d.getSeconds()));
+        sb.append(message);
+        return sb.toString();
+    }
+
+    /**
+     * Full ISO 8601 timestamp for the record: {@code yyyy-MM-ddTHH:mm:ss.SSSZ}.
+     *
+     * <p>Two deliberate simplifications vs RFC 5424: the offset renders as
+     * {@code +0800} instead of {@code +08:00} (the colon form is a Java 7 pattern
+     * letter, unavailable on this Dalvik), and the zone is the device default.
+     */
+    public static String recordTimestamp(long millis) {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ")
+                .format(new java.util.Date(millis));
     }
 }

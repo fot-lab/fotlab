@@ -535,7 +535,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         logBuffer.setLength(0);
         java.util.List<ServerEvent> history = log.getRecent(log.currentSize());
         for (int i = 0; i < history.size(); i++) {
-            logBuffer.append(history.get(i).format()).append('\n');
+            logBuffer.append(history.get(i).formatDisplay()).append('\n');
         }
         trimLogBuffer();
         scheduleLogRender();
@@ -546,7 +546,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         if (destroyed) return;
-                        logBuffer.append(event.format()).append('\n');
+                        logBuffer.append(event.formatDisplay()).append('\n');
                         trimLogBuffer();
                         scheduleLogRender();
                     }
