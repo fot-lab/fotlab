@@ -17,8 +17,9 @@
   Widget justification (evidence in pmca/agents/review/):
     LinearLayout — 📄 PMCADemo image_list_item.xml uses it.
     TextView     — 📄 PMCADemo log.xml / activity_wifi.xml.
-    Button       — ❔ not used by PMCADemo, explicitly allowed for this screen
-                   by the product requirement (exception granted 2026-12-08).
+    Button       — ✅ 真机实测可用 (2026-12-08: render / focus / D-pad nav /
+                   CONFIRM click / setEnabled all OK; see
+                   pmca/agents/review/PMCA-API-COMPLIANCE.md §八).
   No ScrollView: the two weighted panes split the remaining height exactly in
   half, so the layout never needs to scroll.
 -->
@@ -69,7 +70,6 @@
         android:layout_marginTop="4dip"
         android:background="#000000"
         android:gravity="bottom"
-        android:maxLines="12"
         android:padding="3dip"
         android:text=""
         android:textColor="#00FF00"

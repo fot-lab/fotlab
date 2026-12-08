@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import android.text.Layout;
+import android.text.StaticLayout;
 import android.view.KeyEvent;
 import android.view.View;
 import android.widget.Button;
@@ -116,10 +118,45 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
     private TextView apEndpointView;
 
     /**
-     * Visible log lines. The log pane and the operation pane share the leftover
-     * height 1:1, so a dozen monospace lines is what fits on the ILCE-7 LCD.
+     * Buffered log lines kept in RAM (independent of the pane size). The pane
+     * shows only as many whole lines as fit; this buffer keeps the rest so the
+     * view can be re-laid out from history when the pane height changes.
      */
-    private static final int LOG_VIEW_MAX_LINES = 12;
+    private static final int LOG_BUFFER_MAX_LINES = 300;
+
+    /**
+     * How many whole lines the pane can actually show. Derived at runtime from
+     * the measured height — NOT hardcoded, because a fixed count either leaves a
+     * blank band or clips the newest line in half (the camera LCD rounds the
+     * weighted pane height to a non-integer multiple of the line height).
+     */
+    private int logLineCapacity = 8;
+
+    /** Last {@link #LOG_BUFFER_MAX_LINES} lines, independent of what is on screen. */
+    private final StringBuilder logBuffer = new StringBuilder();
+
+    /** Coalesces bursts: one pending re-render at a time, however many events land. */
+    private boolean logRenderQueued = false;
+
+    private final Runnable logRenderTick = new Runnable() {
+        @Override public void run() {
+            logRenderQueued = false;
+            if (destroyed) return;
+            recomputeLogCapacity();
+            renderLogTail();
+        }
+    };
+
+    /**
+     * Queues one re-render on the log view. Posting (instead of rendering inline)
+     * is also what makes the first render correct: a {@code post} runs after the
+     * layout pass, so the pane has real pixel dimensions by then.
+     */
+    private void scheduleLogRender() {
+        if (logRenderQueued || logView == null) return;
+        logRenderQueued = true;
+        logView.post(logRenderTick);
+    }
 
     /** Current screen state — derived from the bridge, never stored elsewhere. */
     private UiMode mode = UiMode.STANDBY;
@@ -312,6 +349,19 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
     }
 
     /**
+     * The log pane can only be sized correctly once the window has been laid out,
+     * so the line capacity is computed here (API-1-safe place to observe the
+     * first real measurement) and the buffered tail is re-rendered.
+     */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus || destroyed) return;
+        recomputeLogCapacity();
+        renderLogTail();
+    }
+
+    /**
      * After a pause/resume cycle the server was torn down but the store may
      * still be RUNNING: re-arm the PTP axis so the next onListening is legal.
      */
@@ -454,12 +504,17 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
 
     private void subscribeLog() {
         if (logSubscribed) return;
+
+        // Back-fill the whole ring buffer once; the on-screen tail is derived from
+        // it, so a pane whose height is still unknown renders a conservative tail
+        // and is corrected as soon as layout measures it.
+        logBuffer.setLength(0);
         java.util.List<ServerEvent> history = log.getRecent(log.currentSize());
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < history.size(); i++) sb.append(history.get(i).format()).append('\n');
-        // Same cap as the incremental path: a back-populate must never show more
-        // lines than one event later would keep.
-        logView.setText(StateText.truncateTail(sb.toString(), LOG_VIEW_MAX_LINES));
+        for (int i = 0; i < history.size(); i++) {
+            logBuffer.append(history.get(i).format()).append('\n');
+        }
+        trimLogBuffer();
+        scheduleLogRender();
 
         logListener = new ServerLog.ServerLogListener() {
             @Override public void onServerEvent(final ServerEvent event) {
@@ -467,15 +522,87 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         if (destroyed) return;
-                        StringBuilder sb2 = new StringBuilder();
-                        sb2.append(logView.getText()).append(event.format()).append('\n');
-                        logView.setText(StateText.truncateTail(sb2.toString(), LOG_VIEW_MAX_LINES));
+                        logBuffer.append(event.format()).append('\n');
+                        trimLogBuffer();
+                        scheduleLogRender();
                     }
                 });
             }
         };
         log.addListener(logListener);
         logSubscribed = true;
+    }
+
+    /** Keeps the RAM buffer bounded to {@link #LOG_BUFFER_MAX_LINES} whole lines. */
+    private void trimLogBuffer() {
+        String s = StateText.truncateTail(logBuffer.toString(), LOG_BUFFER_MAX_LINES);
+        if (s.length() != logBuffer.length()) {
+            logBuffer.setLength(0);
+            logBuffer.append(s);
+        }
+    }
+
+    /**
+     * Recomputes how many WHOLE lines fit in the pane, from the measured pixel
+     * height. Until the first layout pass the height is 0, so the previous value
+     * (initially 8) is kept — never a guess that could overflow the view.
+     */
+    private void recomputeLogCapacity() {
+        if (logView == null) return;
+        int lineHeight = logView.getLineHeight();
+        int contentHeight = logView.getHeight()
+                - logView.getPaddingTop() - logView.getPaddingBottom();
+        if (lineHeight <= 0 || contentHeight <= 0) return;
+        int fit = contentHeight / lineHeight;
+        if (fit < 1) fit = 1;
+        logLineCapacity = fit;
+    }
+
+    /**
+     * Puts the last whole lines that fit into the view.
+     *
+     * <p>Two separate limits apply and both must hold:
+     * <ul>
+     *   <li><b>entries</b> — the '\n' lines handed to the view;</li>
+     *   <li><b>visual rows</b> — an entry that is too wide WRAPS into two rows, so
+     *       an entry count alone would still overflow and clip the newest row.</li>
+     * </ul>
+     * So the tail is trimmed from the top until the measured {@link StaticLayout}
+     * row count fits {@link #logLineCapacity}. The result sits on the bottom edge
+     * and the newest line is always complete.
+     */
+    private void renderLogTail() {
+        if (logView == null) return;
+
+        // Cheap first pass: never consider more entries than the pane could show
+        // even if none of them wrapped.
+        String tail = StateText.truncateTail(logBuffer.toString(), logLineCapacity * 2);
+
+        int width = logView.getWidth()
+                - logView.getPaddingLeft() - logView.getPaddingRight();
+        int contentHeight = logView.getHeight()
+                - logView.getPaddingTop() - logView.getPaddingBottom();
+        if (width > 0 && contentHeight > 0) {
+            int guard = LOG_BUFFER_MAX_LINES;
+            while (visualRows(tail, width) > logLineCapacity && guard-- > 0) {
+                int nl = tail.indexOf('\n');
+                if (nl < 0) break;           // a single oversized entry: nothing to drop
+                tail = tail.substring(nl + 1);
+            }
+        }
+        logView.setText(tail);
+    }
+
+    /** Rows this text actually occupies at the given content width (wrapping included). */
+    private int visualRows(String text, int width) {
+        try {
+            StaticLayout layout = new StaticLayout(text, logView.getPaint(), width,
+                    Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+            return layout.getLineCount();
+        } catch (Throwable t) {
+            // Conservative fallback: treat each entry as one row.
+            return text.split("\n").length;
+        }
     }
 
     // ========================================================================
@@ -497,7 +624,10 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             String psk = wifiController.currentPsk();
             apSsidView.setText(getString(R.string.ap_ssid_fmt, ssid == null ? "--" : ssid));
             apPskView.setText(getString(R.string.ap_psk_fmt, psk == null ? "--" : psk));
-            apEndpointView.setText(getString(R.string.ap_endpoint_off));
+            String ip = wifiController.currentIp();
+            apEndpointView.setText(ip == null
+                    ? getString(R.string.ap_endpoint_pending)
+                    : getString(R.string.ap_endpoint_fmt, ip));
         } else {
             // While the group is coming up the buttons are inert; MENU still exits.
             boolean pending = s.wifi() == BridgeState.WifiPhase.ENABLE_PENDING

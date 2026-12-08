@@ -17,10 +17,10 @@ import io.github.fotlab.pmca.server.ServerLog;
 /**
  * DirectManager broadcast listener — PMCA-compatible WiFi state monitor.
  *
- * <p>All Android WifiManager / SupplicantState / NetworkInfo listening is
- * INTENTIONALLY REMOVED. PMCA is a stripped-down Android 2.3.7 that does
- * NOT expose those Android WiFi APIs. PMCA apps manage WiFi SOLELY via the
- * Sony DirectManager stub (see OPENMEMORIES-API-WIFI.md).
+ * <p>LISTENING is DirectManager-only; the radio itself is switched with the
+ * public {@code WifiManager} in {@link WifiModeController} (PMCADemo does the
+ * same). There is no SupplicantState / NetworkInfo polling here — DirectManager
+ * broadcasts already carry every transition this screen needs.
  *
  * <p>Only 5 DirectManager broadcast actions are registered:
  * <ul>

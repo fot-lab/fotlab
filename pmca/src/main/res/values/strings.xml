@@ -23,7 +23,9 @@
     <!-- Hot-AP operation area -->
     <string name="ap_ssid_unknown">SSID: --</string>
     <string name="ap_psk_unknown">PASS: --</string>
-    <string name="ap_endpoint_off">PTP: 192.168.122.1:15740</string>
+    <string name="ap_endpoint_off">PTP: --</string>
+    <string name="ap_endpoint_pending">PTP: starting</string>
+    <string name="ap_endpoint_fmt">PTP: %1$s:15740</string>
     <string name="ap_ssid_fmt">SSID: %1$s</string>
     <string name="ap_psk_fmt">PASS: %1$s</string>
 </resources>

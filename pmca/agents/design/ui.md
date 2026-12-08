@@ -15,10 +15,10 @@
   ┌───────────────────────────────────────────────┐
   │ Press MENU to exit.  ● WiFi: OFF | IP: -- ... │  status_hint + status_info
   ├───────────────────────────────────────────────┤
-  │ 日志尾部（最多 12 行）                        │  log_view，weight 1
+  │ 日志尾部（按实际像素高度算行数，底边对齐）    │  log_view，weight 1
   ├───────────────────────────────────────────────┤
   │ [ AP ]  [ STA ]                               │  op_standby（weight 1，与日志等高）
-  │ SSID: …  PASS: …  PTP: 192.168.122.1:15740    │  op_hotap（同区域，互斥显示）
+  │ SSID: …  PASS: …  PTP: <ip>:15740             │  op_hotap（同区域，互斥显示）
   └───────────────────────────────────────────────┘
   ```
 
@@ -27,9 +27,38 @@
   - `STANDBY`：WiFi 未启动。操作区显示 AP/STA 两个按钮；提示 "Press MENU to exit."；MENU = 退出 App。
   - `HOTAP`：Sony Direct GO 已就绪。操作区改为展示 SSID / PASS / PTP 端点；提示 "Press MENU to stop."；MENU = 关闭 Direct 组、回到 STANDBY（不退出 App）。
 - **`Button` 已获用户破例（2026-12-08）**：本屏允许使用 `android.widget.Button`，且只允许 `op_standby` 里的两个按钮。此前"禁止 Button、用 `> ` 光标行"的限制作废。其他组件若需破例（例如将来想用 `ListView`），**必须先问用户**，不得自行引用未在 `review/PMCA-API-COMPLIANCE.md` 中证明可用的类。
-- 组件证据：`LinearLayout` 📄（PMCADemo `image_list_item.xml`）、`TextView` 📄、`RelativeLayout` 📄、`ListView` 📄；`Button`/`ScrollView` 为 ❔ 未验证 —— `Button` 经用户批准使用，`ScrollView` **不使用**（也就不需要验证）。
-- **日志容量两层**：`ServerLog.DEFAULT_CAPACITY = 300` 是 ring 上限；`MainActivity.LOG_VIEW_MAX_LINES = 12` 是屏上可见行上限（一行日志 ≈ 12dip 高，半屏可容纳），初次回填与逐条追加都走 `StateText.truncateTail(..., LOG_VIEW_MAX_LINES)`。
+- 组件证据：`LinearLayout` 📄（PMCADemo `image_list_item.xml`）、`TextView` 📄、`RelativeLayout` 📄、`ListView` 📄；**`Button` ✅ 真机实测可用**（2026-12-08：渲染 / `requestFocus` + 方向键 / 确认键点击 / `setEnabled` 全部正常，见 `review/PMCA-API-COMPLIANCE.md` §八）；`ScrollView` 仍 ❔ 但**不使用**（也就不需要验证）。
+- **日志容量分两层，且必须是两层**：
+  1. `ServerLog.DEFAULT_CAPACITY = 300` 是 RAM ring 上限；`MainActivity.LOG_BUFFER_MAX_LINES = 300` 是 UI 侧字节缓冲上限，两者都只管"存多少"。
+  2. **屏上显示多少不由常量决定**：`MainActivity.logLineCapacity` 在布局完成后按 `log_view` 的实际像素高度 `contentHeight / getLineHeight()` 算出**整数**行数（weight 分到的高度不是行高的整数倍，写死 12 必然溢出一截）。`onWindowFocusChanged` 与每次渲染前都会重算。
+  3. 只按 `\n` 数行还不够：超宽的一行会**折行**成两行视觉行，仍会顶出面板。`renderLogTail()` 因此用 `StaticLayout` 量出真实视觉行数，超了就从头丢整行，直到 ≤ 容量；`log_view` 的 `gravity="bottom"` 让结果贴底，最新一行永远完整。
+  4. 追加日志走 `scheduleLogRender()`（合并突发、`post` 到布局之后执行），不做逐条同步重绘。
 - **焦点**：只有 `btn_ap` / `btn_sta` 可聚焦。方向键 LEFT/UP → AP，RIGHT/DOWN → STA，HOTAP 态下除 MENU 外全部无效。屏幕上没有第三个可聚焦控件，相机 D-pad 不会跑偏。
+
+---
+
+## 0.1 AP 启动的调用顺序（真机踩坑记录）
+
+**症状**（2026-12-08 真机）：STANDBY 下选中 AP、按确认，日志出现 `AP mode requested`，但 SSID 不出现、热点没起、操作区不切换。按钮与按键链路本身正常（`Button` 已实测可用），问题在 WiFi 调用。
+
+**根因**：`DirectManager.setDirectEnabled(true)` 自己**不会**把 WiFi 无线电打开。无线电关着时 `DIRECT_STATE_CHANGED` 广播永远不会来，状态机就停在 `ENABLE_PENDING`，UI 一直显示 STARTING 且按钮被禁用——正是看到的现象。
+
+**正确顺序**（与 `external/PMCADemo/.../WifiDirectActivity.java:94-95` 一致；关闭时严格反序）：
+
+```
+开启： WifiManager.setWifiEnabled(true)
+       → DirectManager.setDirectEnabled(true)
+       → [DIRECT_STATE_CHANGED = ENABLED 广播] → startGo(lastConfig.getNetworkId())
+       → [GROUP_CREATE_SUCCESS 广播] → SSID / PSK / GO IP(192.168.122.1) → AP_READY
+
+关闭： DirectManager.removeGroup()
+       → DirectManager.setDirectEnabled(false)
+       → WifiManager.setWifiEnabled(false)
+```
+
+**广播兜底**：广播可能丢或晚到，`WifiModeController` 用 `enableWatchdog` 每 500ms 轮询 `isDirectEnabled()`，总预算 15s；先到者（广播或轮询成功）推进状态机，超预算才发 `WIFI_GROUP_FAIL`。轮询成功/失败都通过 `postEvent` 异步派发，避免在 effect 执行栈里重入 `StateStore.dispatch`。
+
+**日志可见性**：上述每一步都写进 `log_view`（`WifiManager.setWifiEnabled → true/false`、`setDirectEnabled → …`、`getConfigurations` 为空、`startGo → …`），真机一次运行即可定位断点，不必再猜。
 
 ---
 
@@ -366,3 +395,4 @@ fun HomeScreen() {
 | 2026-12-07 | 初版，覆盖 4 个核心屏幕 + Compose 键盘导航 + 硬编码输入策略 |
 | 2026-12-08 | 新增 §0「实现现状（权威）」并重写 §3：实装为 Java + 3 个 TextView（status/menu/log），菜单 5 行由 D-pad 移动 `>`、ENTER 点按，**不用 Button / ListView**；Compose 与多屏幕、通知栏章节标注为未实现设想 |
 | 2026-12-08 | UI 规范化：改为**状态栏（"Press MENU to exit./stop." + 状态信息）+ 日志区 + 等高操作区**的三分带不滚动布局；引入 STANDBY / HOTAP 两态与 `ui/UiMode`、`ui/UiAction`、`ui/UiKeyRouter`、`keymap/VirtualKey` 三层按键链路；MENU 成为唯一退出/停止键（DELETE 退出作废）；**用户破例允许 `Button`**，仅限 standby 的 AP/STA 两个按钮；`LOG_VIEW_MAX_LINES` 由 300 降为 12 |
+| 2026-12-08 | 真机复测后修两处：① **AP 起不来**——补 `WifiManager.setWifiEnabled(true)` 先于 `DirectManager.setDirectEnabled(true)`，加 500ms×30 的 `isDirectEnabled()` 轮询兜底，每步写日志，见 §0.1；② **日志区排版**——删除固定 12 行，改为按像素高度算整数行数 + `StaticLayout` 量视觉行（含折行）+ `gravity=bottom` 贴底，`LOG_VIEW_MAX_LINES` 作废、改 `LOG_BUFFER_MAX_LINES = 300` 只作存储上限。`Button` 升级为 ✅ 真机实测可用。 |

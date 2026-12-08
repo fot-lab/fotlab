@@ -1,6 +1,9 @@
 package io.github.fotlab.pmca.wifi;
 
 import android.content.Context;
+import android.net.wifi.WifiManager;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.sony.wifi.direct.DirectConfiguration;
 import com.sony.wifi.direct.DirectManager;
@@ -13,12 +16,17 @@ import io.github.fotlab.pmca.state.BridgeState;
 import io.github.fotlab.pmca.state.StateStore;
 
 /**
- * PMCA-compatible WiFi controller — DirectManager (Sony stub) only.
+ * PMCA-compatible WiFi controller — DirectManager (Sony stub) for the group,
+ * WifiManager (public Android API) for the radio itself.
  *
- * <p>All Android WifiManager / SupplicantState / NetworkInfo calls are
- * intentionally removed. PMCA is a stripped-down Android 2.3.7 that does
- * NOT expose those Android WiFi APIs — PMCA apps manage WiFi SOLELY via
- * the Sony DirectManager stub (see OPENMEMORIES-API-WIFI.md).
+ * <p>Both are needed, and the order matters. {@code DirectManager.setDirectEnabled(true)}
+ * does NOT bring the WiFi radio up by itself; with the radio off no
+ * {@code DIRECT_STATE_CHANGED} broadcast ever arrives, so the state machine sits
+ * in ENABLE_PENDING forever ("AP pressed, nothing happens"). PMCADemo does
+ * {@code wifiManager.setWifiEnabled(true)} first, then
+ * {@code directManager.setDirectEnabled(true)}
+ * (external/PMCADemo/.../WifiDirectActivity.java:94-95), and reverses the order
+ * on teardown. This class mirrors that.
  *
  * <p>Sequence — parity with PMCADemo WifiDirectActivity:
  * <pre>
@@ -28,7 +36,8 @@ import io.github.fotlab.pmca.state.StateStore;
  *   → SSID / PSK known; GO IP is always 192.168.122.1 (Sony hard-coded)
  * </pre>
  *
- * <p>No STA mode — PMCA WiFi is AP-only via DirectManager.
+ * <p>No STA mode yet — PMCA WiFi is AP-only for now; the STA path is researched
+ * but not wired (see pmca/agents/struct/OPENMEMORIES-API-WIFI.md §6).
  *
  * <p>Thread safety: startAp/stopAp called from UI thread via StateStore dispatch;
  * Listener callbacks fire on main looper (BroadcastReceiver). All DirectManager
@@ -45,7 +54,50 @@ public class WifiModeController {
     private StateStore store;
     public final WifiStateMonitor monitor;
     private DirectManager directManager;
+    private WifiManager wifiManager;
     private ServerLog log;
+
+    /**
+     * Broadcast-miss insurance, and the only thing standing between "radio takes
+     * a few seconds to come up" and a premature FAIL: we POLL rather than judge
+     * once. Total budget ≈ {@code ENABLE_POLL_MAX × ENABLE_POLL_MS} = 15s, which
+     * covers a cold WiFi bring-up on this hardware; a fast broadcast ends the
+     * poll immediately because the phase has already moved on.
+     */
+    private static final long ENABLE_POLL_MS = 500L;
+    private static final int ENABLE_POLL_MAX = 30;
+    private int enablePollCount;
+    private Handler mainHandler;
+
+    private final Runnable enableWatchdog = new Runnable() {
+        @Override public void run() {
+            BridgeState s = snap();
+            if (s.wifi() != BridgeState.WifiPhase.ENABLE_PENDING) { enablePollCount = 0; return; }
+
+            boolean on;
+            try {
+                on = directManager != null && directManager.isDirectEnabled();
+            } catch (Throwable t) {
+                on = false;
+            }
+            if (on) {
+                int waited = enablePollCount * (int) ENABLE_POLL_MS;
+                enablePollCount = 0;
+                if (log != null) log.info("WiFi", "DirectManager up after " + waited
+                        + "ms (no broadcast seen) — continuing");
+                postEvent(BridgeEvent.of(BridgeEvent.Kind.WIFI_DIRECT_ENABLED));
+                return;
+            }
+            if (++enablePollCount >= ENABLE_POLL_MAX) {
+                enablePollCount = 0;
+                if (log != null) log.error("WiFi", "WiFi Direct did not come up within "
+                        + (ENABLE_POLL_MAX * ENABLE_POLL_MS) + "ms — giving up");
+                postEvent(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
+                return;
+            }
+            if (mainHandler != null) mainHandler.postDelayed(this, ENABLE_POLL_MS);
+        }
+    };
 
     public void setStore(StateStore s) { this.store = s; }
     public void setLog(ServerLog log) {
@@ -120,18 +172,96 @@ public class WifiModeController {
         if (!initDirect()) return false;
         try {
             if (enable) {
+                //
+                // PMCADemo order, and it matters: WifiManager is switched on BEFORE
+                // DirectManager. DirectManager alone does not bring the radio up, and
+                // with the radio down no DIRECT_STATE_CHANGED broadcast ever arrives —
+                // which is exactly the "AP requested, nothing happens" symptom.
+                // (external/PMCADemo/.../WifiDirectActivity.java:94-95)
+                //
+                WifiManager wm = wifi();
+                if (wm != null) {
+                    boolean wr = wm.setWifiEnabled(true);
+                    if (log != null) log.info("WiFi", "WifiManager.setWifiEnabled(true) → " + wr);
+                } else if (log != null) {
+                    log.warn("WiFi", "WifiManager unavailable — trying DirectManager alone");
+                }
+
                 boolean r = directManager.setDirectEnabled(true);
                 if (log != null) log.info("WiFi", "DirectManager.setDirectEnabled(true) → " + r);
+                if (r) {
+                    scheduleEnableWatchdog();
+                } else {
+                    // "false" can mean "already on" on some builds, so only fail
+                    // when the state really is off — otherwise the watchdog poll
+                    // below would have recovered us anyway.
+                    boolean alreadyOn = false;
+                    try { alreadyOn = directManager.isDirectEnabled(); } catch (Throwable ignored) {}
+                    if (log != null) log.warn("WiFi", "setDirectEnabled(true) returned false, isDirectEnabled=" + alreadyOn);
+                    if (alreadyOn) {
+                        postEvent(BridgeEvent.of(BridgeEvent.Kind.WIFI_DIRECT_ENABLED));
+                    } else {
+                        postEvent(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
+                    }
+                }
                 return r;
             } else {
                 try { directManager.removeGroup(); } catch (Throwable ignored) {}
                 boolean r = directManager.setDirectEnabled(false);
                 if (log != null) log.info("WiFi", "DirectManager.setDirectEnabled(false) → " + r);
+                // Radio off last, so the teardown order is the mirror of the setup.
+                WifiManager wm = wifi();
+                if (wm != null) {
+                    boolean wr = wm.setWifiEnabled(false);
+                    if (log != null) log.info("WiFi", "WifiManager.setWifiEnabled(false) → " + wr);
+                }
                 return r;
             }
         } catch (Throwable t) {
             if (log != null) log.error("WiFi", "enableAp(" + enable + ") FAILED: " + t.getMessage());
             return false;
+        }
+    }
+
+    /** WifiManager is optional: on a build without it we still try DirectManager. */
+    private WifiManager wifi() {
+        try {
+            if (wifiManager == null) {
+                wifiManager = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+            }
+            return wifiManager;
+        } catch (Throwable t) {
+            if (log != null) log.warn("WiFi", "WifiManager lookup failed: " + t.getMessage());
+            return null;
+        }
+    }
+
+    /** Dispatch a follow-up event off the current stack — see note in {@link #enableAp}. */
+    private void postEvent(final BridgeEvent e) {
+        try {
+            if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
+            mainHandler.post(new Runnable() {
+                @Override public void run() { emit(e); }
+            });
+        } catch (Throwable t) {
+            emit(e);
+        }
+    }
+
+    /**
+     * Broadcast-miss insurance. DirectManager answers state changes by broadcast;
+     * if the ENABLED broadcast is late or dropped we would sit in ENABLE_PENDING
+     * forever with no visible error. So we poll {@code isDirectEnabled()} every
+     * {@link #ENABLE_POLL_MS} and continue (or fail loudly) after the budget.
+     */
+    private void scheduleEnableWatchdog() {
+        try {
+            if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
+            mainHandler.removeCallbacks(enableWatchdog);
+            enablePollCount = 0;
+            mainHandler.postDelayed(enableWatchdog, ENABLE_POLL_MS);
+        } catch (Throwable t) {
+            if (log != null) log.warn("WiFi", "watchdog scheduling failed: " + t.getMessage());
         }
     }
 
@@ -176,6 +306,7 @@ public class WifiModeController {
     }
 
     public boolean startAp() {
+        if (log != null) log.info("WiFi", "startAp() from " + snap().wifi());
         emit(BridgeEvent.of(BridgeEvent.Kind.UI_AP_REQUEST));
         return snap().wifi() == BridgeState.WifiPhase.ENABLE_PENDING;
     }
@@ -190,6 +321,7 @@ public class WifiModeController {
     public boolean stopAp() {
         BridgeState.WifiPhase w = snap().wifi();
         if (w == BridgeState.WifiPhase.OFF || w == BridgeState.WifiPhase.FAILED) return false;
+        if (mainHandler != null) mainHandler.removeCallbacks(enableWatchdog);
         emit(BridgeEvent.of(BridgeEvent.Kind.UI_AP_STOP));
         // The group is gone, so its credentials are gone too: leaving them cached
         // would show a stale SSID/PASS on the next standby→hot-AP cycle if the

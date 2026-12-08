@@ -49,12 +49,23 @@ public final class StateText {
 
     /** Bounded log tail — keeps the last {@code maxLines} lines, pure. */
     public static String truncateTail(String text, int maxLines) {
-        if (text == null) return "";
+        if (text == null || text.length() == 0) return "";
         String[] lines = text.split("\n");
-        if (lines.length <= maxLines) return text;
+        // A buffer that ends with '\n' splits into a trailing empty element; that
+        // is not a line, and keeping it would silently waste one row of the pane.
+        int end = lines.length;
+        while (end > 0 && lines[end - 1].length() == 0) end--;
+        if (end <= maxLines) {
+            StringBuilder all = new StringBuilder();
+            for (int i = 0; i < end; i++) {
+                if (i > 0) all.append('\n');
+                all.append(lines[i]);
+            }
+            return all.toString();
+        }
         StringBuilder sb = new StringBuilder();
-        int from = lines.length - maxLines;
-        for (int i = from; i < lines.length; i++) {
+        int from = end - maxLines;
+        for (int i = from; i < end; i++) {
             if (i > from) sb.append('\n');
             sb.append(lines[i]);
         }

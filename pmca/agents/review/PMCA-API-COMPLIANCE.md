@@ -180,7 +180,8 @@ PMCA 不走 STA，只走 AP (DirectManager)。
 |---|---|---|
 | `android.widget.TextView` | `activity_home.xml` | `📄` PMCADemo 直接使用 → `✅ 已实测`（真机渲染正常） |
 | `android.widget.ListView` / `ArrayAdapter` / `LayoutInflater` / `android.R.layout.*` | 未使用（当前用 TextView 菜单） | `📄` PMCADemo 全在用：`list.xml` 有 `<ListView>`，`MainActivity:65-67` `setAdapter`/`setOnItemClickListener`，`ListAdapter` 用 `LayoutInflater` + `android.R.layout.simple_list_item_2`。`android.R` 资源只能由设备框架解析 → 平台提供。本仓未实测，但无证据不可用 → `❔ 未验证（有强间接证据）` |
-| `android.widget.Button` / `ScrollView` | 未使用 | `❔ 未验证` —— PMCADemo 无使用记录，同属 `android.widget` |
+| `android.widget.Button` | `activity_home.xml`（`btn_ap` / `btn_sta`），`MainActivity` 里 `setOnClickListener` + `setEnabled` + `requestFocus` | ✅ **已实测（2026-12-08，ILCE-7 真机）** —— 焦点在按钮间移动、确认键触发按钮点击、`setEnabled(false)` 生效、点击回调到达业务层，全部正常。PMCADemo 无使用记录，但"未使用"不等于"不可用"，此处由真机实测直接证明可用 |
+| `android.widget.ScrollView` | 未使用（本屏明确不允许滚动） | ❔ **未验证** —— PMCADemo 无使用记录；本仓不需要它，因此不必验证 |
 | `android.widget.LinearLayout` | 未使用 | `📄` PMCADemo `image_list_item.xml` 在用 |
 | `android.graphics.Color.parseColor` | 早期 `MainActivity.setDot`（当前已无此调用） | `❔ 未验证` —— `android.graphics.Color` 是纯 Java 静态工具类，风险低但本仓未实测 |
 
@@ -256,9 +257,25 @@ IpAddressProvider.java   → 删除
 | WifiModeController / DirectManager | 未调用 | ❌ **未开启 WiFi Direct 路径**（UI 无触发入口） |
 | PTP/IP server | 未调用 | ❌ 未验证 |
 | mDNS 广播 | 未调用 | ❌ 未验证 |
-| 按键交互 | 未验证 | ⚠️ SELECT/NAV/BACK 映射已就绪，但 WiFi off → SELECT 开 AP 路径未测 |
+| 按键交互 | 未验证 | ✅ **Button 上真实可用**（2026-12-08 复测，见下节）：方向键在两枚 `Button` 间移动焦点、确认键触发 `OnClickListener`、MENU 走虚拟键链路退出/停止；⚠️ 但"确认键 → 真的开出热点"当时未成功，见下一版记录 |
 | Activity 生命周期 | 未验证 | ✅ 物理退出后可正常重进（onPause/onDestroy 无 crash） |
 | App 退出 | 未验证 | ⚠️ ExitCompletedReceiver 已注册，但未主动触发验证 killProcess |
+
+### 2026-12-08 补充实测 —— 标准控件 `android.widget.Button` 在 PMCA 上可用
+
+界面对齐规范后重新上真机，本轮要验证的核心问题就是 **`android.widget` 下的 `Button` 到底能不能用**（历史上 `Button` 曾被连同 `Service` 一起删除，但归因从未隔离，见上表第 3 项）。结论是**可以用**，这推翻了"PMCA widget 阉割"的假设：
+
+| 验证点 | 方法 | 结果 |
+|---|---|---|
+| 控件能否实例化 / 渲染 | `activity_home.xml` 里 `btn_ap` / `btn_sta` 两枚 `Button`，交给 `LayoutInflater` 解析 | ✅ 正常显示，无 crash |
+| 是否可获得焦点 | `requestFocus()` + 方向键 LEFT/RIGHT | ✅ 焦点在 AP / STA 之间切换，视觉焦点框正常 |
+| 确认键能否触发点击 | 扫描码 232 → `VirtualKey.CONFIRM` → `UiAction.ACTIVATE` | ✅ `OnClickListener` 回调到达业务层（日志出现 "AP mode requested"） |
+| `setEnabled` 是否生效 | AP 生效后禁掉两枚按钮 | ✅ 灰色不可聚焦 |
+| 是否有 `android.widget` 相关 crash | 全程观察 | ✅ 无 |
+
+**因此**：§5.3 中 `Button` 由 `❔ 未验证` 升级为 `✅ 已实测`。`ScrollView` 仍为 `❔`，但本屏按产品要求整屏不滚动，不需要它，无需验证。注意这次实测**只覆盖 `Button`**，`ListView` / `ArrayAdapter` / `ImageView` 等的"可用"仍只是 `📄` 级间接证据。
+
+> 同一轮实测暴露的**非控件问题**：确认键确实点到了按钮、日志也写了"要进 AP 模式"，但热点没起来、操作区没切展示区。控件层无误，问题在 WiFi 调用链 —— 详见 `pmca/agents/design/ui.md` 的 AP 启动小节。
 
 ### 验证结论 — 根因假设状态
 
@@ -284,13 +301,15 @@ IpAddressProvider.java   → 删除
 - [x] UI 渲染 → 两个 TextView 正常（status line + log 滚屏）
 - [x] Activity 生命周期 → onResume/onPause/onDestroy 可重入
 - [x] RAM ring buffer 日志 → 正常
+- [x] **`android.widget.Button`（2026-12-08）** → 渲染、聚焦、方向键导航、确认键点击回调、`setEnabled` 全部正常（详见上一节）
+- [x] **按键三层链路（2026-12-08）** → 扫描码 → `VirtualKey` → `UiAction` 通路成立；MENU（514）在 standby 态退出 App、在 hotap 态退出 AP
 
 #### ❌ 未验证（代码就绪但真机未跑过）
 
 - [ ] WiFi Direct（DirectManager）→ UI 没有触发入口，WiFi off 状态
 - [ ] PTP/IP server → 依赖 WiFi AP 起来才能测
 - [ ] mDNS 广播 → 同上
-- [ ] 按键交互 → SELECT/NAV/BACK 映射就绪，但 SELECT 开 AP 路径没真机跑过
+- [ ] 按键交互 → 映射与点击已实测可用；**AP 启动链路本身**仍未跑通（2026-12-08 复测：热点未起，正在修）
 - [ ] ExitCompletedReceiver → 没主动触发验证 killProcess
 - [ ] DisplayManager.setColorDepth → 无 crash，但没视觉验证位深是否真切到 ABGR8888
 
@@ -355,7 +374,8 @@ IpAddressProvider.java   → 删除
 | 运行期具体是 `/system/framework/framework.jar` | ❔ 未验证 | 按 AOSP Gingerbread 默认布局推断，**未在本机固件上核实**。且 `java.*` 实际来自 `core.jar`（libcore），`android.*` 才在 `framework.jar`；bootclasspath 还含 `ext.jar` / `android.policy.jar` / `services.jar` 等 |
 | `scalar.jar` / `wifi-direct.jar` / `scalar-sysutil.jar` 的确切路径 | ❔ 未验证 | 来自本仓 `src/sony-stub/**` 的类注释，非固件证据 |
 | Sony 是否裁剪过 `android.*` 的某些类 | ❔ 未验证 | 目前只有"常用控件可用"的正面样例，无失败清单 |
-| `Button` / `ScrollView` 可用性 | ❔ 未验证 | PMCADemo 未使用，同属 `android.widget`，无证据表明不可用 |
+| `Button` 可用性 | ✅ **已实测（2026-12-08）** | 见 §八「2026-12-08 补充实测」：渲染、聚焦、方向键导航、确认键点击、`setEnabled` 全部正常。历史假设"PMCA widget 阉割"对 `Button` 已被推翻 |
+| `ScrollView` 可用性 | ❔ 未验证 | PMCADemo 未使用；本屏按产品要求整屏不滚动，不需要它，故不列为待验证项 |
 
 ### 9.3 如何定论（按成本排序）
 
@@ -404,4 +424,5 @@ IpAddressProvider.java   → 删除
 - 2026-12-08: 证据分级改造。新增 `✅ 已实测 / 📄 已读源码 / ❔ 未验证` 三级标注，全文逐条回填。修正三处把推断写成事实的地方：① §2.3/2.4 与 §八 称 "PMCADemo 零使用 WifiManager" —— 实为 `WifiActivity` 全面在用（`📄`）；② §2.2/§5.3 称 "PMCADemo 用 LinearLayout + custom View，没用标准控件" —— 实为 `list.xml` 有 `<ListView>`、`ListAdapter` 用 `ArrayAdapter` + `LayoutInflater` + `android.R.layout.*`（`📄`）；③ §八 四条根因"闭环" —— 实际四条修复同处一个 commit，**未做单项隔离**，只有 Service 一条有实测支持。新增 §九 记录控件来源与 `framework.jar` 等 `❔ 未验证` 断言。
 - 2026-12-08: 新增 §十：`pmca-iptp` 不再写死文件系统路径。`FileSystemDcimProvider()` 改为经 `dcim/StoragePaths` 运行期解析（优先 `Environment.getExternalStorageDirectory()`，`📄` 有 PMCADemo `Logger.java` 先例；`/mnt/sdcard/DCIM` 降级为 `❔ 未验证` 兜底），启动日志记录实际取值与来源分支，供真机一次运行定论。
 - 2026-12-08: 新增 §9.4，记录一条**猜测**（`❔` 非结论）："PMCADemo 用 `RelativeLayout` 是为了方便方向键导航"。查证结果偏否定 —— 全仓零 `requestFocus`/`setFocusable`/`nextFocus*`/`setSelection`/`performItemClick`（`📄`），`list.xml`/`log.xml` 的 `RelativeLayout` 单子 View 且无规则（`📄`，用它与 `FrameLayout` 等价），`image_list_item.xml` 反而用 `LinearLayout`（`📄`）。同时把"方向键的 `keyCode` 是否为 `KEYCODE_DPAD_*`"单列为 `❔`，并给出定论方式（真机跑 `KeyEventActivity`）；`pmca` 因在 Activity 层按 `scanCode` 派发，不受该 `❔` 约束。证据链现已独立成文：[`KEYMAP-NAVIGATION-AUDIT.md`](KEYMAP-NAVIGATION-AUDIT.md)，§9.4 只留结论与链接。
+- 2026-12-08: **`Button` 真机可用性实测闭环**。新增 §八「2026-12-08 补充实测」小节，记 5 个验证点（渲染 / `requestFocus` + 方向键 / 确认键 → `OnClickListener` / `setEnabled` / 无 `android.widget` crash）。§5.3 把 `Button` 从 `❔ 未验证` 升为 `✅ 已实测`，`ScrollView` 保留 `❔` 并注明本屏不需要；§8「修复前 vs 修复后」的"按键交互"行与"真机验证清单"同步改写。同时记下同轮暴露的**非控件问题**：点击链路成立但 AP 热点没起、操作区没切换 —— 归因不在控件层，排到 WiFi 调用链。
 - 2026-12-08: `DirectConfiguration` stub 与上游对齐：`.j` 声明 `.implements android/os/Parcelable` + `CREATOR` + `describeContents/writeToParcel/toString` + 8 个 getter + 4 个内嵌常量类，原 stub 只保留了 3 个 getter 且未实现 `Parcelable`（即 `getParcelableExtra` 强转的目标类型与上游声明面不一致）。已按 `.j` 补全；parcel 字段布局上游无方法体，`writeToParcel` 保持 no-op 并标 `❔ 未验证`。§四表格行与 §5.4 同步改写。
