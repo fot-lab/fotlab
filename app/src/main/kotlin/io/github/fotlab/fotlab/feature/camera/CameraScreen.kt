@@ -9,7 +9,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.location.LocationManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiInfo
@@ -85,6 +87,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.fotlab.fotlab.R
 import io.github.fotlab.fotlab.feature.camera.discovery.CameraDevice
 import io.github.fotlab.fotlab.feature.camera.discovery.TransportKind
@@ -186,18 +189,21 @@ fun CameraScreen() {
     // Wi-Fi connectivity for the idle-state connectivity row.
     var wifiStatus by remember { mutableStateOf(readWifiStatus(context)) }
 
-    // The SSID is location-sensitive on Android 10+. Tap the Wi-Fi status to ask for it;
-    // once granted (or when it is not needed) the tap still opens Wi-Fi settings.
+    // The SSID is location-sensitive on Android 10+. Ask for the permission as soon as a
+    // connected Wi-Fi shows up without a name, so the SSID appears without the user having
+    // to discover the tap target; once refused, the tap on the row can ask again.
     val wifiNamePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            wifiStatus = readWifiStatus(context)
-        } else {
-            context.startActivity(
-                Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            )
-        }
+    ) {
+        wifiStatus = readWifiStatus(context)
+    }
+    var askedWifiNamePermission by remember { mutableStateOf(false) }
+
+    // Coming back from the system settings the user may have just granted the permission or
+    // switched location services on, both of which the broadcasts below do not announce.
+    LifecycleResumeEffect(Unit) {
+        wifiStatus = readWifiStatus(context)
+        onPauseOrDispose { }
     }
 
     // The queue, read from the table — the same rows the transfer service works through.
@@ -410,6 +416,25 @@ fun CameraScreen() {
             awaitCancellation()
         } finally {
             context.unregisterReceiver(receiver)
+        }
+    }
+
+    // Ask for the SSID-bearing permission once per screen, and only while the connectivity row
+    // is actually on screen (a live camera session hides it).
+    LaunchedEffect(
+        wifiStatus.connected,
+        wifiStatus.ssid,
+        wifiStatus.needsLocationPermission,
+        connection,
+    ) {
+        if (!askedWifiNamePermission &&
+            connection !is CameraConnectionState.Connected &&
+            wifiStatus.connected &&
+            wifiStatus.ssid == null &&
+            wifiStatus.needsLocationPermission
+        ) {
+            askedWifiNamePermission = true
+            wifiNamePermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
         }
     }
 
@@ -645,15 +670,24 @@ fun CameraScreen() {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.weight(1f).clickable {
-                                if (wifiStatus.connected && wifiStatus.ssid == null &&
-                                    context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
-                                        PackageManager.PERMISSION_GRANTED
-                                ) {
-                                    wifiNamePermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
-                                } else {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
+                                when {
+                                    // The name is withheld for lack of permission — ask for it.
+                                    wifiStatus.connected && wifiStatus.ssid == null &&
+                                        wifiStatus.needsLocationPermission ->
+                                        wifiNamePermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                                    // Permission is held but the system location switch is off,
+                                    // which redacts the name just the same.
+                                    wifiStatus.connected && wifiStatus.ssid == null &&
+                                        !wifiStatus.locationEnabled ->
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
+                                    else ->
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_WIFI_SETTINGS)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                        )
                                 }
                             },
                         ) {
@@ -670,6 +704,8 @@ fun CameraScreen() {
                                         stringResource(id = R.string.camera_wifi_connected, connectedSsid)
                                     wifiConnected && wifiStatus.needsLocationPermission ->
                                         stringResource(id = R.string.camera_wifi_connected_tap_for_name)
+                                    wifiConnected && !wifiStatus.locationEnabled ->
+                                        stringResource(id = R.string.camera_wifi_connected_location_off)
                                     wifiConnected ->
                                         stringResource(id = R.string.camera_wifi_connected_no_ssid)
                                     else ->
@@ -1367,6 +1403,7 @@ private data class WifiStatus(
     val connected: Boolean = false,
     val ssid: String? = null,
     val needsLocationPermission: Boolean = false,
+    val locationEnabled: Boolean = true,
 )
 
 /**
@@ -1379,7 +1416,9 @@ private data class WifiStatus(
  * necessarily the default network.
  *
  * [ssid] is best-effort — null never means disconnected. [needsLocationPermission] marks
- * the case where a tap on the status row can reveal the name.
+ * the case where a permission request can reveal the name, and [locationEnabled] the case
+ * where only the system location switch stands in the way: the system redacts the SSID
+ * whenever location services are off, even with the permission granted.
  */
 private fun readWifiStatus(context: Context): WifiStatus {
     val appContext = context.applicationContext
@@ -1390,21 +1429,63 @@ private fun readWifiStatus(context: Context): WifiStatus {
             ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     } ?: return WifiStatus()
 
-    val info: WifiInfo? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        connectivity.getNetworkCapabilities(wifiNetwork)?.transportInfo as? WifiInfo
-    } else {
-        @Suppress("DEPRECATION")
-        (appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo
-    }
-    // WifiInfo quotes ASCII SSIDs; compare with the unknown sentinel only after unquoting.
-    val ssid = info?.ssid
-        ?.removeSurrounding("\"")
-        ?.takeIf { it.isNotBlank() && it != WifiManager.UNKNOWN_SSID }
+    val permissionGranted = appContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+    val ssid = readConnectedSsid(appContext, connectivity, wifiNetwork)
     return WifiStatus(
         connected = true,
         ssid = ssid,
-        needsLocationPermission = ssid == null &&
-            appContext.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
-            PackageManager.PERMISSION_GRANTED,
+        needsLocationPermission = ssid == null && !permissionGranted,
+        locationEnabled = isLocationEnabled(appContext),
     )
+}
+
+/**
+ * Best-effort SSID of [wifiNetwork], or null when the system withholds it.
+ *
+ * Two sources are consulted on purpose: [NetworkCapabilities.getTransportInfo] is the
+ * current API, but on Android 12+ the copy handed to `getNetworkCapabilities` can arrive
+ * without its location-sensitive fields; [WifiManager.getConnectionInfo] still carries
+ * the name there. Both are redacted unless the app holds `ACCESS_FINE_LOCATION` and
+ * location services are on, so a null result means "unknown", never "disconnected".
+ */
+@Suppress("DEPRECATION") // getConnectionInfo is the fallback that survives the redaction.
+private fun readConnectedSsid(
+    context: Context,
+    connectivity: ConnectivityManager,
+    wifiNetwork: Network,
+): String? {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        // An OEM build can refuse the call outright, so a refusal falls through to the
+        // legacy source instead of crashing the screen.
+        val fromCapabilities = runCatching {
+            (connectivity.getNetworkCapabilities(wifiNetwork)?.transportInfo as? WifiInfo)?.ssid
+        }.getOrNull()
+        validSsid(fromCapabilities)?.let { return it }
+    }
+    val fromWifiManager = runCatching {
+        (context.getSystemService(Context.WIFI_SERVICE) as? WifiManager)?.connectionInfo?.ssid
+    }.getOrNull()
+    return validSsid(fromWifiManager)
+}
+
+/** Strips the quoting [WifiInfo] adds, and drops the sentinels that mean "no name". */
+private fun validSsid(raw: String?): String? =
+    raw?.removeSurrounding("\"")
+        ?.takeIf { it.isNotBlank() && it != WifiManager.UNKNOWN_SSID && it != "0x" }
+
+/** Whether the system location switch is on — the SSID stays redacted while it is off. */
+@Suppress("DEPRECATION") // Settings.Secure.LOCATION_MODE is the only switch below API 28 (minSdk 26).
+private fun isLocationEnabled(context: Context): Boolean {
+    val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        ?: return true
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        manager.isLocationEnabled
+    } else {
+        Settings.Secure.getInt(
+            context.contentResolver,
+            Settings.Secure.LOCATION_MODE,
+            Settings.Secure.LOCATION_MODE_OFF,
+        ) != Settings.Secure.LOCATION_MODE_OFF
+    }
 }
