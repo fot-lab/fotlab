@@ -89,7 +89,7 @@ groupCreated(DirectConfiguration cfg) → cfg.getSsid() / cfg.getPreSharedKey()
 
 ### 0.1.3 探针表：哪些步骤可探查，哪些不可探查
 
-原则：**能被框架观测到的步骤才放探针**，观测不到的步骤不伪造日志。PMCADemo 只注册了 `WIFI_STATE_CHANGED` + 4 个 Direct 广播（`WifiDirectActivity.java:88-93`），这就是硬件的可观测上限。下表的"日志行"只写消息体，行首单字母优先级与 `HH:MM:SS` 见 [`logging.md`](logging.md) §5.3（如 `I 14:32:07 radio state → ENABLED`）。
+原则：**能被框架观测到的步骤才放探针**，观测不到的步骤不伪造日志。PMCADemo 只注册了 `WIFI_STATE_CHANGED` + 4 个 Direct 广播（`WifiDirectActivity.java:88-93`），这就是硬件的可观测上限。下表的"日志行"只写消息体，行首 `[L]` 与 `HH:MM:SS` 见 [`logging.md`](logging.md) §5.3（如 `[I] 14:32:07 radio state → ENABLED`）。
 
 可探查 —— 每一步都有日志：
 

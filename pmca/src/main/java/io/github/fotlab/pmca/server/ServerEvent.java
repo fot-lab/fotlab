@@ -82,19 +82,23 @@ public final class ServerEvent {
     }
 
     /**
-     * DISPLAY form — what the camera LCD shows: {@code "I 14:32:05 OpenSession
+     * DISPLAY form — what the camera LCD shows: {@code "[I] 14:32:05 OpenSession
      * tid=42"}.
      *
      * <p>Same field order as the record (priority first, then time, then text),
-     * but only three fields survive: the priority is a single letter instead of
-     * the {@code <PRI>} numeral, the timestamp is cut to {@code HH:MM:SS}, and
-     * APP-NAME is not shown at all (it stays in the record). On a 3" LCD where a
-     * whole line is ~30 characters, dropping the module column buys back the words
-     * that actually matter.
+     * but only three fields survive: the priority is a single bracketed letter
+     * instead of the {@code <PRI>} numeral, the timestamp is cut to
+     * {@code HH:MM:SS}, and APP-NAME is not shown at all (it stays in the
+     * record). On a 3" LCD where a whole line is ~30 characters, dropping the
+     * module column buys back the words that actually matter.
+     *
+     * <p>{@code [I]} keeps the one-letter severity visually delimited: a bare
+     * leading "I " reads like the start of a word, whereas the brackets make the
+     * column scannable down the left edge.
      */
     public String formatDisplay() {
         StringBuilder sb = new StringBuilder(64);
-        sb.append(tag(level)).append(' ');
+        sb.append('[').append(tag(level)).append("] ");
         java.util.Date d = new java.util.Date(timestamp);
         sb.append(String.format("%02d:%02d:%02d ",
                 d.getHours(), d.getMinutes(), d.getSeconds()));
