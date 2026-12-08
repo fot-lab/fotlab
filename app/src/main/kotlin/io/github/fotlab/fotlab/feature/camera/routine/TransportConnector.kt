@@ -240,7 +240,7 @@ suspend fun connectIpWithFallback(
                 profile
             }
             runCatching {
-                connectPtp(device, ptpProfile, context, scope, ptpStdOnly,
+                connectPtp(device, engine, ptpProfile, context, scope, ptpStdOnly,
                     onLinkBroken, onEvent, lastEvent)
             }.getOrElse { error ->
                 errors.add("PTP/IP (port ${device.port}): ${error.message}")
