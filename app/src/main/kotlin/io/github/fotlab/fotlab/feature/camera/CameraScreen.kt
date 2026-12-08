@@ -158,6 +158,13 @@ private data class DuplicatePrompt(
 fun CameraScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    // What the disconnect control does. Wiring it here — instead of inside the button —
+    // keeps the UI unaware of CameraCore, so the action can be replaced (another transport,
+    // a stub in a test) without touching the button itself.
+    val disconnectWire = remember(scope) {
+        DisconnectWire { scope.launch { CameraCore.disconnect() } }
+    }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
     val devices by CameraCore.devices.collectAsState()
@@ -419,16 +426,14 @@ fun CameraScreen() {
         }
     }
 
-    // Ask for the SSID-bearing permission once per screen, and only while the connectivity row
-    // is actually on screen (a live camera session hides it).
+    // Ask for the SSID-bearing permission once per screen, as soon as a connected Wi-Fi shows
+    // up without a name — the row is on screen for the whole session, connected or not.
     LaunchedEffect(
         wifiStatus.connected,
         wifiStatus.ssid,
         wifiStatus.needsLocationPermission,
-        connection,
     ) {
         if (!askedWifiNamePermission &&
-            connection !is CameraConnectionState.Connected &&
             wifiStatus.connected &&
             wifiStatus.ssid == null &&
             wifiStatus.needsLocationPermission
@@ -625,10 +630,10 @@ fun CameraScreen() {
                     )
                 }
 
-                // Connectivity row — shown whenever there is no live camera session, so the user
-                // can see at a glance whether USB or Wi-Fi is available before they try to
-                // connect anything. Omitted while already connected to a camera.
-                if (connection !is CameraConnectionState.Connected) {
+                // Connectivity row — always on screen, idle or connected, so the USB and Wi-Fi
+                // link state stays visible for the whole session instead of disappearing the
+                // moment a camera connects.
+                run {
                     val hasUsb = devices.any { it is CameraDevice.Usb }
                     val usbColor = if (hasUsb) {
                         MaterialTheme.colorScheme.primary
@@ -721,7 +726,23 @@ fun CameraScreen() {
                     }
                 }
 
-                Text(text = status, style = MaterialTheme.typography.titleMedium)
+                // One row for the session: what is connected on the left, the disconnect
+                // control on the right. The button receives a [DisconnectWire] rather than
+                // reaching into CameraCore itself, so the action can be swapped at the seam.
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (connection is CameraConnectionState.Connected) {
+                        DisconnectButton(wire = disconnectWire)
+                    }
+                }
 
                 errorMessage?.let {
                     TextButton(onClick = { showErrorDialog = true }) {
@@ -749,16 +770,6 @@ fun CameraScreen() {
                 when (viewMode) {
                     CameraViewMode.STORAGE -> {
                         if (connection is CameraConnectionState.Connected) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Spacer(modifier = Modifier.weight(1f))
-                                TextButton(onClick = { scope.launch { CameraCore.disconnect() } }) {
-                                    Text(text = stringResource(id = R.string.camera_action_disconnect))
-                                }
-                            }
-
                             if (storages.size > 1) {
                                 LazyRow(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                                     items(storages, key = { it.id }) { storage ->
@@ -1398,7 +1409,25 @@ private fun filterLabel(filter: PtpMediaFilter): Int = when (filter) {
     PtpMediaFilter.VIDEO -> R.string.camera_filter_video
 }
 
-/** Snapshot of the device's Wi-Fi state, for the idle connectivity row. */
+/**
+ * Seam between the disconnect control and the act that ends a session.
+ *
+ * The button only renders and calls this; who implements it — `CameraCore` today, another
+ * transport or a test double later — is decided by the screen that supplies the wire.
+ */
+private fun interface DisconnectWire {
+    fun disconnect()
+}
+
+/** Disconnect control, right-aligned in the connected-session row. */
+@Composable
+private fun DisconnectButton(wire: DisconnectWire, modifier: Modifier = Modifier) {
+    TextButton(onClick = { wire.disconnect() }, modifier = modifier) {
+        Text(text = stringResource(id = R.string.camera_action_disconnect))
+    }
+}
+
+/** Snapshot of the device's Wi-Fi state, for the connectivity row. */
 private data class WifiStatus(
     val connected: Boolean = false,
     val ssid: String? = null,
