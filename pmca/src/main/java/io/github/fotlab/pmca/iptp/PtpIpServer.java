@@ -180,6 +180,16 @@ public class PtpIpServer implements Resource {
 
     public synchronized boolean isAcquired() { return acquired; }
 
+    /**
+     * Port the accept loop is actually bound to — the number the camera's LCD
+     * shows next to "PTP:". Before the socket exists (or after it closed) this
+     * reports the configured port, so the UI never has to render "--".
+     */
+    public int listenPort() {
+        ServerSocket ss = serverSocket;
+        return ss != null ? ss.getLocalPort() : port;
+    }
+
     private void notifyStopped() {
         if (!stopNotified.compareAndSet(false, true)) return;
         ServerCallback cb = callback;

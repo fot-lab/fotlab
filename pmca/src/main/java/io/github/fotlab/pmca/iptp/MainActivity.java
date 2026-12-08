@@ -671,7 +671,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         mode = UiMode.from(s.wifi());
 
         statusHint.setText(mode.isHotAp() ? R.string.hint_menu_stop : R.string.hint_menu_exit);
-        statusInfo.setText(StateText.statusSummary(s));
+        statusInfo.setText(StateText.statusSummary(s, ptpServer.listenPort()));
 
         boolean hotap = mode.isHotAp();
         standbyPane.setVisibility(hotap ? View.GONE : View.VISIBLE);
@@ -685,7 +685,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             String ip = wifiController.currentIp();
             apEndpointView.setText(ip == null
                     ? getString(R.string.ap_endpoint_pending)
-                    : getString(R.string.ap_endpoint_fmt, ip));
+                    : getString(R.string.ap_endpoint_fmt, ip, ptpServer.listenPort()));
         } else {
             // While the group is coming up the buttons are inert; MENU still exits.
             boolean pending = s.wifi() == BridgeState.WifiPhase.ENABLE_PENDING

@@ -168,7 +168,8 @@ HOTAP 态同一片区域换成展示：
 
 ```
 ┌──────────────────────────────────────────────┐
-│ Press MENU to stop. ● WiFi: AP(DIRECT-xxxx)  │
+│ Press MENU to stop. ● WiFi: DIRECT-xxxx      │
+│            | IP: 192.168.122.1 | PTP: 15740  │
 ├──────────────────────────────────────────────┤
 │ 12:31:05 INFO WiFi WiFi Monitor acquired      │  log_view
 │ 12:31:08 INFO WiFi AP mode ready SSID=…       │
@@ -178,6 +179,17 @@ HOTAP 态同一片区域换成展示：
 │ PTP: 192.168.122.1:15740                      │
 └──────────────────────────────────────────────┘
 ```
+
+状态栏三段（`StateText.statusSummary(s, ptpPort)`）的取值规则：
+
+| 段 | 规则 | 例 |
+|----|------|----|
+| `WiFi:` | AP 侧（`AP_READY` / `GROUP_PENDING`）且已知 SSID 时**直接显示网络名**，不写 `AP`、不加括号；其余相位回落 `OFF` / `AP…` / `STA` / `FAILED` | `WiFi: DIRECT-xxxx:FotLab-PMCA` |
+| `IP:` | 端点 IP，未知时 `--` | `IP: 192.168.122.1` |
+| `PTP:` | `LISTENING` 时显示**实际绑定的端口号**（`PtpIpServer.listenPort()`，取 `ServerSocket.getLocalPort()`），不再写 `LISTEN`；其余相位 `START` / `STOP` / `OFF` | `PTP: 15740` |
+
+`op_hotap` 的端点行同样把端口作为参数传入（`ap_endpoint_fmt` = `PTP: %1$s:%2$d`），
+避免字符串里再抄一份 15740，屏幕上出现的端口永远是 socket 真正绑定的那个。
 
 按键语义（唯一可聚焦控件 = 两个按钮）：
 

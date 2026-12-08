@@ -24,17 +24,36 @@ public final class StateText {
     /**
      * One-line status shown in the status bar, AFTER the fixed MENU hint.
      * Kept short on purpose: the ILCE-7 LCD is ~3" and the line must not wrap.
+     *
+     * @param ptpPort port the PTP/IP server is really bound to (see
+     *                {@code PtpIpServer.listenPort()}); shown verbatim in the
+     *                LISTENING phase so the number on screen is the number a
+     *                client must dial.
      */
-    public static String statusSummary(BridgeState s) {
-        String ssid = s.ssid() == null ? "" : "(" + s.ssid() + ")";
+    public static String statusSummary(BridgeState s, int ptpPort) {
         String ip = s.ip() == null ? "--" : s.ip();
-        return "● WiFi: " + wifiLabel(s.wifi()) + ssid
+        return "● WiFi: " + wifiText(s)
                 + "  |  IP: " + ip
-                + "  |  PTP: " + ptpLabel(s.ptp());
+                + "  |  PTP: " + ptpLabel(s.ptp(), ptpPort);
     }
 
-    public static String ptpLabel(BridgeState.PtpPhase phase) {
-        if (phase == BridgeState.PtpPhase.LISTENING) return "LISTEN";
+    /**
+     * Network field of the status line. In the AP pane the network NAME is the
+     * useful fact — that we are the GO is already evident — so "AP" and its
+     * parentheses are dropped: {@code WiFi: <SSID>}.
+     */
+    private static String wifiText(BridgeState s) {
+        String ssid = s.ssid();
+        boolean groupSide = s.wifi() == BridgeState.WifiPhase.AP_READY
+                || s.wifi() == BridgeState.WifiPhase.GROUP_PENDING;
+        if (groupSide && ssid != null && ssid.length() > 0) return ssid;
+        return wifiLabel(s.wifi());
+    }
+
+    public static String ptpLabel(BridgeState.PtpPhase phase, int port) {
+        // LISTENING shows the port itself: "LISTEN" tells the user nothing they
+        // cannot see from the pane, the number is what a client dials.
+        if (phase == BridgeState.PtpPhase.LISTENING) return String.valueOf(port);
         if (phase == BridgeState.PtpPhase.STARTING) return "START";
         if (phase == BridgeState.PtpPhase.STOPPING) return "STOP";
         return "OFF";
