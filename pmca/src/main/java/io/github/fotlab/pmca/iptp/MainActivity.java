@@ -535,9 +535,8 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         logBuffer.setLength(0);
         java.util.List<ServerEvent> history = log.getRecent(log.currentSize());
         for (int i = 0; i < history.size(); i++) {
-            logBuffer.append(history.get(i).formatDisplay()).append('\n');
+            appendLogLine(history.get(i).formatDisplay());
         }
-        trimLogBuffer();
         scheduleLogRender();
 
         logListener = new ServerLog.ServerLogListener() {
@@ -546,8 +545,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         if (destroyed) return;
-                        logBuffer.append(event.formatDisplay()).append('\n');
-                        trimLogBuffer();
+                        appendLogLine(event.formatDisplay());
                         scheduleLogRender();
                     }
                 });
@@ -557,12 +555,35 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         logSubscribed = true;
     }
 
-    /** Keeps the RAM buffer bounded to {@link #LOG_BUFFER_MAX_LINES} whole lines. */
+    /**
+     * Appends ONE event as exactly one line.
+     *
+     * <p>The invariant is "the buffer is always line-terminated". It used to be
+     * broken by {@link #trimLogBuffer()}: trimming drops the trailing empty entry
+     * (and with it the final '\n'), so the NEXT append landed on the same line as
+     * the previous one and the pane showed several events glued together. The
+     * repair is two-sided — re-terminate after trimming, and re-terminate before
+     * appending — so the bug cannot come back through one path alone.
+     */
+    private void appendLogLine(String line) {
+        if (logBuffer.length() > 0 && logBuffer.charAt(logBuffer.length() - 1) != '\n') {
+            logBuffer.append('\n');
+        }
+        logBuffer.append(line).append('\n');
+        trimLogBuffer();
+    }
+
+    /**
+     * Keeps the RAM buffer bounded to {@link #LOG_BUFFER_MAX_LINES} whole lines,
+     * preserving the trailing '\n' so the next append still starts a new line.
+     */
     private void trimLogBuffer() {
         String s = StateText.truncateTail(logBuffer.toString(), LOG_BUFFER_MAX_LINES);
-        if (s.length() != logBuffer.length()) {
-            logBuffer.setLength(0);
-            logBuffer.append(s);
+        if (s.length() == logBuffer.length()) return;      // nothing trimmed
+        logBuffer.setLength(0);
+        logBuffer.append(s);
+        if (logBuffer.length() > 0 && logBuffer.charAt(logBuffer.length() - 1) != '\n') {
+            logBuffer.append('\n');
         }
     }
 
