@@ -87,6 +87,36 @@ groupCreated(DirectConfiguration cfg) → cfg.getSsid() / cfg.getPreSharedKey()
 
 **为什么不是"凡是退出就无条件关"**：相机自身的 WiFi 可能是用户在相机菜单里开的，本 App 没碰过就不该关。`radioTouched` 是这条边界的唯一开关，避免"打开 App 再退出，把相机的 WiFi 一起关了"。
 
+### 0.1.3 探针表：哪些步骤可探查，哪些不可探查
+
+原则：**能被框架观测到的步骤才放探针**，观测不到的步骤不伪造日志。PMCADemo 只注册了 `WIFI_STATE_CHANGED` + 4 个 Direct 广播（`WifiDirectActivity.java:88-93`），这就是硬件的可观测上限。
+
+可探查 —— 每一步都有日志：
+
+| 步骤 | 观测源 | 日志行 |
+|---|---|---|
+| 用户按 AP | `OnClickListener` | `AP mode requested (button)` / `AP mode requested (confirm key)` |
+| 请求开无线电 | `setWifiEnabled` 返回值 | `WifiManager.setWifiEnabled(true) → true` —— **只代表请求被接受** |
+| 无线电真的开了 | `WIFI_STATE_CHANGED` 广播 | `radio state → ENABLING` → `radio state → ENABLED` |
+| 请求 Direct | `setDirectEnabled` 返回值 | `DirectManager.setDirectEnabled(true) → true` |
+| Direct 真的开了 | `DIRECT_STATE_CHANGED` 广播 | `DirectManager state → ENABLING` → `… ENABLED` |
+| 启动热点 | `startGo` 返回值 | `DirectManager.startGo(networkId=N) → true` + `GO starting — waiting for GROUP_CREATE_SUCCESS` |
+| 热点成功 | `GROUP_CREATE_SUCCESS` 广播 | `Group created SSID=… PSK=… IP=…` + `AP mode ready SSID=… IP=…` |
+| 热点失败 | `GROUP_CREATE_FAILURE` 广播 | `Group create FAILED` / `AP mode FAILED — Group create failed` |
+| 客户端接入/离开 | `STA_CONNECTED` / `STA_DISCONNECTED` | `Station connected: <mac>` / `Client joined AP: …` |
+| 广播丢了 | 轮询 `isDirectEnabled()` | `DirectManager up after 1500ms (no broadcast seen) — continuing` |
+| 关无线电 | 返回值 + 广播 | `setDirectEnabled(false) → true`、`WifiManager.setWifiEnabled(false) → true`、`radio state → DISABLING / DISABLED` |
+
+不可探查 —— 因此**没有**探针，也不写"XX% 进度"：
+
+| 步骤 | 为什么 |
+|---|---|
+| `setWifiEnabled` 内部（驱动加载、`wpa_supplicant` 启动） | 框架只发 ENABLING / ENABLED 两个状态，没有任何中间回调；没有任何 API 能问到"进度" |
+| `startGo` 之后到 `GROUP_CREATE_SUCCESS` 之间的组网（GO negotiation、beacon 建立） | DirectManager 只发成功/失败，无中间广播。所以只写一行 `GO starting — waiting for …`，不伪造阶段 |
+| 射频/信道实际生效值 | 本仓无 stub、PMCADemo 也无调用 |
+
+"启动中"这件事本身由**状态机**表达（`BridgeState.WifiPhase.ENABLE_PENDING / GROUP_PENDING` → 状态栏 `WiFi: AP…`），不靠日志刷进度。
+
 ---
 
 ## 1. 设计原则

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.net.wifi.WifiManager;
 
 import com.sony.wifi.direct.DirectConfiguration;
 import com.sony.wifi.direct.DirectManager;
@@ -31,6 +32,13 @@ import io.github.fotlab.pmca.server.ServerLog;
  *   <li>{@code STA_DISCONNECTED} — Client left AP</li>
  * </ul>
  *
+ * <p>Plus ONE public-Android probe, because DirectManager cannot report it:
+ * {@code WifiManager.WIFI_STATE_CHANGED_ACTION}. {@code setWifiEnabled(true)}
+ * only means "request accepted"; whether the radio really came up is only
+ * observable here. PMCADemo registers exactly this receiver for the same reason
+ * (WifiDirectActivity.java:88, 117-126). Without it a failed radio bring-up
+ * would look identical to a slow one.
+ *
  * <p>Thread safety: Listener callbacks fire on Android main looper (BroadcastReceiver
  * dispatches there). Callers should not block inside callbacks.
  */
@@ -55,6 +63,8 @@ public class WifiStateMonitor implements Resource {
     // ========================================================================
 
     public interface Listener {
+        /** WiFi radio (WifiManager) state — ENABLING / ENABLED / DISABLING / DISABLED. */
+        void onWifiStateChanged(int state);
         void onDirectStateChanged(int state);
         /** Direct subsystem is enabled — caller should now invoke startGroupOwner(). */
         void onDirectEnabled();
@@ -77,6 +87,13 @@ public class WifiStateMonitor implements Resource {
     private boolean started = false;
 
     // DirectManager-only receivers — all registered in start()
+    private final BroadcastReceiver wifiStateReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            int state = i.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN);
+            if (log != null) log.info("WiFi", "radio state → " + wifiStateName(state));
+            for (Listener l : listeners) l.onWifiStateChanged(state);
+        }
+    };
     private final BroadcastReceiver directStateReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             int state = i.getIntExtra(DirectManager.EXTRA_DIRECT_STATE, -1);
@@ -140,6 +157,10 @@ public class WifiStateMonitor implements Resource {
         IntentFilter f;
 
         f = new IntentFilter();
+        f.addAction(WifiManager.WIFI_STATE_CHANGED_ACTION);
+        context.registerReceiver(wifiStateReceiver, f);
+
+        f = new IntentFilter();
         f.addAction(DIRECT_STATE_CHANGED);
         context.registerReceiver(directStateReceiver, f);
 
@@ -160,11 +181,12 @@ public class WifiStateMonitor implements Resource {
         context.registerReceiver(staDisconnectedReceiver, f);
 
         started = true;
-        if (log != null) log.info("WiFi", "WifiStateMonitor started (5 DirectManager receivers)");
+        if (log != null) log.info("WiFi", "WifiStateMonitor started (1 WifiManager + 5 DirectManager receivers)");
     }
 
     public synchronized void stop() {
         if (!started) return;
+        try { context.unregisterReceiver(wifiStateReceiver); }      catch (Throwable ignored) {}
         try { context.unregisterReceiver(directStateReceiver); }   catch (Throwable ignored) {}
         try { context.unregisterReceiver(groupSuccessReceiver); }   catch (Throwable ignored) {}
         try { context.unregisterReceiver(groupFailReceiver); }     catch (Throwable ignored) {}
@@ -187,6 +209,16 @@ public class WifiStateMonitor implements Resource {
     // ========================================================================
     // Helpers
     // ========================================================================
+
+    private static String wifiStateName(int s) {
+        switch (s) {
+            case WifiManager.WIFI_STATE_DISABLING: return "DISABLING";
+            case WifiManager.WIFI_STATE_DISABLED:  return "DISABLED";
+            case WifiManager.WIFI_STATE_ENABLING:  return "ENABLING";
+            case WifiManager.WIFI_STATE_ENABLED:   return "ENABLED";
+            default: return "UNKNOWN(" + s + ")";
+        }
+    }
 
     private static String directStateName(int s) {
         switch (s) {

@@ -65,6 +65,9 @@ public class WifiModeController {
      */
     private volatile boolean radioTouched;
 
+    /** Last WifiManager state reported by the radio (for failure diagnostics). */
+    private volatile int lastWifiState = WifiManager.WIFI_STATE_UNKNOWN;
+
     /**
      * Broadcast-miss insurance, and the only thing standing between "radio takes
      * a few seconds to come up" and a premature FAIL: we POLL rather than judge
@@ -99,7 +102,8 @@ public class WifiModeController {
             if (++enablePollCount >= ENABLE_POLL_MAX) {
                 enablePollCount = 0;
                 if (log != null) log.error("WiFi", "WiFi Direct did not come up within "
-                        + (ENABLE_POLL_MAX * ENABLE_POLL_MS) + "ms — giving up");
+                        + (ENABLE_POLL_MAX * ENABLE_POLL_MS) + "ms (radio="
+                        + wifiStateName(lastWifiState) + ", isDirectEnabled=false) — giving up");
                 postEvent(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
                 return;
             }
@@ -148,6 +152,11 @@ public class WifiModeController {
 
     /** Internal Listener — bridges DirectManager broadcasts to StateStore events. */
     private final WifiStateMonitor.Listener listener = new WifiStateMonitor.Listener() {
+        @Override public void onWifiStateChanged(int state) {
+            // The monitor already logged the transition; keep the raw code so
+            // failure messages can say whether the radio itself ever came up.
+            lastWifiState = state;
+        }
         @Override public void onDirectStateChanged(int state) { }
         @Override public void onDirectEnabled() {
             emit(BridgeEvent.of(BridgeEvent.Kind.WIFI_DIRECT_ENABLED));
@@ -193,6 +202,11 @@ public class WifiModeController {
                 // with the radio down no DIRECT_STATE_CHANGED broadcast ever arrives —
                 // which is exactly the "AP requested, nothing happens" symptom.
                 // (external/PMCADemo/.../WifiDirectActivity.java:94-95)
+                //
+                // Step 1/2 — radio. Then step 2/2 — Direct. Logged separately because
+                // they fail for different reasons, and each step's real confirmation
+                // arrives asynchronously as a broadcast (WIFI_STATE_CHANGED /
+                // DIRECT_STATE_CHANGED), not as a return value.
                 //
                 WifiManager wm = wifi();
                 if (wm != null) {
@@ -268,6 +282,17 @@ public class WifiModeController {
         if (log != null) log.info("WiFi", "radio released on Activity teardown");
     }
 
+    /** Radio state name for logs — same vocabulary as WifiStateMonitor. */
+    private static String wifiStateName(int s) {
+        switch (s) {
+            case WifiManager.WIFI_STATE_DISABLING: return "DISABLING";
+            case WifiManager.WIFI_STATE_DISABLED:  return "DISABLED";
+            case WifiManager.WIFI_STATE_ENABLING:  return "ENABLING";
+            case WifiManager.WIFI_STATE_ENABLED:   return "ENABLED";
+            default: return "UNKNOWN";
+        }
+    }
+
     /** WifiManager is optional: on a build without it we still try DirectManager. */
     private WifiManager wifi() {
         try {
@@ -323,6 +348,10 @@ public class WifiModeController {
             int networkId = last.getNetworkId();
             boolean r = directManager.startGo(networkId);
             if (log != null) log.info("WiFi", "DirectManager.startGo(networkId=" + networkId + ") → " + r);
+            // Nothing else about the GO bring-up is observable: the framework emits
+            // only GROUP_CREATE_SUCCESS or GROUP_CREATE_FAILURE, no progress. So say
+            // exactly that instead of inventing intermediate steps.
+            if (r && log != null) log.info("WiFi", "GO starting — waiting for GROUP_CREATE_SUCCESS");
             return r;
         } catch (Throwable t) {
             if (log != null) log.error("WiFi", "startGroupOwner FAILED: " + t.getMessage());
