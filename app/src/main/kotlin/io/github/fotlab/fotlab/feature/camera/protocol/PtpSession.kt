@@ -213,11 +213,19 @@ object DeviceInfoDecoder {
         }
     }
 
-    /** PTP strings are a u8 count of UTF-16 code units (including terminator) plus the units. */
+    /**
+     * PTP strings are a UINT8 count of UTF-16 code units *including* the
+     * terminating 0x0000, plus exactly that many little-endian units. The field
+     * spans `units * 2` bytes: reading only `(units - 1) * 2` would leave the
+     * terminator in the buffer, so VendorExtensionDesc's successor and every
+     * field after it would be parsed two bytes early.
+     */
     private fun readString(buffer: ByteBuffer): String {
+        if (!buffer.hasRemaining()) return ""
         val units = buffer.get().toInt() and 0xFF
-        if (units <= 1 || buffer.remaining() < (units - 1) * 2) return ""
-        val bytes = ByteArray((units - 1) * 2)
+        if (units == 0) return ""
+        if (buffer.remaining() < units * 2) return ""
+        val bytes = ByteArray(units * 2)
         buffer.get(bytes)
         return PtpContainer.decodeUtf16Le(bytes, units - 1)
     }

@@ -167,10 +167,16 @@ object StoragesAction {
     }
 
     private fun readString(buffer: ByteBuffer): String {
+        if (!buffer.hasRemaining()) return ""
         val units = buffer.get().toInt() and 0xFF
-        if (units <= 1 || buffer.remaining() < (units - 1) * 2) return ""
-        val bytes = ByteArray((units - 1) * 2); buffer.get(bytes)
-        return String(bytes, java.nio.charset.StandardCharsets.UTF_16LE).trimEnd('\u0000')
+        if (units == 0) return ""
+        // PIMA 15740: the UINT8 count includes the terminating 0x0000 and each
+        // unit occupies two bytes, so the field spans units * 2 bytes. Consuming
+        // only (units - 1) * 2 eats into VolumeLabel on the next read.
+        if (buffer.remaining() < units * 2) return ""
+        val bytes = ByteArray(units * 2)
+        buffer.get(bytes)
+        return String(bytes, 0, (units - 1) * 2, java.nio.charset.StandardCharsets.UTF_16LE)
     }
 
     private fun ByteBuffer.u16(): Int = short.toInt() and 0xFFFF

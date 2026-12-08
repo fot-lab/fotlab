@@ -96,11 +96,19 @@ object ObjectInfoDecoder {
 
     private fun ByteBuffer.u32(): Long = int.toLong() and 0xFFFFFFFFL
 
+    /**
+     * PIMA 15740 counted string: a UINT8 [units] count of UTF-16 code units
+     * *including* the terminating 0x0000, followed by exactly that many
+     * little-endian units. The field spans `units * 2` bytes, terminator
+     * included — consuming only `(units - 1) * 2` leaves the terminator in the
+     * buffer and shifts every following field two bytes early.
+     */
     private fun readString(buffer: ByteBuffer): String {
         if (!buffer.hasRemaining()) return ""
         val units = buffer.get().toInt() and 0xFF
-        if (units <= 1 || buffer.remaining() < (units - 1) * 2) return ""
-        val bytes = ByteArray((units - 1) * 2)
+        if (units == 0) return ""
+        if (buffer.remaining() < units * 2) return ""
+        val bytes = ByteArray(units * 2)
         buffer.get(bytes)
         return PtpContainer.decodeUtf16Le(bytes, units - 1)
     }
