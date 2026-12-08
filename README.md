@@ -1,7 +1,7 @@
 # FotLab
 
 FotLab is an Android APP for digital photography post-processing. It helps user to apply cinematic LUTs
-onto RAW images, with an embedded PTP/IP client.
+onto RAW images. FotLab has an embedded PTP/IP client that can be used to connect to PTP/IP-compatible cameras.
 
 ## Disclaimer
 
@@ -16,7 +16,7 @@ uninterrupted, or be error-free.
 
 ## Supported devices
 
-Can transfer RAW image from all PTP/IP compatible camera with WiFi.
+Can transfer RAW image from all PTP/IP compatible cameras with WiFi, e.g. Canon, Nikon, etc.
 
 For PMCA-RE supported old Sony cameras, carefully install [PMCA-iPTP](https://github.com/fot-lab/fotlab/releases/tag/pmca-iptp-2026.12.08.11.36-rc) (no warranty) with [PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE/releases/tag/v0.18) to arm the camera with PTP/IP support.
 
