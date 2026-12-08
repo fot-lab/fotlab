@@ -118,22 +118,29 @@ public final class ArwThumbnailExtractor {
             raf = new RandomAccessFile(file, "r");
             long fileLen = raf.length();
 
-            Walk walk = walk(raf, fileLen, log, name);
-            if (walk.failed()) {
-                return ThumbnailResult.fail(walk.failStatus, walk.failDetail);
+            TiffHeader tiff = openTiff(raf, fileLen, log, name);
+            if (!tiff.ok()) {
+                return ThumbnailResult.fail(ThumbnailResult.IO_ERROR, tiff.failDetail);
             }
 
-            // Fast path: IFD1 already matched the DCF 160×120 record, so this is
-            // the answer — no ranking, no MakerNote. A re-read failure falls
-            // through to the normal selection, which sees the same candidates.
-            if (walk.fastCand != null) {
-                byte[] fast = readAt(raf, walk.fastCand.offset, walk.fastCand.length, fileLen);
-                if (fast != null && JpegSofParser.looksLikeJpeg(fast)) {
-                    return ThumbnailResult.ok(fast, walk.fastW, walk.fastH, true,
+            // Layer 1: IFD1 alone. Nothing of IFD0 is read except the two fields
+            // needed to locate IFD1 (its entry count and its next-IFD pointer).
+            Candidate fast = fastIfd1(raf, tiff, fileLen, log, name);
+            if (fast != null) {
+                byte[] bytes = readAt(raf, fast.offset, fast.length, fileLen);
+                if (bytes != null && JpegSofParser.looksLikeJpeg(bytes)) {
+                    return ThumbnailResult.ok(bytes, DCF_THUMB_WIDTH, DCF_THUMB_HEIGHT, true,
                             ThumbnailResult.SOURCE_IFD, "IFD1-fast");
                 }
+                // The payload moved or the file changed under us; the full ladder
+                // re-validates every candidate from scratch, so just fall through.
                 info(log, name + ": IFD1 fast candidate unreadable on re-read — "
-                        + "falling back to selection");
+                        + "falling back to the full ladder");
+            }
+
+            Walk walk = walk(raf, tiff, fileLen, log, name);
+            if (walk.failed()) {
+                return ThumbnailResult.fail(walk.failStatus, walk.failDetail);
             }
 
             if (walk.cands.isEmpty()) {
@@ -183,16 +190,22 @@ public final class ArwThumbnailExtractor {
             raf = new RandomAccessFile(file, "r");
             long fileLen = raf.length();
 
-            Walk walk = walk(raf, fileLen, log, name);
-            if (walk.failed()) {
-                return ThumbnailFacts.absent(statusName(walk.failStatus) + ": " + walk.failDetail);
+            TiffHeader tiff = openTiff(raf, fileLen, log, name);
+            if (!tiff.ok()) {
+                return ThumbnailFacts.absent("io-error: " + tiff.failDetail);
             }
 
-            // Fast path: same short-circuit as read(), so the ObjectInfo size and
-            // the GetThumb payload still come from one and the same pointer.
-            if (walk.fastCand != null) {
-                return ThumbnailFacts.present(ThumbnailFacts.PTP_FORMAT_JPEG,
-                        walk.fastCand.length, walk.fastW, walk.fastH, "ifd/IFD1-fast");
+            // Same single-pointer answer as read(), so the ObjectInfo size and the
+            // GetThumb payload keep coming from one and the same location.
+            Candidate fast = fastIfd1(raf, tiff, fileLen, log, name);
+            if (fast != null) {
+                return ThumbnailFacts.present(ThumbnailFacts.PTP_FORMAT_JPEG, fast.length,
+                        DCF_THUMB_WIDTH, DCF_THUMB_HEIGHT, "ifd/IFD1-fast");
+            }
+
+            Walk walk = walk(raf, tiff, fileLen, log, name);
+            if (walk.failed()) {
+                return ThumbnailFacts.absent(statusName(walk.failStatus) + ": " + walk.failDetail);
             }
 
             if (walk.cands.isEmpty()) {
@@ -221,6 +234,160 @@ public final class ArwThumbnailExtractor {
     }
 
     // ========================================================================
+    // TIFF container header
+    // ========================================================================
+
+    /**
+     * What the first 16 bytes tell us: byte order and where IFD0 starts. Shared by
+     * the fast path and the full ladder so the header is read once.
+     */
+    private static final class TiffHeader {
+        boolean le;
+        long ifd0Offset;
+        /** Non-null → the file is not a usable TIFF container. */
+        String failDetail;
+
+        boolean ok() { return failDetail == null; }
+    }
+
+    private static TiffHeader openTiff(RandomAccessFile raf, long fileLen,
+                                       ServerLog log, String fileName) throws IOException {
+        TiffHeader t = new TiffHeader();
+
+        byte[] head = readAt(raf, 0, 16, fileLen);
+        if (head == null) {
+            t.failDetail = "file shorter than TIFF header";
+            return t;
+        }
+        if ((head[0] & 0xFF) == 'I' && (head[1] & 0xFF) == 'I') {
+            t.le = true;
+        } else if ((head[0] & 0xFF) == 'M' && (head[1] & 0xFF) == 'M') {
+            t.le = false;
+        } else {
+            info(log, fileName + ": no TIFF byte-order mark ("
+                    + hex(head, 2) + ") — not an ARW container");
+            t.failDetail = "not a TIFF container";
+            return t;
+        }
+
+        int magic = u16(head, 2, t.le);
+        if (magic != 42) {
+            info(log, fileName + ": TIFF magic " + magic + " != 42");
+            t.failDetail = "bad TIFF magic";
+            return t;
+        }
+
+        t.ifd0Offset = u32(head, 4, t.le);
+        if (t.ifd0Offset <= 0 || t.ifd0Offset >= fileLen) {
+            info(log, fileName + ": IFD0 offset " + t.ifd0Offset + " outside file");
+            t.failDetail = "IFD0 offset out of range";
+            return t;
+        }
+        return t;
+    }
+
+    /**
+     * Reads IFD0's entry count and, from the directory tail, the next-IFD pointer
+     * — the only two things IFD1's position depends on.
+     *
+     * <p>TIFF has no fixed offset for IFD1: the address lives in the 4 bytes after
+     * IFD0's last entry. So IFD0's <em>frame</em> cannot be skipped, only its
+     * <em>contents</em>: this reads 2 bytes at the head and 4 bytes at the tail,
+     * never the entry array (which on an ARW is 40–60 entries, i.e. hundreds of
+     * bytes) and never its tags.
+     *
+     * @return absolute IFD1 offset, or 0 when there is none
+     */
+    private static long ifd1Pointer(RandomAccessFile raf, TiffHeader t, long fileLen)
+            throws IOException {
+        byte[] cnt = readAt(raf, t.ifd0Offset, 2, fileLen);
+        if (cnt == null) return 0;
+        int n = u16(cnt, 0, t.le);
+        if (n <= 0 || n > MAX_IFD_ENTRIES) return 0;
+
+        byte[] nxt = readAt(raf, t.ifd0Offset + 2 + (long) n * 12, 4, fileLen);
+        if (nxt == null) return 0;
+        long next = u32(nxt, 0, t.le);
+        return (next > 0 && next < fileLen) ? next : 0;
+    }
+
+    // ========================================================================
+    // Layer 1 — the IFD1 fast path
+    // ========================================================================
+
+    /**
+     * Tries IFD1 alone, before anything else is read.
+     *
+     * <p>Why IFD1 and not IFD0: on this camera family the DCF record lives in
+     * IFD1, and IFD1 is a single small directory, whereas the full ladder pulls in
+     * IFD0's entries, the ExifIFD and the MakerNote (up to 64 KB). Sequential
+     * cost on a hit: 16 B header → 2 B count → 4 B next pointer → IFD1 entries →
+     * one ≤16 KB head read. IFD0's entry array is never touched.
+     *
+     * @return the candidate when IFD1's SOF is exactly 160×120, else null
+     */
+    private static Candidate fastIfd1(RandomAccessFile raf, TiffHeader t, long fileLen,
+                                      ServerLog log, String fileName) throws IOException {
+        long ifd1 = ifd1Pointer(raf, t, fileLen);
+        if (ifd1 <= 0) {
+            debug(log, fileName + ": no IFD1 pointer — full ladder will run");
+            return null;
+        }
+
+        Ifd dir = readIfd(raf, t.le, ifd1, fileLen);
+        if (dir == null) {
+            debug(log, fileName + ": IFD1 at " + ifd1 + " unreadable — full ladder will run");
+            return null;
+        }
+
+        long offset = -1;
+        long length = -1;
+        for (int i = 0; i < dir.count; i++) {
+            int o = i * 12;
+            int tag = u16(dir.entries, o, t.le);
+            if (tag != TAG_JPEG_OFFSET && tag != TAG_JPEG_LENGTH) continue;
+            int type = u16(dir.entries, o + 2, t.le);
+            long count = u32(dir.entries, o + 4, t.le);
+            long raw = u32(dir.entries, o + 8, t.le);
+            long value = (type == TYPE_SHORT && count == 1) ? u16(dir.entries, o + 8, t.le) : raw;
+            if (tag == TAG_JPEG_OFFSET) offset = value;
+            else length = value;
+        }
+        if (offset <= 0 || length <= 0) {
+            debug(log, fileName + ": IFD1 has no 0x0201/0x0202 — full ladder will run");
+            return null;
+        }
+        if (length > MAX_THUMB_BYTES || offset + length > fileLen) {
+            debug(log, fileName + ": IFD1 pointer " + offset + "+" + length
+                    + " out of range — full ladder will run");
+            return null;
+        }
+
+        int probeLen = (int) Math.min(length, SOF_PROBE_BYTES);
+        byte[] head = readAt(raf, offset, probeLen, fileLen);
+        if (head == null || !JpegSofParser.looksLikeJpeg(head)) {
+            debug(log, fileName + ": IFD1 payload is not a JPEG — full ladder will run");
+            return null;
+        }
+        int[] wh = JpegSofParser.readSize(head);
+        if (wh == null || wh[0] <= 0 || wh[1] <= 0) {
+            debug(log, fileName + ": IFD1 candidate has no parsable SOF in the first "
+                    + probeLen + "B — full ladder will run");
+            return null;
+        }
+        if (wh[0] != DCF_THUMB_WIDTH || wh[1] != DCF_THUMB_HEIGHT) {
+            debug(log, fileName + ": IFD1 thumb " + wh[0] + "x" + wh[1] + " is not "
+                    + DCF_THUMB_WIDTH + "x" + DCF_THUMB_HEIGHT
+                    + " — full ladder will run");
+            return null;
+        }
+
+        debug(log, fileName + ": IFD1 fast hit " + wh[0] + "x" + wh[1] + " len=" + length
+                + " — IFD0 entries and MakerNote not read");
+        return new Candidate(offset, (int) length, ThumbnailResult.SOURCE_IFD, "IFD1-fast");
+    }
+
+    // ========================================================================
     // The ladder: header → IFD0 → IFD1 → ExifIFD → MakerNote
     // ========================================================================
 
@@ -231,57 +398,19 @@ public final class ArwThumbnailExtractor {
         String failDetail;
         final List<Candidate> cands = new ArrayList<Candidate>();
 
-        /**
-         * Set when IFD1 already carried the DCF 160×120 record. The walk stopped
-         * there, so the payload at this pointer is the answer: no ranking, no
-         * MakerNote, no other candidates.
-         */
-        Candidate fastCand;
-        int fastW;
-        int fastH;
-
         boolean failed() { return failStatus != ThumbnailResult.OK; }
     }
 
-    private static Walk walk(RandomAccessFile raf, long fileLen,
+    /**
+     * The full ladder, run only when the IFD1 fast path missed. Here IFD0 is read
+     * in full — its entries are scanned for 0x0201/0x0202 and for the 0x8769/0x927C
+     * chain — because that is what a non-DCF file needs.
+     */
+    private static Walk walk(RandomAccessFile raf, TiffHeader t, long fileLen,
                              ServerLog log, String fileName) throws IOException {
         Walk out = new Walk();
-
-        byte[] head = readAt(raf, 0, 16, fileLen);
-        if (head == null) {
-            out.failStatus = ThumbnailResult.IO_ERROR;
-            out.failDetail = "file shorter than TIFF header";
-            return out;
-        }
-
-        boolean le;
-        if ((head[0] & 0xFF) == 'I' && (head[1] & 0xFF) == 'I') {
-            le = true;
-        } else if ((head[0] & 0xFF) == 'M' && (head[1] & 0xFF) == 'M') {
-            le = false;
-        } else {
-            info(log, fileName + ": no TIFF byte-order mark ("
-                    + hex(head, 2) + ") — not an ARW container");
-            out.failStatus = ThumbnailResult.IO_ERROR;
-            out.failDetail = "not a TIFF container";
-            return out;
-        }
-
-        int magic = u16(head, 2, le);
-        if (magic != 42) {
-            info(log, fileName + ": TIFF magic " + magic + " != 42");
-            out.failStatus = ThumbnailResult.IO_ERROR;
-            out.failDetail = "bad TIFF magic";
-            return out;
-        }
-
-        long ifd0Offset = u32(head, 4, le);
-        if (ifd0Offset <= 0 || ifd0Offset >= fileLen) {
-            info(log, fileName + ": IFD0 offset " + ifd0Offset + " outside file");
-            out.failStatus = ThumbnailResult.IO_ERROR;
-            out.failDetail = "IFD0 offset out of range";
-            return out;
-        }
+        boolean le = t.le;
+        long ifd0Offset = t.ifd0Offset;
 
         TiffState state = new TiffState();
 
@@ -298,19 +427,9 @@ public final class ArwThumbnailExtractor {
                 if (ifd1 == null) {
                     info(log, fileName + ": IFD1 chain pointer " + ifd0.next + " unreadable");
                 } else {
-                    int firstIfd1 = out.cands.size();
                     scanIfd(ifd1, le, "IFD1", out.cands, state);
                     debug(log, fileName + ": IFD1 " + ifd1.count + " entries, "
                             + out.cands.size() + " thumbnail pointer(s)");
-                    // Fast path: DCF's preferred record is 160×120, and on this
-                    // camera family IFD1 usually carries exactly that. A hit ends
-                    // the walk here — the MakerNote is never read and no other
-                    // candidate is probed. A miss (absent, unparsable SOF, or a
-                    // different size) just continues into the full ladder, which
-                    // still includes this same candidate in its ranking.
-                    if (tryFastIfd1(raf, out.cands, firstIfd1, fileLen, log, fileName, out)) {
-                        return out;
-                    }
                 }
             }
         }
@@ -334,52 +453,6 @@ public final class ArwThumbnailExtractor {
             info(log, fileName + ": MakerNote yielded no thumbnail pointer either");
         }
         return out;
-    }
-
-    /**
-     * Looks for the DCF 160×120 record among the candidates IFD1 just produced.
-     *
-     * <p>This is the cheap answer for the common case: it costs one ≤16 KB head
-     * read, and on a hit the caller skips everything else (MakerNote ≤64 KB, other
-     * candidates, the ranking pass). On a miss nothing is wasted either — the
-     * candidates stay in the list and the full ladder ranks them as before, so a
-     * 1616×1080 IFD1 thumbnail is still delivered, just after the deeper probe.
-     *
-     * @return true when the walk can stop here
-     */
-    private static boolean tryFastIfd1(RandomAccessFile raf, List<Candidate> cands, int from,
-                                       long fileLen, ServerLog log, String fileName, Walk out)
-            throws IOException {
-        for (int i = from; i < cands.size(); i++) {
-            Candidate c = cands.get(i);
-            if (c.length <= 0 || c.length > MAX_THUMB_BYTES) continue;
-            if (c.offset < 0 || c.offset + c.length > fileLen) continue;
-
-            int probeLen = Math.min(c.length, SOF_PROBE_BYTES);
-            byte[] head = readAt(raf, c.offset, probeLen, fileLen);
-            if (head == null || !JpegSofParser.looksLikeJpeg(head)) continue;
-
-            int[] wh = JpegSofParser.readSize(head);
-            if (wh == null || wh[0] <= 0 || wh[1] <= 0) {
-                debug(log, fileName + ": IFD1 candidate has no parsable SOF in the first "
-                        + probeLen + "B — falling through to the full ladder");
-                continue;
-            }
-            if (wh[0] != DCF_THUMB_WIDTH || wh[1] != DCF_THUMB_HEIGHT) {
-                debug(log, fileName + ": IFD1 thumb " + wh[0] + "x" + wh[1] + " is not "
-                        + DCF_THUMB_WIDTH + "x" + DCF_THUMB_HEIGHT
-                        + " — falling through to the full ladder");
-                continue;
-            }
-
-            out.fastCand = c;
-            out.fastW = wh[0];
-            out.fastH = wh[1];
-            debug(log, fileName + ": IFD1 fast hit " + wh[0] + "x" + wh[1]
-                    + " len=" + c.length + " — walk stops, MakerNote not read");
-            return true;
-        }
-        return false;
     }
 
     // ========================================================================

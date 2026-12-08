@@ -45,38 +45,54 @@
   尾缀 .arw/.sr2 ────────────────> 进入下面
   其它 ─────────────────────────> 不处理（0x2005）
 
-第 1 层（快路，命中即停）
-  ② IFD1 的 0x0201/0x0202 ─> 读 ≤16KB 头 ─> SOF == 160×120 ?
-        ├─ 是 ──> 直接返回这一点，不读 MakerNote、不再探测其它候选
-        └─ 否（无 IFD1 / 无 SOF / 尺寸不是 160×120）──> 继续走完整阶梯 ↓
+第 1 层（独立快路，命中即返回；不是阶梯的一段）
+  读 16B TIFF 头 → 读 IFD0 的 2B 计数 → 读 IFD0 尾部的 4B next 指针 → 定位 IFD1
+  → 只取 IFD1 的 0x0201/0x0202 → 读 ≤16KB 头 → SOF == 160×120 ?
+        ├─ 是 ──> 直接返回这一点（IFD0 条目数组、ExifIFD、MakerNote 全部不读）
+        └─ 否（无 IFD1 / 无指针 / 无 SOF / 尺寸不是 160×120）──> 落到第 2 层
 
-第 2 层（完整阶梯）
-① 标准 IFD：IFD0 的 0x0201/0x0202 ──┐
-                                    ├─> 候选集合 ─> 校验 ─> 排序 ─> 一段 JPEG 原字节
-② IFD1（IFD0 尾部的 next-IFD 指针）──┤
-                                    │
+第 2 层（完整阶梯，未做任何裁剪）
+① IFD0 全量条目：0x0201/0x0202 ──┐
+                                │
+② IFD1 全量条目：0x0201/0x0202 ──┼─> 候选集合 ─> 校验 ─> 排序 ─> 一段 JPEG 原字节
+                                │
 ③ Sony MakerNote：0x927C → 0xB028 → 0x0088/0x0089 ──┘
 
 ①②③ 全部落空 ──> OPERATION_NOT_SUPPORTED (0x2005)
 ```
 
-**为什么要第 1 层**：`GetObjectInfo` 是逐对象调用，ARW 的完整阶梯要读 TIFF 头 + 两个 IFD + ExifIFD + MakerNote（≤64 KB）+ 每个候选的头部。而这一代机型上 IFD1 通常就挂 DCF 那块 160×120，所以先用"最便宜的、最常见的那一个"试探，命中即返回；miss 只是多花一次 ≤16 KB 读，候选仍留在集合里参与后续排序，不损失任何可用结果。
+**快路与阶梯是两条独立路径，不是"阶梯的前两段"**：快路自带一次精简探测（只碰 IFD0 的计数与尾指针，不碰它的条目数组），命中就 `return`，根本不会进入阶梯；未命中则由阶梯从头完整扫描，**IFD0 与 IFD1 在阶梯里都是全量扫描，没有被短路或降级**——IFD1 那个候选依旧进候选集合、依旧参与校验与排序。所以快路只影响"什么时候提前结束"，不影响"最终能选出什么"。
 
-**160×120 是"快路判据"，不是"缩略图规格"**：DCF v1.0 的 "160 x 120 pixel image record with a 4:3 aspect ratio" 是 *preferred*（PIMA 15740 §6.1.1 转述），不是强制。因此尺寸不匹配**绝不等于**没有缩略图——只是说明这条快路不适用，必须回到完整阶梯（§5 的"尺寸只读不假设"仍然成立；1616×1080 的 IFD1 缩略图照样会被排序选中并原样传输）。
+**IFD0 在快路里为什么无法完全跳过**：TIFF 没有 IFD1 的固定偏移，它的地址只存在于 IFD0 尾部那 4 字节 next 指针里，而要定位那 4 字节必须先知道 IFD0 的条目数（头部 2 字节）。因此快路至少要碰 IFD0 的**帧**（2B + 4B）；能省掉的是它的**内容**——条目数组（ARW 上通常 40–60 条、数百字节）与标签扫描，这部分完全挪进第 2 层。
 
-**快路的产出与慢路必须一致**：`probe()`（GetObjectInfo）与 `read()`（GetThumb）都先看同一个 `walk.fastCand`，命中时二者用的是同一个 offset/length，因此声明的 size 与实发字节数依旧相等。若 `read()` 阶段该点重读失败，会退回正常 `select()`——同一批候选，不会给出与 ObjectInfo 矛盾的结果。
+**为什么要第 1 层**：`GetObjectInfo` 是逐对象调用，完整阶梯要读 TIFF 头 + 两个 IFD 的全部条目 + ExifIFD + MakerNote（≤64 KB）+ 每个候选的头部。而这一代机型上 IFD1 通常就挂 DCF 那块 160×120，所以先用"最便宜、最常见的那一个"试探，命中即返回。
 
-**日志分级**：快路命中记 DEBUG（P34），因为这是常态，不该刷屏；"IFD1 有缩略图但不是 160×120"也记 DEBUG（P35），因为它是正常分支，只是没走快路。真正的异常（取不到指针、无 SOF、读失败）才走 INFO。
+**成本账**：
+
+| 情形 | 读操作 |
+|---|---|
+| 快路命中 | 16 B 头 + 2 B 计数 + 4 B next + IFD1 条目 + 1 次 ≤16 KB |
+| 快路未命中 | 上述 + 完整阶梯（多读一次 16 B 头与 IFD1 条目，可忽略） |
+
+**160×120 是"快路判据"，不是"缩略图规格"**：DCF v1.0 的 "160 x 120 pixel image record with a 4:3 aspect ratio" 是 *preferred*（PIMA 15740 §6.1.1 转述），不是强制。因此尺寸不匹配**绝不等于**没有缩略图——只是说明这条快路不适用，必须回到完整阶梯（§5 的"尺寸只读不假设"仍然成立；1616×1080 的 IFD1 缩略图照样会被阶梯排序选中并原样传输）。
+
+**快路的产出与阶梯必须一致**：`probe()`（GetObjectInfo）与 `read()`（GetThumb）调用的是同一个 `fastIfd1()`，命中时二者拿到同一个 offset/length，因此声明的 size 与实发字节数依旧相等。若 `read()` 阶段该点重读失败，会落回完整阶梯重新校验——不会给出与 ObjectInfo 矛盾的结果。
+
+**日志分级**：快路命中记 DEBUG（P34），因为这是常态，不该刷屏；快路未命中的各种原因也记 DEBUG（P35 等），因为它们是正常分支，只是没走快路。真正的异常（无指针、无 SOF、读失败）才走 INFO。
 
 ### 3.1 ① 标准 IFD0
 
 TIFF 头（`II*\0` / `MM\0*`）→ `IFD0` 偏移 → 读目录 → 找 `0x0201`(offset) 与 `0x0202`(length)。
+
+**在第 2 层里 IFD0 是全量扫描**：条目数组整段读入，逐条找 `0x0201/0x0202`，同时记下 `0x8769`（ExifIFD）与 `0x927C`（MakerNote）。只有在第 1 层快路里，IFD0 才被精简成"2 字节计数 + 4 字节尾指针"。
 
 **值内联规则**：类型为 SHORT 且 count 为 1 时，值存放在条目值域的前两个字节，不是偏移。不处理这条会把一个小整数当成文件偏移去读，得到随机字节。
 
 ### 3.2 ② IFD1
 
 IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202` 规则。**只走一级** —— TIFF 规范不禁止更长的链，但相机文件里 IFD1 之后是 SubIFD 预览，不属于"缩略图"范畴，且用户已明确只要求"标准 IFD + MakerNote"两条来源。
+
+**IFD1 在两处都会出现，但职责不同**：第 1 层拿它做"是不是 DCF 160×120"的快速判定（只取指针 + 头部）；第 2 层照旧把它当候选来源，全量扫描条目、把指针放进候选集合参与排序。快路命中不代表阶梯可以少这一段——阶梯是独立跑完的。
 
 ### 3.3 ③ Sony MakerNote
 
@@ -205,8 +221,8 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | P31 | ObjectInfo：ARW 无缩略图 | INFO | `<name>: ObjectInfo claims no thumbnail — <reason> (Tms)` | 与"客户端没问"区分开 |
 | P32 | ObjectInfo：JPG / 非 ARW | DEBUG | `<name>: jpeg — ObjectInfo claims no thumbnail (policy)` / `format not covered` | 策略性为 0，非异常 |
 | P33 | ObjectInfo：文件不可读 | INFO | `<name>: unreadable at <path> — ObjectInfo claims no thumbnail` | 权限/挂载问题 |
-| P34 | 快路命中 IFD1 160×120 | DEBUG | `<name>: IFD1 fast hit 160x120 len=N — walk stops, MakerNote not read` | 常态；出现即说明 MakerNote 没被读 |
-| P35 | IFD1 有缩略图但尺寸不符 | DEBUG | `<name>: IFD1 thumb WxH is not 160x120 — falling through to the full ladder` | 正常分支，非异常 |
+| P34 | 快路命中 IFD1 160×120 | DEBUG | `<name>: IFD1 fast hit 160x120 len=N — IFD0 entries and MakerNote not read` | 常态；出现即说明阶梯没跑 |
+| P35 | 快路未命中（各类原因） | DEBUG | `no IFD1 pointer` / `IFD1 has no 0x0201/0x0202` / `IFD1 thumb WxH is not 160x120` / `no parsable SOF` — 均以 `— full ladder will run` 结尾 | 正常分支，非异常 |
 
 **两级可读性设计**：DEBUG 面向"我在调这个功能"，能看到每个候选与每次探测；INFO 面向"现场用户报了个问题"，只看异常路径和结果，不会刷屏。
 
@@ -219,7 +235,7 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | `thumbnail/ThumbnailFacts.java` | ObjectInfo 用的"事实"值对象：formatCode / byteSize / width / height / present / detail（**不带字节**） | 数据 |
 | `thumbnail/ThumbnailResult.java` | 结果值对象：status / jpeg / width / height / dimsFromSof / source / detail | 数据 |
 | `thumbnail/JpegSofParser.java` | `looksLikeJpeg(byte[])`、`readSize(byte[])` —— 纯字节算术 | 工具 |
-| `thumbnail/ArwThumbnailExtractor.java` | `probe(File, ServerLog)` → `ThumbnailFacts`；`read(File, ServerLog)` → `ThumbnailResult`。两者共用同一套阶梯与排序 | 机制 |
+| `thumbnail/ArwThumbnailExtractor.java` | `openTiff()`（16 B 头）、`ifd1Pointer()`（2 B 计数 + 4 B next）、`fastIfd1()`（独立快路）、`walk()`（完整阶梯）→ `probe()` / `read()` | 机制 |
 | `thumbnail/ThumbnailProvider.java` | 格式分支、阈值日志、计时、`facts()` 缓存；**PTP 栈唯一需要知道的类** | 入口 |
 
 分层意图：`ThumbnailProvider` 放**策略**（什么格式给不给、什么尺寸记什么级别），`ArwThumbnailExtractor` 放**机制**（怎么从 TIFF 里挖出字节）。策略变更不需要动解析器，反之亦然。
@@ -276,8 +292,8 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 
 | 项 | 量级 | 说明 |
 |---|---|---|
-| 快路命中（IFD1 160×120） | 1 次 16 B 头读 + IFD0 + IFD1 + 1 次 ≤16 KB | **不读 MakerNote，不探测其它候选**；`probe` 与 `read` 共用此结果 |
-| 快路未命中 | 快路那些 + 完整阶梯 | 只多一次 ≤16 KB 读，候选不丢 |
+| 快路命中（IFD1 160×120） | 16 B 头 + 2 B 计数 + 4 B next + IFD1 条目 + 1 次 ≤16 KB | **IFD0 条目数组不读、ExifIFD 不读、MakerNote 不读**；`probe` 与 `read` 共用此结果 |
+| 快路未命中 | 上述 + 完整阶梯 | 只多一次 16 B 头与 IFD1 条目读，可忽略 |
 | 元数据读 | 每次 2–4 次 `readFully`，各 16 B–6 KB | TIFF 头、IFD0、IFD1、ExifIFD |
 | MakerNote 读 | 1 次，≤ 64 KB | 上限由 `MAX_MAKER_NOTE_BYTES` 截断 |
 | `probe()` 候选读 | 每候选 ≤ 16 KB（不读负载） | `SOF_PROBE_BYTES`；只取 magic + SOF |
@@ -333,3 +349,4 @@ G1–G4 可在 PC 上对样本目录离线跑（提取器只依赖 `java.io`）�
 - 2026-12-08: 首次创建。确立格式分支（JPEG/其它一律 `0x2005`，仅 ARW 走阶梯）、三段提取阶梯（IFD0 → IFD1 → MakerNote `0xB028/0x0088`）、候选校验四项、全局排序三条（有 SOF 优先 / 长边最短优先 / 同长边按阶梯顺序）、长边 1920 的"仅影响日志级别"定位、P01–P28 探针表，以及"尺寸只读不假设"的证据链（`Sony.pm:0xb02c`、`sony.cpp:1539-1546`、合成样本不可用于统计）。
 - 2026-12-08: 新增 §8.2，接通 ObjectInfo 链路。原 §8 断言"`ThumbFormat`/`ThumbPixWidth`/`ThumbPixHeight` 仍填 0，客户端按句柄直接问即可"——该断言与 PIMA 15740 §5.5.2/§10.4.8 冲突，且与实测客户端行为冲突（客户端读 offset 14 的 `ThumbCompressedSize`，为 0 就不发 `GetThumb`）。改为：`GetObjectHandles` 不探测，`GetObjectInfo` 对非目录对象调 `ThumbnailProvider.facts()`，按 jpg / arw-ifd / 其它分支；`ArwThumbnailExtractor` 拆成 `probe()`（≤16 KB 头部读）与 `read()`（取字节）共用同一套 `walk()`+`select()`，保证声明的 size 与实发字节数相等；新增按 `path + (mtime, length)` 失效的 512 条 facts 缓存；新增 P29–P33 探针。
 - 2026-12-08: **新增第 0 层格式路由与第 1 层 IFD1 快路（性能）**。原实现每次 ARW 都走完整阶梯：TIFF 头 + IFD0 + IFD1 + ExifIFD + MakerNote(≤64 KB) + 每候选头部读，对逐对象的 `GetObjectInfo` 偏重。改为：① 尾缀优先（`.jpg`/`.jpeg` 与其它格式直接返回，不开文件；`.arw`/`.sr2` 才进入）；② ARW 先只看 IFD1 的 `0x0201/0x0202`，读 ≤16 KB 头，SOF 恰为 160×120（DCF *preferred*，非强制）即命中并**立刻返回**——MakerNote 不读、其它候选不探测；③ 只有 IFD1 缺失、无 SOF、或尺寸不是 160×120 时才落回完整阶梯，且该候选仍在排序集合里。`probe()` 与 `read()` 共用同一个 `walk.fastCand`，size 一致性不变。新增 P34/P35 探针（均 DEBUG，避免刷屏）。
+- 2026-12-08: **快路改为独立路径，不再是阶梯的一段；阶梯恢复为未裁剪的完整扫描**。上一版把快路嵌在 `walk()` 的 IFD1 之后（先 `scanIfd(ifd0)` 全量扫、再判 160×120 提前 `return`），导致"命中"与"完整扫描"语义纠缠、且延迟返回仍需读 IFD0 条目数组。改为：① 新增 `openTiff()` 只解析 16 B 头（字节序 / magic / IFD0 偏移），由快路与阶梯共用，头只读一次；② 新增 `ifd1Pointer()`，只读 IFD0 的 2 B 条目计数与尾部 4 B next 指针——TIFF 没有 IFD1 的固定偏移，这两处是定位 IFD1 的最小代价，IFD0 的条目数组与标签扫描因此完全移出快路；③ 新增独立入口 `fastIfd1()`，命中直接返回 `Candidate`，`read()`/`probe()` 在进入阶梯前调用它，二者共用同一结果以保证 size 一致；④ `walk()` 签名改为接收 `TiffHeader`，内部仍是"IFD0 全量扫描 → IFD1 全量扫描 → ExifIFD → MakerNote"，`Walk.fastCand`/`tryFastIfd1` 删除。口径明确为：快路只决定"何时提前结束"，不改变"最终能选出什么"。
