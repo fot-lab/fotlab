@@ -96,7 +96,7 @@ public final class PtpStd {
     public static final int GET_NUM_OBJECTS           = 0x1006;
     /** Array of ObjectHandles matching filter. */
     public static final int GET_OBJECT_HANDLES        = 0x1007;
-    /** ObjectInfo dataset for one handle (157 bytes, fixed layout). */
+    /** ObjectInfo dataset for one handle (52-byte fixed part + 4 counted strings). */
     public static final int GET_OBJECT_INFO           = 0x1008;
     /** Stream a file (START_DATA → DATA* → END_DATA → RESPONSE). */
     public static final int GET_OBJECT                = 0x1009;
@@ -159,12 +159,15 @@ public final class PtpStd {
     public static final long PARENT_ALL  = 0x00000000L;
 
     // ========================================================================
-    // ObjectType values (PIMA 15740 §5.1.4 ObjectInfo)
+    // AssociationType values (PIMA 15740 §5.1.4 ObjectInfo)
     // ========================================================================
+    // ObjectInfo has no "ObjectType" field: a folder is identified by its
+    // ObjectFormat (0x3001) plus a non-zero AssociationType.
 
-    public static final int OBJECT_TYPE_UNDEFINED      = 0x0000;
-    /** Directory / folder. Must be set for ObjectInfo of directories. */
-    public static final int OBJECT_TYPE_ASSOCIATION    = 0x3001;
+    /** Not an association. */
+    public static final int ASSOCIATION_TYPE_NONE     = 0x0000;
+    /** Generic folder — the only association type pmca reports. */
+    public static final int ASSOCIATION_TYPE_FOLDER   = 0x0001;
 
     // ========================================================================
     // ObjectFormat — known codes (PIMA 15740 Appendix D)

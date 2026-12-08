@@ -176,10 +176,19 @@ public class PtpObjectCatalog {
     // Internal helpers for candidate gathering + format filter
     // ========================================================================
 
-    /** Returns a fresh sorted list of candidate handles (directory-filtered only). */
+    /**
+     * Returns a fresh sorted list of candidate handles.
+     *
+     * <p>Handle 0 is the storage root association itself; PIMA 15740 forbids
+     * returning 0x00000000 as an ObjectHandle, so it is never a candidate — the
+     * root's CHILDREN are what a listing asks for (ParentObjectHandle =
+     * 0xFFFFFFFF). ParentObjectHandle = 0x00000000 means "any parent", i.e. every
+     * object in the storage except the root.
+     */
     private ArrayList<Integer> candidatesFor(long parentHandle) {
         if (parentHandle == PtpStd.PARENT_ALL) {
             ArrayList<Integer> all = new ArrayList<Integer>(handleToEntry.keySet());
+            all.remove(Integer.valueOf(ROOT_HANDLE));
             Collections.sort(all);
             return all;
         } else if (parentHandle == PtpStd.PARENT_ROOT) {
@@ -192,15 +201,19 @@ public class PtpObjectCatalog {
     }
 
     /**
-     * True if handle passes format filter. Directories always pass any filter.
-     * formatCode = 0 means "no filter".
+     * True if handle passes the ObjectFormatCode filter. formatCode = 0 means
+     * "any format" (PIMA 15740 GetObjectHandles/GetNumObjects). A directory's
+     * ObjectFormat is 0x3001 (Association), so a directory matches ONLY a 0x3001
+     * filter — returning folders for a JPEG filter would contradict the
+     * ObjectInfo we report for them.
      */
     private boolean formatMatches(int handle, int formatCode) {
         if (formatCode == 0) return true;
         DcimEntry e = handleToEntry.get(handle);
         if (e == null) return false;
-        if (e.isDirectory()) return true; // dirs always visible regardless of format
-        return FileTypeMapper.objectFormatOf(e.name) == formatCode;
+        int actual = e.isDirectory() ? PtpStd.FORMAT_ASSOCIATION
+                                     : FileTypeMapper.objectFormatOf(e.name);
+        return actual == formatCode;
     }
 
     // ========================================================================

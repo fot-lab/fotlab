@@ -304,7 +304,7 @@ public class PtpCommandHandler {
     }
 
     // ========================================================================
-    // GET_STORAGE_INFO — data phase, exactly 214 bytes
+    // GET_STORAGE_INFO — data phase, variable length (34-byte fixed part + 2 strings)
     // ========================================================================
 
     private void handleGetStorageInfo(int tid, long[] params) {
@@ -323,7 +323,7 @@ public class PtpCommandHandler {
     }
 
     // ========================================================================
-    // GET_NUM_OBJECTS — data phase, exactly 8 bytes
+    // GET_NUM_OBJECTS — NO data phase: the count is a response parameter
     // ========================================================================
 
     private void handleGetNumObjects(int tid, long[] params) {
@@ -339,10 +339,10 @@ public class PtpCommandHandler {
             return;
         }
         java.util.List<Integer> handles = catalog.getHandlesFor(parentHandle, (int) formatCode);
-        byte[] payload = new byte[4];
-        java.nio.ByteBuffer.wrap(payload).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                .putInt(handles.size());
-        sendInMemoryAndRespond(payload, tid, PtpStd.OK);
+        // PIMA 15740 §10.5.6 — GetNumObjects answers with ONE response parameter
+        // (the object count). It has no data phase; sending the count as a dataset
+        // leaves a client that reads response parameters with NumObjects = 0.
+        writeResponse(PtpStd.OK, tid, handles.size());
     }
 
     // ========================================================================
@@ -405,36 +405,35 @@ public class PtpCommandHandler {
             throws IOException {
         writer.writeStartData(tid, totalBytes);
 
-        int chunkSize = DataPhaseSender.DEFAULT_CHUNK_SIZE;
+        final int chunkSize = DataPhaseSender.DEFAULT_CHUNK_SIZE;
         byte[] chunk = new byte[chunkSize];
         int chunkLen = 0;
+        int n = handles.size();
 
-        for (int i = 0; i < handles.size(); i++) {
-            int handle = handles.get(i);
-            if (i == 0) {
-                chunk[chunkLen++] = (byte) (handles.size() & 0xFF);
-                chunk[chunkLen++] = (byte) ((handles.size() >> 8) & 0xFF);
-                chunk[chunkLen++] = (byte) ((handles.size() >> 16) & 0xFF);
-                chunk[chunkLen++] = (byte) ((handles.size() >> 24) & 0xFF);
+        // The dataset opens with its UINT32 element count (PIMA 15740
+        // ObjectHandleArray), so the first chunk always carries those 4 bytes.
+        chunk[chunkLen++] = (byte) (n & 0xFF);
+        chunk[chunkLen++] = (byte) ((n >> 8) & 0xFF);
+        chunk[chunkLen++] = (byte) ((n >> 16) & 0xFF);
+        chunk[chunkLen++] = (byte) ((n >> 24) & 0xFF);
+
+        for (int i = 0; i < n; i++) {
+            if (chunkLen + 4 > chunkSize) {      // flush BEFORE the chunk overflows
+                writer.writeDataChunk(tid, chunk, chunkLen);
+                chunkLen = 0;
             }
+            int handle = handles.get(i);
             chunk[chunkLen++] = (byte) (handle & 0xFF);
             chunk[chunkLen++] = (byte) ((handle >> 8) & 0xFF);
             chunk[chunkLen++] = (byte) ((handle >> 16) & 0xFF);
             chunk[chunkLen++] = (byte) ((handle >> 24) & 0xFF);
-
-            if (chunkLen >= chunkSize) {
-                boolean last = (i == handles.size() - 1);
-                if (last) writer.writeEndData(tid, chunk, chunkLen);
-                else      writer.writeDataChunk(tid, chunk, chunkLen);
-                chunkLen = 0;
-            }
         }
-        if (chunkLen > 0) writer.writeEndData(tid, chunk, chunkLen);
-        else              writer.writeEndDataEmpty(tid);
+        // At least the 4 count bytes are still buffered, so END_DATA is never empty.
+        writer.writeEndData(tid, chunk, chunkLen);
     }
 
     // ========================================================================
-    // GET_OBJECT_INFO — data phase, exactly 157 bytes
+    // GET_OBJECT_INFO — data phase, variable length (52-byte fixed part + 4 strings)
     // ========================================================================
 
     private void handleGetObjectInfo(int tid, long[] params) {
@@ -443,7 +442,9 @@ public class PtpCommandHandler {
             return;
         }
         int handle = (int) params[0];
-        DcimEntry e = catalog.getEntry(handle);
+        // 0x00000000 is not a valid ObjectHandle (PIMA 15740): the storage root is
+        // addressed through ParentObjectHandle, never as an object of its own.
+        DcimEntry e = (handle == 0) ? null : catalog.getEntry(handle);
         if (e == null) {
             writeResponse(PtpStd.INVALID_OBJECT_HANDLE, tid);
             return;

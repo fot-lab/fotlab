@@ -54,9 +54,11 @@ public class LittleEndianDataOutputStream extends DataOutputStream {
 
     /**
      * Writes a 0x00-terminated UTF-16LE string padded/truncated to exactly
-     * {@code fixedBytes} bytes total. PIMA 15740 ObjectInfo and DeviceInfo
-     * datasets require fixed-length string fields (e.g. 55-byte ObjectFileName,
-     * 15-byte CaptureDate).
+     * {@code fixedBytes} bytes total.
+     *
+     * <p>PTP datasets do NOT use fixed-length strings — every string field there
+     * is a counted string, see {@link #writePtpString(String)}. This helper only
+     * exists for the few genuinely fixed-size string slots outside the datasets.
      */
     public void writeUtf16leFixed(String s, int fixedBytes) throws IOException {
         byte[] raw = (s + "\u0000").getBytes("UTF-16LE");
@@ -69,14 +71,33 @@ public class LittleEndianDataOutputStream extends DataOutputStream {
         }
         byte[] outBuf = new byte[fixedBytes];
         System.arraycopy(raw, 0, outBuf, 0, raw.length);
-        write(outBuf);
-        written += fixedBytes;
+        write(outBuf);   // DataOutputStream counts these bytes for us
+    }
+
+    /**
+     * Writes a PTP string (PIMA 15740 §5.1.1, type "string"): a UINT8 count of
+     * UTF-16 code units INCLUDING the terminating 0x0000, followed by exactly
+     * that many UTF-16LE code units. The terminator is part of the field, so a
+     * 12-character name occupies 1 + 13*2 = 27 bytes.
+     *
+     * <p>This is the encoding of every dataset string — ObjectInfo filename and
+     * dates, StorageInfo description, DeviceInfo manufacturer/model/version/
+     * serial. Only VendorExtensionDesc is a fixed 64-byte field.
+     */
+    public void writePtpString(String s) throws IOException {
+        String v = s == null ? "" : s;
+        // UINT8 count caps the payload at 255 units including the terminator.
+        if (v.length() > 254) v = v.substring(0, 254);
+        byte[] body = (v + "\u0000").getBytes("UTF-16LE");
+        out.write(body.length / 2);      // count = units incl. terminator
+        out.write(body);
+        written += 1 + body.length;
     }
 
     /**
      * Writes a 0x00-terminated ASCII string padded/truncated to exactly
-     * {@code fixedBytes} bytes. Used for CaptureDate / ModificationDate
-     * fields in ObjectInfo (those are ASCII, not UTF-16LE).
+     * {@code fixedBytes} bytes. Only for genuinely fixed-size ASCII slots —
+     * dataset strings use {@link #writePtpString(String)}.
      */
     public void writeAsciiFixed(String s, int fixedBytes) throws IOException {
         byte[] raw = (s + "\u0000").getBytes("US-ASCII");
@@ -87,7 +108,6 @@ public class LittleEndianDataOutputStream extends DataOutputStream {
         }
         byte[] outBuf = new byte[fixedBytes];
         System.arraycopy(raw, 0, outBuf, 0, raw.length);
-        write(outBuf);
-        written += fixedBytes;
+        write(outBuf);   // DataOutputStream counts these bytes for us
     }
 }

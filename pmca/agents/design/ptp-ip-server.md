@@ -207,28 +207,29 @@ Client                         Server
 
 ### 7.1 GetDeviceInfo (0x1001) — R → I
 
-返回设备静态描述:
+返回设备静态描述。**布局必须逐字节对齐**（PIMA 15740 DeviceInfo dataset）：
 
-```kotlin
-data class DeviceInfo(
-    val standardVersion: Int = 0x0102,       // PTP v1.2
-    val vendorExtensionId: Long = 0x00000000, // 无厂商扩展
-    val vendorExtensionVersion: Int = 0x0000,
-    val vendorExtensionDesc: String = "",
-    val functionalMode: Int = 0x0000,         // 0 = 标准模式
-    val operationsSupported: List<Int>,      // 支持的 opcode 列表
-    val eventsSupported: List<Int>,           // 支持的 event 列表
-    val devicePropertiesSupported: List<Int>,  // 支持的 device property 列表
-    val captureFormats: List<Int>,            // 支持的 capture format (空, 不支持 capture)
-    val imageFormats: List<Int>,              // 支持的 object format
-    val manufacturer: String = "FotLab",
-    val model: String = "PMCA Bridge",
-    val deviceVersion: String = "1.0.0",
-    val serialNumber: String,
-)
-```
+| 字段 | 类型 | 线上编码 |
+|------|------|----------|
+| StandardVersion | UINT16 | 0x0102 (PTP v1.2) |
+| VendorExtensionID | UINT32 | 0x00000000 (无厂商扩展) |
+| VendorExtensionVersion | UINT16 | 0x0000 |
+| VendorExtensionDesc | String | **普通 counted string**，空串 = `01 00 00` |
+| FunctionalMode | UINT16 | 0x0000 (标准模式) |
+| OperationsSupported | AINT16 | **UINT32 计数** + count×UINT16 |
+| EventsSupported | AINT16 | UINT32 计数 + count×UINT16（本模块不推送事件，count=0） |
+| DevicePropertiesSupported | AINT16 | UINT32 计数 + count×UINT16（无属性模型，count=0） |
+| CaptureFormats | AINT16 | UINT32 计数 + count×UINT16（不拍照，count=0） |
+| ImageFormats | AINT16 | UINT32 计数 + count×UINT16 |
+| Manufacturer / Model / DeviceVersion / SerialNumber | String×4 | counted string |
 
-Supported operations (我们实现的标准 opcode):
+关键点（曾写错的都在这三条上）：
+- VendorExtensionDesc **不是定长 64 字节**，是普通 counted string。写 64 字节会把
+  FunctionalMode 之后所有字段整体位移，客户端读到的 ops 数组计数就是垃圾。
+- 数组计数是 **UINT32**（不是 UINT16）。
+- 所有字符串都是 counted string：`UINT8 码元数（含结尾 0x0000） + 该数量的 UTF-16LE 码元`。
+
+Supported operations (我们实现的标准 opcode)：
 - `0x1001` GetDeviceInfo
 - `0x1002` OpenSession
 - `0x1003` CloseSession
@@ -238,91 +239,86 @@ Supported operations (我们实现的标准 opcode):
 - `0x1007` GetObjectHandles
 - `0x1008` GetObjectInfo
 - `0x1009` GetObject
-- `0x100A` GetThumb (可选)
-- `0x101B` GetPartialObject (可选)
+- `0x101B` GetPartialObject
 
-Vendor opcodes → **不列入** supported list。
+未实现的（GetThumb / SendObject / SendObjectInfo / DeleteObject 等）**不列入** supported list；
+收到时回答 `OPERATION_NOT_SUPPORTED (0x2005)`。Vendor opcode 同理。
 
 ### 7.2 OpenSession (0x1002) — I → R
 
-接收 1 个参数: `sessionIdHint` (Int32)。忽略 hint，我们分配自己的 sessionId (从 1 开始递增，不重复)。
+接收 1 个参数 `sessionId`。同时只允许一个 session：
 
-- 若已有 session 打开 → 返回 `SESSION_NOT_OPEN (0x2003)` **不**，返回 OK 覆盖?
-  按 PIMA 15740 §9.1.2: OpenSession 在已打开的情况下返回 OK 并开始新 session，旧 session 关闭。
-- 分配 sessionId → 注册到 `PtpSessionManager`
+- 已有 session 打开 → `SESSION_ALREADY_OPEN (0x201E)`；
+- 否则采用 initiator 给出的 sessionId（PIMA 15740：这个值就是 SessionID），响应不带参数。
 
 ### 7.3 CloseSession (0x1003) — I → R
 
-无参数。关闭当前 session，清理状态。
+无参数。关闭当前 session，清理状态；无 session 时 `SESSION_NOT_OPEN (0x2003)`。
 
 ### 7.4 GetStorageIDs (0x1004) — R → I
 
-返回单一存储:
-
-```kotlin
-data class StorageList(
-    val storageCount: Int = 1,
-    val storageIds: List<Long> = listOf(0x00010001L) // StorageID, 低 2 字节 = PhysicalStorage 1, 高 2 字节 = LogicalStorage 1
-)
-```
+返回单一存储：`UINT32 count=1` + `0x00010001`（低 2 字节 = PhysicalStorage 1，高 2 字节 = LogicalStorage 1）。
 
 ### 7.5 GetStorageInfo (0x1005) — R → I
 
-参数: `storageId`。返回:
+参数: `storageId`（非 0x00010001 → `INVALID_STORAGE_ID 0x2008`）。StorageInfo dataset：
 
-```kotlin
-data class StorageInfo(
-    val storageId: Long,
-    val storageType: Int = 0x0002,      // Removable (可移动存储, 相机 SD 卡)
-    val filesystemType: Int = 0x0001,   // Hierarchical (层级)
-    val accessCapability: Int = 0x0001, // ReadOnly (只读)
-    val maxCapacity: Long,               // 总容量字节数
-    val freeSpace: Long,                 // 剩余空间字节数
-    val freeSpaceInObjects: Long = 0xFFFFFFFFL, // 未知
-    val storageDescription: String,      // "SD Card DCIM"
-    val volumeLabel: String,             // "FotLabDCIM"
-)
-```
+| 字段 | 类型 | 取值 |
+|------|------|------|
+| StorageID | UINT32 | 0x00010001 |
+| StorageType | UINT16 | 0x0002 (Removable RAM) |
+| FilesystemType | UINT16 | **0x0002 (Generic hierarchical)** —— 0x0001 是 Flat |
+| AccessCapability | UINT16 | 0x0001 (Read-Only) |
+| MaxCapacity | UINT64 | 总容量 |
+| FreeSpaceInBytes | UINT64 | 剩余字节 |
+| FreeSpaceInObjects | UINT64 | 0xFFFFFFFFFFFFFFFF (未知) |
+| StorageDescription | String | "FotLab DCIM" |
+| VolumeLabel | String | "FotLabSD" |
+
+固定段 34 字节，其后是两个 counted string —— 总长不固定。
 
 ### 7.6 GetNumObjects (0x1006) — R → I
 
-参数: `storageId`, `objectFormatCode` (Int32, 0 = 全部), `parentObjectHandle` (Int32, 0xFFFFFFFF = 根目录)。
+参数: `storageId`, `objectFormatCode` (0 = 全部), `parentObjectHandle` (`0xFFFFFFFF` = 根目录子项，
+`0x00000000` = 该存储内全部对象)。
 
-返回该目录下的对象数量。
+**没有 data phase**：数量作为唯一**响应参数**返回（PIMA 15740：GetNumObjects 的响应携带
+ObjectNumber）。用 data phase 返回会让按响应参数读的客户端得到 0。
 
 ### 7.7 GetObjectHandles (0x1007) — R → I
 
 参数: 同 GetNumObjects。
 
-返回 `[Int32 count] [Int32 handle_1] [Int32 handle_2] ...`
+返回 `[UINT32 count] [UINT32 handle_1] ...`。ObjectHandle 0 **绝不出现**在列表里（0x00000000
+不是合法对象句柄）；根目录用 `0xFFFFFFFF` 作为 ParentObjectHandle 访问，其子项才被列出。
 
 ### 7.8 GetObjectInfo (0x1008) — R → I
 
-参数: `objectHandle`。
+参数: `objectHandle`（0 或不存在 → `INVALID_OBJECT_HANDLE 0x2009`）。
 
-返回 ObjectInfo dataset:
+ObjectInfo dataset 标准布局（**固定段 52 字节 + 4 个 counted string，无 ObjectType 字段**）：
 
-```kotlin
-data class ObjectInfo(
-    val storageId: Long,
-    val objectFormat: Int,              // ObjectFormatCode (0x3801 = JPEG, 0x3000 = Undefined)
-    val objectProtectionStatus: Int = 0x0000, // No protection
-    val objectSize: Long,
-    val thumbnailFormat: Int = 0x0000, // 不支持 thumb
-    val thumbnailSize: Int = 0,
-    val thumbnailHeight: Int = 0,
-    val thumbnailWidth: Int = 0,
-    val imageWidth: Int,
-    val imageHeight: Int,
-    val imageBitDepth: Int = 8,
-    val parentObjectHandle: Int,
-    val objectType: Int = 0x0000,       // 0 = Undefined, 可填 0x3001 = Generic File
-    val objectFileName: String,         // UTF-16LE + null term
-    val captureDate: String,            // YYYYMMDDTHHMMSS + null term
-    val modificationDate: String,       // YYYYMMDDTHHMMSS + null term
-    val keywords: String = "",          // null term
-)
-```
+| 偏移 | 大小 | 字段 | 类型 |
+|------|------|------|------|
+| 0 | 4 | StorageID | UINT32 |
+| 4 | 2 | ObjectFormat | UINT16（目录 = 0x3001 Association，文件按扩展名） |
+| 6 | 2 | ProtectionStatus | UINT16 (0) |
+| 8 | 4 | ObjectCompressedSize | **UINT32**（>4GB 时写 0xFFFFFFFF，真实值放数据集末尾 UINT64） |
+| 12 | 2 | ThumbFormat | UINT16 (0) |
+| 14 | 4 | ThumbCompressedSize | UINT32 |
+| 18 | 4 | ThumbPixWidth | UINT32 |
+| 22 | 4 | ThumbPixHeight | UINT32 |
+| 26 | 4 | ImagePixWidth | UINT32 |
+| 30 | 4 | ImagePixHeight | UINT32 |
+| 34 | 4 | ImageBitDepth | **UINT32** |
+| 38 | 4 | ParentObject | UINT32 |
+| 42 | 2 | AssociationType | UINT16（0x0001 = 目录，0x0000 = 非关联） |
+| 44 | 4 | AssociationDesc | UINT32 |
+| 48 | 4 | SequenceNumber | UINT32 |
+| 52 | … | Filename / CaptureDate / ModificationDate / Keywords | String×4 |
+
+早期实现写成固定 157 字节（内联 UINT64 尺寸、UINT16 位深、多余 ObjectType、定长填充字符串、
+ASCII 定长日期）→ 客户端整段错位，抛异常后回落到"名字=句柄数字、size=0"。
 
 ### 7.9 GetObject (0x1009) — I → R
 
@@ -361,7 +357,13 @@ Bit 15..0:   Sequential counter (1-based, 0 保留给 root)
 ```
 
 Handle 0xFFFFFFFF = ParentObject sentinel (PARENT_ROOT)。
-Handle 0x00000000 = Root directory。
+Handle 0x00000000 = 存储根关联本身。它是**内部**标识，不会出现在任何 GetObjectHandles 结果里
+（PIMA 15740：0x00000000 不是合法 ObjectHandle）；客户端访问根的方式是
+`ParentObjectHandle = 0xFFFFFFFF`。`ParentObjectHandle = 0x00000000` 表示"任意父节点"，
+即该存储下除根之外的全部对象。
+
+格式过滤严格比对：目录的 ObjectFormat 是 0x3001 (Association)，所以 format=0x3801 的查询
+**不返回**目录；format=0 表示不过滤。
 
 ### 8.2 Catalog 初始化
 
@@ -417,8 +419,10 @@ class PtpSessionManager {
 }
 ```
 
-同一时刻允许多个 session (来自不同 TCP 连接)，或者限制为 1 个？
-PIMA 15740 标准没禁止多 session，但实际相机通常限制。我们支持多 session。
+同一时刻只接受 **1 个** session（全局单槽，`StateStore` 持有）。每个 TCP 连接有自己的
+`PtpCommandHandler`，但 session 是进程级单一资源：已有 session 时再收到 OpenSession 回答
+`SESSION_ALREADY_OPEN (0x201E)`；连接异常断开时由持有者释放该槽，避免重连永久卡在
+SESSION_ALREADY_OPEN。
 
 ---
 
@@ -562,6 +566,12 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 | §10.5.x Opcode 编号 | 编号必须标准 | `COPY_OBJECT` 0x100F→**0x101A**、`FORMAT_STORE` 0x1015→**0x100F**，删除不存在的 `GET_PROPERTY_*` 等条目 |
 | §10.5.3 GetDeviceInfo | 允许无会话调用 | 会话门禁豁免 OpenSession/CloseSession/GetDeviceInfo |
 | §10.5.7 GetObject | 数据先于响应，End Data 无状态码 | DataPhaseSender + 随后 Command Response |
+| DeviceInfo dataset | VendorExtensionDesc 是 counted string；5 个数组用 UINT32 计数；4 个尾串是 counted string | 已改（原来 VendorExtensionDesc 写死 64 字节，位移了后面所有字段） |
+| StorageInfo dataset | 34 字节固定段 + 2 个 counted string；FilesystemType 0x0002 = Generic hierarchical | 已改（原来 0x0001 = Flat，字符串定长填充） |
+| ObjectInfo dataset | **52 字节固定段 + 4 个 counted string，无 ObjectType 字段**；ObjectCompressedSize 是 UINT32，>4GB 才尾部追加 UINT64；ImageBitDepth 是 UINT32 | 已改（原来是 157 字节妖记录：内联 UINT64、UINT16 位深、多余 ObjectType、定长字符串，导致客户端整段错位 → 名字显示句柄、size=0） |
+| ObjectHandle 语义 | 0x00000000 不是合法句柄；0xFFFFFFFF = 根关联 | 列表里剔除 handle 0；GetObjectInfo(0) → `INVALID_OBJECT_HANDLE` |
+| ObjectFormatCode 过滤 | GetObjectHandles/GetNumObjects 的 format 参数要真的过滤，目录的格式是 0x3001 | 已改（原来"目录无视过滤，一律返回"，与自身 ObjectInfo 矛盾） |
+| §10.5.6 GetNumObjects | 数量作为**响应参数**，无 data phase | 已改（原来发 8 字节 data phase） |
 
 ### 15.3 明确"不支持"的能力（用标准码拒绝，不是缺陷）
 
@@ -581,3 +591,4 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 | 2026-12-07 | 初版，覆盖 PTP/IP type-12 server 架构 + 所有标准 opcode 实现细节 |
 | 2026-12-08 | 按 CIPA DC-X005 订正协议层：§2 生命周期补事件通道握手；§3 Init 报文去掉虚构的 TransactionID 字段、版本改为 UINT32 0x00010000 且位于 name 之后、新增 Connection Number 语义；§4 包类型改为标准 1..14（START/DATA/END 由 0x100/0x101/0x102 改为 9/10/12，补 probe 13/14）；新增 §5 COMMAND_REQUEST/COMMAND_RESPONSE 字段顺序与 DataPhaseInfo 语义；§6/§7.9 修正数据阶段顺序（数据先于响应）与 END_DATA 不携带状态码；§12 补事件通道应答与 probe/CANCEL 处理；§13 补 data-out 与 init 异常的响应策略 |
 | 2026-12-08 | 全栈合规复查：新增 §15 对照表。§12 补"重复 Init Event Request 拒绝""通道联动断开""事件通道未定义包类型断开""Cancel 按 TID 生效"；§13 补 DataPhaseInfo 非法值、短包、未定义包类型、版本不匹配、offset 越界等处理；响应码表/操作码表/格式码表逐项对齐标准；OpenSession 响应去掉多余参数；GetPartialObject 支持 2 参数形式 |
+| 2026-12-08 | dataset 层订正：§7.1 DeviceInfo 改为 UINT32 数组计数 + 全部 counted string（VendorExtensionDesc 不再写死 64 字节）；§7.5 StorageInfo FilesystemType 改 0x0002 + counted string；§7.8 ObjectInfo 改为标准 52 字节固定段（UINT32 尺寸/位深、无 ObjectType）+ 4 个 counted string；§7.6 GetNumObjects 改用响应参数；§7.7 明确 handle 0 不出现在列表；§8 格式过滤改为严格比对（目录=0x3001）；§9 改为单 session 事实描述；§15 补 dataset 与 handle 语义条目 |
