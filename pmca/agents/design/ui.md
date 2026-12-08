@@ -4,6 +4,19 @@
 
 ---
 
+## 0. 实现现状（权威，优先于下文所有示意）
+
+**本文第 4–12 节的 Compose / 多屏幕 / 通知栏内容是早期设想，未实现，也不得照抄**：
+
+- PMCA 运行时**没有 Compose**（无 JUnit/Robolectric/Compose 运行时，AGP 2.2.3 也不支持）。实际代码是 **Java 6 + Activity + XML 布局**。
+- 实装 UI（`pmca/src/main/res/layout/activity_home.xml` + `iptp/MainActivity.java`）只有三个 `TextView`：
+  `status_line`（WiFi/IP/PTP/mDNS 一行）、`menu_view`（5 行菜单）、`log_view`（日志尾）。
+- 没有独立的多屏幕、没有 `WifiSetupScreen`、没有 Notification。所有操作都在这一屏的菜单里完成。
+- **禁止 `Button`**：菜单是把 5 行文本塞进一个 `TextView`，`> ` 前缀标出光标行。等价于 PMCADemo 的 `ListView + onItemClick`，但不引入 `AdapterView / ArrayAdapter / LayoutInflater / android.R.layout`（这些类在 PMCA 上是否可用未经验证）。
+- **日志容量两层统一为 300**：`ServerLog.DEFAULT_CAPACITY = 300` 是 ring 上限，`MainActivity.LOG_VIEW_MAX_LINES = ServerLog.DEFAULT_CAPACITY` 是 `log_view` 可见行上限；初次回填与逐条追加都走 `StateText.truncateTail(..., LOG_VIEW_MAX_LINES)`。改一处即改两层，见 `pmca/agents/design/ui.md` 与 `server/ServerLog.java` 注释。
+
+---
+
 ## 1. 设计原则
 
 PMCA 设备 (Sony ILCE-7 系列) 的 UI 特点:
@@ -33,35 +46,35 @@ UI 设计必须:
 
 ---
 
-## 3. HomeScreen — 主屏幕布局
+## 3. HomeScreen — 主屏幕布局（已实现）
 
 ```
-┌──────────────────────────────────┐
-│  FotLab PMCA                      │ ← 标题
-│  ───────────────────────────────  │
-│                                    │
-│  [WiFi Mode: AP]  ● ENABLED       │ ← WiFi 状态 + 指示灯
-│                                    │
-│  SSID: FotLab-PMCA                │
-│  Pass: fotlab1234                 │ ← AP 模式显示密码
-│  IP:   192.168.122.1              │
-│                                    │
-│  ───────────────────────────────  │
-│                                    │
-│  PTP Server: ● RUNNING            │ ← PTP server 状态
-│  Listening on TCP 15740           │
-│                                    │
-│  mDNS: ● ANNOUNCING               │ ← mDNS 广播状态
-│  Service: _ptp._tcp.local.        │
-│                                    │
-│  Connected: 0 client(s)           │ ← 已连接客户端数
-│                                    │
-│  ───────────────────────────────  │
-│  [Wi-Fi Setup]  [Logs]  [Exit]    │ ← 操作按钮 (光标在当前项)
-└──────────────────────────────────┘
+┌──────────────────────────────────────────────┐
+│ WiFi: AP(DIRECT-xxxx) | IP: 192.168.122.1    │  status_line
+│   | PTP: LISTEN | mDNS: ON                    │
+├──────────────────────────────────────────────┤
+│ > WiFi AP       ON (GO)                       │  menu_view
+│   PTP server    LISTEN :15740                 │  （> = 当前行）
+│   mDNS beacon   ON                            │
+│   Clear log                                   │
+│   Exit                                        │
+├──────────────────────────────────────────────┤
+│ 12:31:07 INFO WiFi DirectManager state → ENA… │  log_view
+│ 12:31:08 INFO WiFi Group created SSID=…       │  （尾部对齐）
+└──────────────────────────────────────────────┘
 ```
 
-光标在底部按钮区，Up/Down 切换按钮，Enter 确认。
+按键语义（列 = 菜单行，值 = 激活后的真实动作）：
+
+| 行 | 激活后 |
+|----|--------|
+| WiFi AP | OFF→`UI_AP_REQUEST`（enable → startGo）；ON→`UI_AP_STOP`（只关 GO，不退出 App） |
+| PTP server | 停止/启动 15740 监听（`PtpIpServer.acquire/release`） |
+| mDNS beacon | 有 IP 才可开；无 IP 时行内提示 `needs AP` |
+| Clear log | 清空 `log_view`（ring buffer 保留） |
+| Exit | `SERVICE_STOP` → 全量释放 → `finish()` |
+
+导航：D-pad UP/DOWN 循环移动 `>`；ENTER/PLAY 激活；MENU/SK1 退出；FN/C1/MOVIE 为前三行的快捷方式。
 
 ---
 
@@ -318,3 +331,4 @@ fun HomeScreen() {
 | 日期 | 变更 |
 |------|------|
 | 2026-12-07 | 初版，覆盖 4 个核心屏幕 + Compose 键盘导航 + 硬编码输入策略 |
+| 2026-12-08 | 新增 §0「实现现状（权威）」并重写 §3：实装为 Java + 3 个 TextView（status/menu/log），菜单 5 行由 D-pad 移动 `>`、ENTER 点按，**不用 Button / ListView**；Compose 与多屏幕、通知栏章节标注为未实现设想 |

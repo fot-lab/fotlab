@@ -33,35 +33,50 @@ import io.github.fotlab.pmca.wifi.WifiModeController;
  *
  * <p>WIDGET RULES (strict PMCA compliance):
  * <ul>
- *   <li>ONLY {@code android.widget.TextView} — PMCADemo uses it everywhere (log.xml,
- *       activity_wifi.xml, camera.xml). Zero other widget types.</li>
+ *   <li>ONLY {@code android.widget.TextView} — PMCADemo uses it everywhere
+ *       (log.xml, activity_wifi.xml, camera.xml). Zero other widget types.</li>
  *   <li>Layout root: {@code RelativeLayout} — PMCADemo 6/6 layouts use it.</li>
- *   <li>NO {@code Button}, NO {@code ScrollView}, NO {@code LinearLayout} — PMCADemo
- *       has ZERO imports of those. Interaction is menu-driven via physical keys.</li>
+ *   <li>NO {@code Button} / {@code ScrollView} / {@code LinearLayout} /
+ *       {@code ListView}: PMCADemo's list screens pull in ArrayAdapter,
+ *       LayoutInflater and {@code android.R.layout.*}; we reproduce the same
+ *       interaction with plain TextViews instead.</li>
  * </ul>
+ *
+ * <p>UI MODEL — a five-row menu rendered into ONE TextView (see
+ * {@link StateText#menuText}). This is PMCADemo's D-pad list behaviour without
+ * the AdapterView: D-pad moves a '&gt;' cursor, ENTER "clicks" the row
+ * (PMCADemo's {@code onItemClick}), MENU/SK1 backs out. Every row is wired to a
+ * real subsystem; nothing here is decorative.
+ *
+ * <p>Physical keys (scan codes verbatim from the OpenMemories
+ * {@code ScalarInput.j} stub — see {@code keymap/KeyScanCodes}):
+ * <pre>
+ *   UP / DOWN      → move the menu cursor
+ *   ENTER / PLAY   → activate the highlighted row
+ *   MENU / SK1     → back: stop everything and exit
+ *   FN             → shortcut: WiFi AP row
+ *   C1             → shortcut: PTP server row
+ *   MOVIE (STASTOP)→ shortcut: jump the log to the newest line
+ * </pre>
  *
  * <p>LIFECYCLE RULES — full parity with PMCADemo BaseActivity:
  * <pre>
  *   onResume → DisplayManager.create + Gpelibrary.setColorDepth(HIGH)
- *             → AndroidSystemStateService.resume (Sony stub)
+ *             → notifyPmcaAppInfo
+ *             → StateStore: SERVICE_CREATE + SERVICE_START (the reducers that
+ *               make UI_AP_REQUEST legal; effects drive PTP/monitor)
  *             → LifecycleScope.acquire: wifiMonitor → ptp → mdns → displayHold → apo
- *             → notifyPmcaAppInfo → sendApo(false)
+ *             → sendApo(false)
  *
  *   onPause  → Gpelibrary.setColorDepth(LOW) + DisplayManager.release
  *             → LifecycleScope.release (reverse order) → sendApo(true)
  * </pre>
  *
  * <p>ALL Android WiFi API calls (WifiManager, WifiInfo, SupplicantState,
- * NetworkInfo) are removed. ALL Sony WiFi is via DirectManager stub only.
+ * NetworkInfo) are removed. ALL Sony WiFi is via DirectManager stub only —
+ * which is Wi-Fi Direct (P2P) and can only act as Group Owner here; there is
+ * no infrastructure-STA path in DirectManager (see OPENMEMORIES-API-WIFI.md).
  * NO Service / Binder / startService / bindService.
- *
- * <p>Physical-key mapping (CameraKeyDispatcher):
- * <pre>
- *   SELECT   → toggle AP mode (start/stop)
- *   NAV_UP   → scroll log up
- *   NAV_DOWN → scroll log down
- *   BACK     → stopAll + finish
- * </pre>
  */
 public class MainActivity extends Activity implements StateStore.EffectExecutor {
 
@@ -92,7 +107,19 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
     // UI — PMCADemo-verified widgets only (TextView only)
     // ========================================================================
     private TextView statusLine;
+    private TextView menuView;
     private TextView logView;
+
+    /**
+     * Log view capacity in lines. Deliberately equal to
+     * {@link ServerLog#DEFAULT_CAPACITY}: the ring and the view keep the same
+     * number of entries, so nothing retained is left unrenderable and nothing
+     * rendered has already been dropped.
+     */
+    private static final int LOG_VIEW_MAX_LINES = ServerLog.DEFAULT_CAPACITY;
+
+    /** Menu cursor — always in [0, StateText.ROW_COUNT). */
+    private int menuIndex = StateText.ROW_WIFI;
 
     // ========================================================================
     // Thread safety
@@ -134,6 +161,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
 
         // UI widgets — only TextView (PMCADemo-verified)
         statusLine = (TextView) findViewById(R.id.status_line);
+        menuView   = (TextView) findViewById(R.id.menu_view);
         logView    = (TextView) findViewById(R.id.log_view);
 
         // Bridge subsystems
@@ -172,12 +200,18 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         dispatcher = new CameraKeyDispatcher();
         dispatcher.addListener(new CameraKeyDispatcher.KeyActionListener() {
             @Override public boolean onAction(KeymapAction action) {
-                handleSemanticAction(action);
-                return true;
+                return handleSemanticAction(action);
             }
         });
 
         subscribeLog();
+
+        //
+        // Arm the state machine. Without SERVICE_CREATE the store stays in NEW
+        // and every UI_AP_REQUEST is silently dropped (the reducer guards on
+        // service == RUNNING) — that was the "AP button does nothing" bug.
+        //
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_CREATE));
         render(store.snapshot());
     }
 
@@ -232,13 +266,34 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
 
         notifyPmcaAppInfo();
 
+        //
+        // Start the bridge BEFORE acquiring resources: SERVICE_START puts ptp
+        // into STARTING, so the PTP_LISTENING fired by the accept loop is
+        // accepted by the reducer instead of being dropped as a stale event.
+        // Both dispatches are idempotent (guards on NEW/DESTROYED and CREATED).
+        //
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_CREATE));
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_START));
+        ensurePtpStarting();
+
         // Acquire all resources (reverse-order release on pause)
         scope.acquire();
-
-        ptpServer.acquire();
         log.info("PMCA", "PTP/IP server listening on port " + PtpIpServer.PTP_PORT);
 
         render(store.snapshot());
+    }
+
+    /**
+     * After a pause/resume cycle the server was torn down but the store may
+     * still be RUNNING: re-arm the PTP axis so the next onListening is legal.
+     */
+    private void ensurePtpStarting() {
+        BridgeState s = store.snapshot();
+        if (s.service() == BridgeState.ServicePhase.RUNNING
+                && s.ptp() == BridgeState.PtpPhase.STOPPED
+                && !ptpServer.isAcquired()) {
+            store.dispatch(BridgeEvent.of(BridgeEvent.Kind.PTP_STARTING));
+        }
     }
 
     @Override
@@ -278,6 +333,15 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         logSubscribed = false;
         sendApo(true);
 
+        //
+        // Terminal transition: STOPPING → DESTROYED re-arms the store for the
+        // next launch (DESTROYED is the only phase SERVICE_CREATE accepts
+        // besides NEW). ACTIVITY_EXIT is skipped here because we are already
+        // being destroyed.
+        //
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_DESTROYED));
+
         super.onDestroy();
     }
 
@@ -314,7 +378,12 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             case WIFI_MONITOR_ACQUIRE: wifiController.monitor.acquire(); break;
             case WIFI_MONITOR_RELEASE: wifiController.monitor.release(); break;
             case WIFI_ENABLE_AP:
-                if (!wifiController.effectEnableAp()) log.error("WiFi", "WIFI_ENABLE_AP effect failed");
+                if (!wifiController.effectEnableAp()) {
+                    log.error("WiFi", "WIFI_ENABLE_AP effect failed");
+                    // DirectManager refused / missing → leave ENABLE_PENDING and
+                    // surface FAILED instead of hanging on "STARTING" forever.
+                    store.dispatch(BridgeEvent.of(BridgeEvent.Kind.WIFI_GROUP_FAIL));
+                }
                 break;
             case WIFI_DISABLE_AP:
                 wifiController.effectDisableAp();
@@ -335,7 +404,9 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
             case MDNS_STOP: mdnsAnnouncer.release(); break;
             case APO_SUPPRESS: sendApo(false); break;
             case APO_RESTORE: sendApo(true); break;
-            case ACTIVITY_EXIT: finish(); break;
+            case ACTIVITY_EXIT:
+                if (!isFinishing()) finish();
+                break;
             case UI_RENDER: case NONE: default: break;
         }
     }
@@ -358,7 +429,9 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         java.util.List<ServerEvent> history = log.getRecent(log.currentSize());
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < history.size(); i++) sb.append(history.get(i).format()).append('\n');
-        logView.setText(sb.toString());
+        // Same cap as the incremental path: a back-populate must never show more
+        // lines than one event later would keep.
+        logView.setText(StateText.truncateTail(sb.toString(), LOG_VIEW_MAX_LINES));
 
         logListener = new ServerLog.ServerLogListener() {
             @Override public void onServerEvent(final ServerEvent event) {
@@ -368,7 +441,7 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
                         if (destroyed) return;
                         StringBuilder sb2 = new StringBuilder();
                         sb2.append(logView.getText()).append(event.format()).append('\n');
-                        logView.setText(StateText.truncateTail(sb2.toString(), 300));
+                        logView.setText(StateText.truncateTail(sb2.toString(), LOG_VIEW_MAX_LINES));
                     }
                 });
             }
@@ -379,10 +452,15 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
 
     private void render(BridgeState s) {
         statusLine.setText(StateText.statusLine(s));
+        menuView.setText(StateText.menuText(s, menuIndex));
+    }
+
+    private void renderMenu() {
+        menuView.setText(StateText.menuText(store.snapshot(), menuIndex));
     }
 
     // ========================================================================
-    // Key dispatch — physical keys for all interactions
+    // Key dispatch — D-pad navigation + ENTER "click", PMCADemo semantics
     // ========================================================================
 
     @Override
@@ -397,47 +475,128 @@ public class MainActivity extends Activity implements StateStore.EffectExecutor 
         return super.onKeyUp(keyCode, event);
     }
 
-    private void handleSemanticAction(KeymapAction action) {
+    /**
+     * @return true when the key was consumed. Returning false lets the platform
+     *         handle it (and matches PMCADemo's per-key return values).
+     */
+    private boolean handleSemanticAction(KeymapAction action) {
         switch (action) {
             case NAV_UP:
-                // Scroll log up
-                logView.scrollBy(0, -40);
-                break;
+                moveCursor(-1);
+                return true;
             case NAV_DOWN:
-                // Scroll log down
-                logView.scrollBy(0, 40);
-                break;
+                moveCursor(1);
+                return true;
+            case NAV_LEFT:
+            case NAV_RIGHT:
+                // Reserved: page the log by ±1 screen once we add paging.
+                return true;
             case SELECT:
-                // Toggle AP mode (primary action)
-                BridgeState.WifiPhase w = store.snapshot().wifi();
-                if (w == BridgeState.WifiPhase.AP_READY || w == BridgeState.WifiPhase.GROUP_PENDING) {
-                    wifiController.stopAll();
-                } else {
-                    wifiController.startAp();
-                }
-                break;
+                activateRow(menuIndex);
+                return true;
             case BACK:
-                stopAll();
-                break;
+                requestExit();
+                return true;
+            case TOGGLE_WIFI_MODE:
+                toggleWifiAp();
+                return true;
             case TOGGLE_PTP_SERVER:
-                // PTP server auto-starts with WiFi AP — no manual toggle needed
-                break;
+                togglePtpServer();
+                return true;
             case SHOW_LOG:
-                // Already visible
-                break;
+                logView.scrollBy(0, 100000);   // jump to the newest line
+                return true;
+            case TOGGLE_MDNS:
+                toggleMdns();
+                return true;
             default:
-                break;
+                return false;
         }
+    }
+
+    private void moveCursor(int delta) {
+        menuIndex = (menuIndex + delta + StateText.ROW_COUNT) % StateText.ROW_COUNT;
+        renderMenu();
+    }
+
+    /** "Click" the highlighted row — PMCADemo's onItemClick equivalent. */
+    private void activateRow(int row) {
+        switch (row) {
+            case StateText.ROW_WIFI:  toggleWifiAp(); break;
+            case StateText.ROW_PTP:   togglePtpServer(); break;
+            case StateText.ROW_MDNS:  toggleMdns(); break;
+            case StateText.ROW_CLEAR:
+                logView.setText("");
+                log.info("UI", "log view cleared (ring buffer kept)");
+                break;
+            case StateText.ROW_EXIT:  requestExit(); break;
+            default: break;
+        }
+    }
+
+    // ========================================================================
+    // Row actions — every row maps to a real subsystem call
+    // ========================================================================
+
+    private void toggleWifiAp() {
+        BridgeState s = store.snapshot();
+        if (wifiController.isApActive()) {
+            log.info("UI", "WiFi AP → stopping (GO down, app stays)");
+            wifiController.stopAp();
+            return;
+        }
+        if (!wifiController.startAp()) {
+            log.warn("UI", "WiFi AP request rejected — bridge is " + s.service());
+        }
+    }
+
+    private void togglePtpServer() {
+        if (ptpServer.isAcquired()) {
+            log.info("UI", "PTP server → stopping");
+            ptpServer.release();          // callback dispatches PTP_STOPPED
+            return;
+        }
+        BridgeState s = store.snapshot();
+        if (s.ptp() != BridgeState.PtpPhase.STOPPED) {
+            log.warn("UI", "PTP server busy (" + s.ptp() + ")");
+            return;
+        }
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.PTP_STARTING));
+        ptpServer.acquire();              // callback dispatches PTP_LISTENING
+        log.info("UI", "PTP server → starting on :" + PtpIpServer.PTP_PORT);
+    }
+
+    private void toggleMdns() {
+        if (mdnsAnnouncer.isAcquired()) {
+            log.info("UI", "mDNS → stopping");
+            mdnsAnnouncer.release();      // callback dispatches MDNS_STOPPED
+            return;
+        }
+        BridgeState s = store.snapshot();
+        String ip = s.ip();
+        if (ip == null) {
+            log.warn("UI", "mDNS needs an IP — start WiFi AP first");
+            return;
+        }
+        if (s.mdns() != BridgeState.MdnsPhase.STOPPED) {
+            log.warn("UI", "mDNS busy (" + s.mdns() + ")");
+            return;
+        }
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.MDNS_STARTING));
+        mdnsAnnouncer.configure("FotLab", "fotlab-pmca", PtpIpServer.PTP_PORT, ip);
+        mdnsAnnouncer.acquire();
+        log.info("UI", "mDNS → announcing fotlab-pmca at " + ip);
+    }
+
+    private void requestExit() {
+        log.info("UI", "exit requested");
+        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
+        if (!isFinishing()) finish();
     }
 
     // ========================================================================
     // Public
     // ========================================================================
-
-    private void stopAll() {
-        store.dispatch(BridgeEvent.of(BridgeEvent.Kind.SERVICE_STOP));
-        finish(); // triggers onPause → scope.release() → full cleanup
-    }
 
     public StateStore getStore() { return store; }
     public ServerLog getLog() { return log; }

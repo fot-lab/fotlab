@@ -173,6 +173,28 @@ public class WifiModeController {
         return snap().wifi() == BridgeState.WifiPhase.ENABLE_PENDING;
     }
 
+    /**
+     * Menu toggle, "on" direction: drop the GO but keep the app (and the PTP
+     * server state machine) alive. Distinct from {@link #stopAll()}, which
+     * tears the whole bridge down and exits the Activity.
+     *
+     * @return true when a stop was actually requested
+     */
+    public boolean stopAp() {
+        BridgeState.WifiPhase w = snap().wifi();
+        if (w == BridgeState.WifiPhase.OFF || w == BridgeState.WifiPhase.FAILED) return false;
+        emit(BridgeEvent.of(BridgeEvent.Kind.UI_AP_STOP));
+        return true;
+    }
+
+    /** True while the GO is starting or up — drives the menu row label. */
+    public boolean isApActive() {
+        BridgeState.WifiPhase w = snap().wifi();
+        return w == BridgeState.WifiPhase.ENABLE_PENDING
+                || w == BridgeState.WifiPhase.GROUP_PENDING
+                || w == BridgeState.WifiPhase.AP_READY;
+    }
+
     public void stopAll() {
         BridgeState.WifiPhase prev = snap().wifi();
         if (prev == BridgeState.WifiPhase.AP_READY

@@ -83,6 +83,7 @@
 | `android.net.wifi.WifiInfo` | ⚠️ Android API | 删除 |
 
 **PMCA 不走 STA 模式，IP 地址从 `DirectConfiguration` 取或用 GO 默认 IP（192.168.122.1）**。
+准确说法（2026-12-08 以 stub 复核，详见 `pmca/agents/struct/OPENMEMORIES-API-WIFI.md` §6）：`DirectManager` 只建模 GO / P2P-Client 两种**P2P 角色**，没有“加入既有 AP”的 infra-STA 路径；infra STA 属 `WifiSettingManager`（另一系统服务，未采用）。因此本仓库只有 AP(GO) 一种联网形态，STA 相关 Phase（`STA_CONNECTING`/`STA_READY`）与 `WIFI_STA_IP` 事件为将来预留，当前无生产代码触发。
 
 ### 2.6 StaManager.java — 🔴 整个文件要删
 
@@ -304,7 +305,18 @@ IpAddressProvider.java   → 删除
 
 ---
 
+### 按键扫描码修正与菜单接通（2026-12-08）
+
+- **缺陷**：`keymap/KeyScanCodes.java` 早期使用的是 1..20 的占位整数，与 `ScalarInput.j` 的实际常量无关。`KeyEvent.getScanCode()` 永远不会产出这些值，因此**所有物理按键在真机上都是哑的**（上一轮"按键映射已就绪"的结论不成立）。
+- **修正**：全部常量改为 stub 原值 —— `ISV_KEY_UP=103 / LEFT=105 / RIGHT=106 / DOWN=108 / ENTER=232 / MENU=514 / SK1=229 / SK2=513 / PLAY=207 / DELETE=595 / FN=520 / AEL=532 / STASTOP=515 / CUSTOM1=622 / S1_1=516 / S2=518 / MODE_DIAL=572 / DIAL_1=±525_526 / DIAL_2=±528_529`。
+- **映射**：对齐 PMCADemo `BaseActivity.onKeyDown` —— UP/DOWN 移光标，ENTER/PLAY 点按当前行，MENU/SK1/DELETE/SK2 返回，FN/C1/STASTOP 为三个菜单行的快捷方式；快门与拨轮**故意不映射**（避免抓相机时误触发）。
+- **UI**：菜单不是 `Button`，而是单个 `TextView` 里的 5 行文本，`> ` 前缀表示当前行——等价于 PMCADemo 的 ListView + `onItemClick`，但不引入 `AdapterView/ArrayAdapter/LayoutInflater/android.R.layout`。
+- **状态机缺口**：`SERVICE_CREATE` 此前只接受 `NEW`，退出后单例 store 停留在 `DESTROYED`，第二次启动后 `UI_AP_REQUEST` 被静默丢弃（"AP 按钮没反应"）。现允许从 `DESTROYED` 重新武装，并新增 `UI_AP_STOP` 让菜单可以单独关 AP 而不退出 App。
+
+---
+
 ## Change History
 
 - 2026-12-07: 首次创建。基于 43 个 Java 文件全量 import 审计 + struct 调研文档交叉比对。
 - 2026-12-07: **真机验证章节新增**。确认 commit `0999a53` 在 ILCE-7 上不再死机重启，闭环 4 条根因假设，确立 PMCA 合规性黄金法则。
+- 2026-12-08: 按键扫描码按 `ScalarInput.j` 修正（原为占位值，真机必然失效）；菜单接通 WiFi AP / PTP / mDNS / 清屏 / 退出五个动作；状态机补 `UI_AP_STOP` 与 `DESTROYED → CREATED` 再武装；§2.5 的 STA 结论按 stub 复核细化（DirectManager 无 infra-STA 路径）。

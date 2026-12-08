@@ -13,8 +13,12 @@ import java.util.List;
  * {@link #warn(String, String)}, etc.
  *
  * <p>BOUNDED STORAGE GUARANTEES — per user constraint:
- *   1. RAM buffer capped at {@link #DEFAULT_CAPACITY} entries (500). Immutable
- *      old entries are dropped FIFO. Memory footprint ≈ 500 × 100 bytes ≈ 50KB.
+ *   1. RAM buffer capped at {@link #DEFAULT_CAPACITY} entries (300). Immutable
+ *      old entries are dropped FIFO. Memory footprint ≈ 300 × 120 bytes ≈ 36KB.
+ *      The same 300 is the log view's visible line cap
+ *      ({@code MainActivity.LOG_VIEW_MAX_LINES}): one number for both layers, so
+ *      what the ring retains is exactly what the view can show — never a
+ *      half-displayed backlog.
  *   2. No SD card / internal storage writes — PERMITTED. The PMCA framework
  *      forbids arbitrary file creation on the camera's SD card during the
  *      critical startup handshake window; keeping log purely in RAM avoids
@@ -35,8 +39,10 @@ import java.util.List;
 public class ServerLog {
 
     /** Default max number of events to retain — small enough to stay in memory
-     * on Android 2.3.7, large enough to be useful for debugging. */
-    public static final int DEFAULT_CAPACITY = 500;
+     * on Android 2.3.7, large enough to be useful for debugging. Kept equal to
+     * the UI's visible line cap ({@code MainActivity.LOG_VIEW_MAX_LINES}) so the
+     * ring and the log view share one capacity. */
+    public static final int DEFAULT_CAPACITY = 300;
 
     private static final ServerLog INSTANCE = new ServerLog(DEFAULT_CAPACITY);
 

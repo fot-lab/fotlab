@@ -72,16 +72,17 @@ BridgeState (all final)
 
 | 事件 | 来源 | 允许的前置相位 | 结果 |
 | --- | --- | --- | --- |
-| `SERVICE_CREATE` | Service.onCreate | NEW | CREATED |
-| `SERVICE_START` | Service.onStartCommand | CREATED | RUNNING + 启动效果 |
-| `SERVICE_STOP` | onDestroy/Exit/STOP_ALL/BACK | 非 DESTROYED | STOPPING + 全量释放效果 |
-| `SERVICE_DESTROYED` | Service.onDestroy 末尾 | STOPPING | DESTROYED |
-| `UI_AP_REQUEST` | MainActivity.startAp | RUNNING | ENABLE_PENDING + ENABLE_AP |
-| `UI_STOP_ALL` | MainActivity.stopAll | 任意 | SERVICE_STOP 路径 |
+| `SERVICE_CREATE` | MainActivity.onCreate（Activity-only 架构，无 Service） | NEW / DESTROYED | CREATED（所有轴归零） |
+| `SERVICE_START` | MainActivity.onResume | CREATED | RUNNING + 启动效果 |
+| `SERVICE_STOP` | Menu「Exit」/ BACK 键 / onDestroy | 非 DESTROYED | STOPPING + 全量释放效果（含 DISABLE_AP / MDNS_STOP / APO_RESTORE / ACTIVITY_EXIT） |
+| `SERVICE_DESTROYED` | MainActivity.onDestroy 末尾 | STOPPING | DESTROYED |
+| `UI_AP_REQUEST` | MainActivity「WiFi AP」行（OFF 方向） | RUNNING | ENABLE_PENDING + ENABLE_AP |
+| `UI_AP_STOP` | MainActivity「WiFi AP」行（ON 方向） | RUNNING 且 wifi ∈ {ENABLE_PENDING, GROUP_PENDING, AP_READY, FAILED} | OFF + MDNS_STOP + DISABLE_AP + APO_RESTORE（**不退出 App**） |
+| `UI_STOP_ALL` | MainActivity.requestExit | 任意 | SERVICE_STOP 路径 |
 | `WIFI_DIRECT_ENABLED` | Monitor 广播 | ENABLE_PENDING | GROUP_PENDING + START_GO |
 | `WIFI_GROUP_OK(ssid,ip)` | Monitor 广播 | GROUP_PENDING | AP_READY + APO_SUPPRESS + MDNS_START |
-| `WIFI_GROUP_FAIL` | Monitor 广播 | GROUP_PENDING | FAILED + APO_RESTORE |
-| `WIFI_STA_IP(ssid,ip)` | Monitor 广播 | STA_CONNECTING | STA_READY + MDNS_START |
+| `WIFI_GROUP_FAIL` | Monitor 广播 / enableAp 失败 | ENABLE_PENDING 或 GROUP_PENDING | FAILED + APO_RESTORE |
+| `WIFI_STA_IP(ssid,ip)` | Monitor 广播 | STA_CONNECTING | STA_READY + MDNS_START（STA 轴保留但无生产触发，DirectManager 无 infra-STA） |
 | `PTP_LISTENING` | PtpIpServer 回调 | STARTING | LISTENING |
 | `PTP_STOPPED` | PtpIpServer 回调 | STOPPING | STOPPED |
 | `MDNS_STARTED` | MdnsAnnouncer 回调 | STARTING | ANNOUNCING |
@@ -92,13 +93,13 @@ BridgeState (all final)
 ### 2.4 Effect 目录（唯一输出）
 
 ```
-FOREGROUND_START / FOREGROUND_STOP
+DISPLAY_HOLD_START / DISPLAY_HOLD_STOP
 WIFI_MONITOR_ACQUIRE / WIFI_MONITOR_RELEASE
 WIFI_ENABLE_AP / WIFI_DISABLE_AP / WIFI_START_GO
 PTP_START / PTP_STOP
 MDNS_START(ip) / MDNS_STOP
 APO_SUPPRESS / APO_RESTORE
-ACTIVITY_EXIT                 // 广播给 Activity，让其 unbind → finish
+ACTIVITY_EXIT                 // 让 Activity finish()（执行器会判 isFinishing 防重入）
 UI_RENDER                     // 通知观察者刷新
 ```
 
@@ -109,14 +110,15 @@ Effect 由 `EffectExecutor.execute(Effect[], BridgeState)` 按数组顺序执行
 ## 3. 转换表（核心迁移）
 
 ```
-(NEW,           SERVICE_CREATE)      → CREATED
-(CREATED,       SERVICE_START)       → RUNNING   + [FOREGROUND_START, WIFI_MONITOR_ACQUIRE, PTP_START, UI_RENDER]
+(NEW|DESTROYED, SERVICE_CREATE)      → CREATED（所有轴归零；退出后再次启动靠这条再武装）
+(CREATED,       SERVICE_START)       → RUNNING   + [DISPLAY_HOLD_START, WIFI_MONITOR_ACQUIRE, PTP_START, UI_RENDER]
 (RUNNING,       UI_AP_REQUEST)       → ENABLE_PENDING + [WIFI_ENABLE_AP, UI_RENDER]
 (ENABLE_PENDING,WIFI_DIRECT_ENABLED) → GROUP_PENDING + [WIFI_START_GO, UI_RENDER]
-(GROUP_PENDING, WIFI_GROUP_OK)       → AP_READY    + [APO_SUPPRESS, MDNS_START(ip), UI_RENDER]
-(GROUP_PENDING, WIFI_GROUP_FAIL)     → FAILED      + [APO_RESTORE, UI_RENDER]
-(AP_READY,      WIFI_STA_IP)         → STA_READY   + [MDNS_START(ip), UI_RENDER]   // 仅当 mdns==STOPPED
-(任意,         SERVICE_STOP)        → STOPPING    + [ACTIVITY_EXIT, UI_RENDER]
+(GROUP_PENDING, WIFI_GROUP_OK)       → AP_READY    + [APO_SUPPRESS, MDNS_START(ip), UI_RENDER]   // mdns → STARTING
+(ENABLE_PENDING|GROUP_PENDING, WIFI_GROUP_FAIL) → FAILED + [APO_RESTORE, UI_RENDER]
+(AP_READY,      WIFI_STA_IP)         → STA_READY   + [MDNS_START(ip), UI_RENDER]   // 预留，无生产触发
+(AP_READY|…,    UI_AP_STOP)          → OFF         + [MDNS_STOP, WIFI_DISABLE_AP, APO_RESTORE, UI_RENDER]
+(任意,         SERVICE_STOP)        → STOPPING    + [MDNS_STOP, WIFI_DISABLE_AP, APO_RESTORE, ACTIVITY_EXIT, UI_RENDER]
 (STOPPING,     SERVICE_DESTROYED)    → DESTROYED
 
 // 迟到的/重复的广播：原状态返回，effects 为空
@@ -125,7 +127,7 @@ Effect 由 `EffectExecutor.execute(Effect[], BridgeState)` 按数组顺序执行
 (STOPPING,      WIFI_DIRECT_ENABLED) → 原状态 + []
 ```
 
-`SERVICE_STOP` 的**资源释放不通过 Effect**——由 `LifecycleScope.releaseAll()` 在 Service.onDestroy 中逆序统一执行，Effect 只负责通知 Activity 退出和刷新 UI。这样避免"释放逻辑两处写"。
+`SERVICE_STOP` 的**资源释放**由 `LifecycleScope.release()` 在 `onPause` 逆序统一执行；Effect 只负责停子系统（AP/mDNS/APO）、通知 Activity 退出和刷新 UI，避免"释放逻辑两处写"。
 
 ---
 

@@ -18,8 +18,23 @@ public final class Reducer {
     public static Transition apply(BridgeState s, BridgeEvent e) {
         switch (e.kind()) {
             case SERVICE_CREATE:
-                if (s.service() != BridgeState.ServicePhase.NEW) return Transition.unchanged(s);
-                return Transition.to(s.withService(BridgeState.ServicePhase.CREATED));
+                // NEW = first launch in this process. DESTROYED = the previous
+                // Activity exited cleanly and the camera launched us again;
+                // the singleton store is still alive, so creation must re-arm
+                // every axis instead of being refused forever.
+                if (s.service() != BridgeState.ServicePhase.NEW
+                        && s.service() != BridgeState.ServicePhase.DESTROYED) {
+                    return Transition.unchanged(s);
+                }
+                return Transition.to(
+                        s.with(BridgeState.ServicePhase.CREATED,
+                                BridgeState.WifiPhase.OFF,
+                                BridgeState.PtpPhase.STOPPED,
+                                BridgeState.PtpSessionPhase.CLOSED,
+                                BridgeState.MdnsPhase.STOPPED,
+                                BridgeState.ApoPhase.NORMAL,
+                                null, null, 0, -1),
+                        Effect.of(Effect.Kind.UI_RENDER));
 
             case SERVICE_START:
                 if (s.service() != BridgeState.ServicePhase.CREATED) return Transition.unchanged(s);
@@ -42,6 +57,25 @@ public final class Reducer {
                         Effect.of(Effect.Kind.WIFI_ENABLE_AP),
                         Effect.of(Effect.Kind.UI_RENDER));
 
+            case UI_AP_STOP:
+                // Menu row "WiFi AP" while the GO is up/pending: drop the group
+                // and the beacon but STAY in the app (unlike SERVICE_STOP, which
+                // exits). Idempotent — a second press in OFF changes nothing.
+                if (s.service() != BridgeState.ServicePhase.RUNNING) return Transition.unchanged(s);
+                if (s.wifi() != BridgeState.WifiPhase.ENABLE_PENDING
+                        && s.wifi() != BridgeState.WifiPhase.GROUP_PENDING
+                        && s.wifi() != BridgeState.WifiPhase.AP_READY
+                        && s.wifi() != BridgeState.WifiPhase.FAILED) return Transition.unchanged(s);
+                return Transition.to(
+                        s.withWifi(BridgeState.WifiPhase.OFF)
+                                .withNetwork(null, null)
+                                .withMdns(BridgeState.MdnsPhase.STOPPED)
+                                .withApo(BridgeState.ApoPhase.NORMAL),
+                        Effect.of(Effect.Kind.MDNS_STOP),
+                        Effect.of(Effect.Kind.WIFI_DISABLE_AP),
+                        Effect.of(Effect.Kind.APO_RESTORE),
+                        Effect.of(Effect.Kind.UI_RENDER));
+
             case WIFI_DIRECT_ENABLED:
                 // One-shot guard: only ENABLE_PENDING may start the GO.
                 if (s.wifi() != BridgeState.WifiPhase.ENABLE_PENDING) return Transition.unchanged(s);
@@ -56,13 +90,17 @@ public final class Reducer {
                 if (e.ip() == null) return Transition.unchanged(s);
                 return Transition.to(
                         s.withWifi(BridgeState.WifiPhase.AP_READY).withNetwork(e.ssid(), e.ip())
+                                .withMdns(BridgeState.MdnsPhase.STARTING)
                                 .withApo(BridgeState.ApoPhase.SUPPRESSED),
                         Effect.of(Effect.Kind.APO_SUPPRESS),
                         Effect.withArg(Effect.Kind.MDNS_START, e.ip()),
                         Effect.of(Effect.Kind.UI_RENDER));
 
             case WIFI_GROUP_FAIL:
-                if (s.wifi() != BridgeState.WifiPhase.GROUP_PENDING) return Transition.unchanged(s);
+                // Failure can arrive either from the enable step (DirectManager
+                // missing / refusing) or from startGo.
+                if (s.wifi() != BridgeState.WifiPhase.GROUP_PENDING
+                        && s.wifi() != BridgeState.WifiPhase.ENABLE_PENDING) return Transition.unchanged(s);
                 return Transition.to(
                         s.withWifi(BridgeState.WifiPhase.FAILED).withNetwork(null, null)
                                 .withApo(BridgeState.ApoPhase.NORMAL),
@@ -150,7 +188,12 @@ public final class Reducer {
                                 .withPtp(BridgeState.PtpPhase.STOPPING)
                                 .withSession(BridgeState.PtpSessionPhase.CLOSED, 0)
                                 .withActiveTid(-1)
-                                .withMdns(BridgeState.MdnsPhase.STOPPING),
+                                .withMdns(BridgeState.MdnsPhase.STOPPING)
+                                .withWifi(BridgeState.WifiPhase.OFF)
+                                .withApo(BridgeState.ApoPhase.NORMAL),
+                        Effect.of(Effect.Kind.MDNS_STOP),
+                        Effect.of(Effect.Kind.WIFI_DISABLE_AP),
+                        Effect.of(Effect.Kind.APO_RESTORE),
                         Effect.of(Effect.Kind.ACTIVITY_EXIT),
                         Effect.of(Effect.Kind.UI_RENDER));
 

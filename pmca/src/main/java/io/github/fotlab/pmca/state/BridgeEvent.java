@@ -15,6 +15,8 @@ public final class BridgeEvent {
         SERVICE_STOP,
         SERVICE_DESTROYED,
         UI_AP_REQUEST,
+        /** Menu "WiFi AP: OFF" — tear the GO down but keep the bridge alive. */
+        UI_AP_STOP,
         UI_STOP_ALL,
         WIFI_DIRECT_ENABLED,
         WIFI_GROUP_OK,

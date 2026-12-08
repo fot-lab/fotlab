@@ -28,53 +28,33 @@
 
 ## 2. Sony ScalarInput 扫描码定义
 
-PMCADemo 使用 `com.sony.scalar.sysutil.ScalarInput` 常量。我们需要自己定义一份 (因为 pmca 不一定依赖 OpenMemories Framework)。
+**唯一依据**：`external/OpenMemories-Framework/stubs/src/main/jasmin/com/sony/scalar/sysutil/ScalarInput.j`。
+`KeyEvent.getScanCode()` 返回的是**十进制小整数**（103、108、232…），不是位域常量。PMCADemo 也是直接引用 `ScalarInput.ISV_KEY_*` 的同一个值。
 
-从 PMCADemo `BaseActivity.java` 中提取的完整扫描码列表:
+| 常量 | 值 | 含义 |
+|------|----|------|
+| `ISV_KEY_UP` | 103 | D-pad 上 |
+| `ISV_KEY_LEFT` | 105 | D-pad 左 |
+| `ISV_KEY_RIGHT` | 106 | D-pad 右 |
+| `ISV_KEY_DOWN` | 108 | D-pad 下 |
+| `ISV_KEY_ENTER` | 232 | 中央 OK |
+| `ISV_KEY_PLAY` | 207 | 回放 |
+| `ISV_KEY_MENU` | 514 | MENU |
+| `ISV_KEY_SK1` | 229 | MENU 的软键别名（PMCADemo 同等处理） |
+| `ISV_KEY_SK2` | 513 | 与 DELETE 同组 |
+| `ISV_KEY_DELETE` | 595 | 删除 |
+| `ISV_KEY_FN` | 520 | Fn |
+| `ISV_KEY_AEL` | 532 | AEL |
+| `ISV_KEY_STASTOP` | 515 | 录制开始/停止 |
+| `ISV_KEY_CUSTOM1` | 622 | C1 |
+| `ISV_KEY_S1_1` / `ISV_KEY_S2` | 516 / 518 | 快门半按 / 全按 |
+| `ISV_KEY_MODE_DIAL` | 572 | 模式拨盘 |
+| `ISV_DIAL_1_CLOCKWISE` / `COUNTERCW` | 525 / 526 | 前拨轮 ± |
+| `ISV_DIAL_2_CLOCKWISE` / `COUNTERCW` | 528 / 529 | 后拨轮 ± |
 
-```kotlin
-// 方向键
-const val ISV_KEY_UP        = 0x00010000
-const val ISV_KEY_DOWN      = 0x00010001
-const val ISV_KEY_LEFT      = 0x00010002
-const val ISV_KEY_RIGHT     = 0x00010003
+> ⚠️ 本文档 2026-12-07 版曾列出 `0x00010000` 之类的位域值，**那是错的**：那些值不会出现在 `getScanCode()` 里，照此实现会导致"按键完全没反应"。任何新增按键都必须从 `ScalarInput.j` 抄值并在本表登记。
 
-// 确认键
-const val ISV_KEY_ENTER     = 0x00010004
-
-// 功能键
-const val ISV_KEY_FN        = 0x00010005
-const val ISV_KEY_AEL       = 0x00010006
-const val ISV_KEY_MENU      = 0x00010007
-const val ISV_KEY_SK1       = 0x00010007  // 与 MENU 同值 (PMCADemo 映射相同)
-const val ISV_KEY_SK2       = 0x0001000B
-
-// 快门
-const val ISV_KEY_S1_1      = 0x00010008  // 半按对焦 (onKeyDown)
-const val ISV_KEY_S1_2      = 0x00010009  // 半按释放 (onKeyUp)
-const val ISV_KEY_S2        = 0x0001000A  // 全按快门
-
-// 其他
-const val ISV_KEY_PLAY      = 0x0001000C
-const val ISV_KEY_STASTOP   = 0x0001000D  // 录制/停止
-const val ISV_KEY_CUSTOM1   = 0x0001000E  // C1 自定义键
-const val ISV_KEY_DELETE    = 0x0001000B  // 与 SK2 同值 (PMCADemo 映射相同)
-
-// 镜头插拔
-const val ISV_KEY_LENS_ATTACH = 0x0001000F
-
-// 拨盘 (步进)
-const val ISV_DIAL_1_CLOCKWISE    = 0x00020000
-const val ISV_DIAL_1_COUNTERCW    = 0x00020001
-const val ISV_DIAL_2_CLOCKWISE    = 0x00020002
-const val ISV_DIAL_2_COUNTERCW    = 0x00020003
-
-// 模式拨盘
-const val ISV_KEY_MODE_DIAL = 0x00030000
-```
-
-**注意**: 这些值是从 PMCADemo 源码中直接提取的，实际运行时需要在设备上用 `KeyEvent.getScanCode()` 验证。
-PMCA 框架的扫描码可能因 Android 版本或相机型号略有不同。
+**注意**：扫描码按机型稳定，但不同机型仍可能缺键/换键；换机型时只替换 `KeymapTable` 实现，`KeyScanCodes` 保持与 stub 一致。
 
 ---
 
@@ -149,42 +129,30 @@ class SonyILCE7KeymapTable : KeymapTable {
         KeyScanCodes.ISV_KEY_LEFT     -> KeymapAction.NavLeft
         KeyScanCodes.ISV_KEY_RIGHT    -> KeymapAction.NavRight
         
-        // Enter → 确认
+        // Enter / Play → 确认（"点按"当前行）
         KeyScanCodes.ISV_KEY_ENTER    -> KeymapAction.Select
-        
-        // Trash/Delete → Back (PMCADemo 的约定)
+        KeyScanCodes.ISV_KEY_PLAY     -> KeymapAction.Select
+
+        // Menu / SK1 / Delete / SK2 → Back（PMCADemo 的约定）
+        KeyScanCodes.ISV_KEY_MENU,
+        KeyScanCodes.ISV_KEY_SK1,
         KeyScanCodes.ISV_KEY_DELETE,
         KeyScanCodes.ISV_KEY_SK2      -> KeymapAction.Back
-        
-        // Menu / SK1
-        KeyScanCodes.ISV_KEY_MENU,
-        KeyScanCodes.ISV_KEY_SK1      -> KeymapAction.Menu
-        
-        // Fn
-        KeyScanCodes.ISV_KEY_FN       -> KeymapAction.Fn
-        
-        // 快门
-        KeyScanCodes.ISV_KEY_S1_1     -> KeymapAction.ShutterHalfPress
-        KeyScanCodes.ISV_KEY_S2       -> KeymapAction.ShutterFullPress
-        
-        // Play
-        KeyScanCodes.ISV_KEY_PLAY     -> KeymapAction.PlayPause
-        
-        // Movie
-        KeyScanCodes.ISV_KEY_STASTOP  -> KeymapAction.MovieToggle
-        
-        // C1
-        KeyScanCodes.ISV_KEY_CUSTOM1  -> KeymapAction.Custom1
-        
-        // 镜头
-        KeyScanCodes.ISV_KEY_LENS_ATTACH -> KeymapAction.LensAttached
-        
-        // 拨盘 → 由 CameraKeyDispatcher 处理 (需要查询状态)
+
+        // 快捷键：直接开关对应菜单行
+        KeyScanCodes.ISV_KEY_FN       -> KeymapAction.TOGGLE_WIFI_MODE
+        KeyScanCodes.ISV_KEY_CUSTOM1  -> KeymapAction.TOGGLE_PTP_SERVER
+        KeyScanCodes.ISV_KEY_STASTOP  -> KeymapAction.SHOW_LOG
+
+        // 快门 / AEL / 拨盘：故意不映射（会误触发），见实现类注释
+        KeyScanCodes.ISV_KEY_S1_1,
+        KeyScanCodes.ISV_KEY_S2,
+        KeyScanCodes.ISV_KEY_AEL,
+        KeyScanCodes.ISV_KEY_MODE_DIAL,
         KeyScanCodes.ISV_DIAL_1_CLOCKWISE,
         KeyScanCodes.ISV_DIAL_1_COUNTERCW,
         KeyScanCodes.ISV_DIAL_2_CLOCKWISE,
-        KeyScanCodes.ISV_DIAL_2_COUNTERCW,
-        KeyScanCodes.ISV_KEY_MODE_DIAL -> null // 特殊处理
+        KeyScanCodes.ISV_DIAL_2_COUNTERCW -> null // 特殊处理
         
         else -> null
     }
@@ -387,3 +355,4 @@ keymap/
 | 日期 | 变更 |
 |------|------|
 | 2026-12-07 | 初版，完整解耦设计：scancode → 语义动作 → UI |
+| 2026-12-08 | **扫描码全部改为 stub 原值**（103/105/106/108/232/514…，旧版 `0x0001xxxx` 位域值无效）；映射对齐 PMCADemo `BaseActivity`（ENTER/PLAY=Select，MENU/SK1/DELETE/SK2=Back，FN/C1/STASTOP=菜单快捷方式，快门与拨轮不映射）；实际实现为 Java（`pmca/src/main/java/io/github/fotlab/pmca/keymap/`），文中 Kotlin 片段仅表达语义 |

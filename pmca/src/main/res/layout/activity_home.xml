@@ -1,16 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   pmca/src/main/res/layout/activity_home.xml
-  PMCA-compliant UI — only widgets PMCADemo actually uses:
-    RelativeLayout, TextView (PMCADemo verified, all 6 layouts)
-  No LinearLayout, no Button, no ScrollView (PMCADemo zero imports of those).
 
-  Interaction model:
-    SELECT  → toggle AP mode
-    NAV_UP  / NAV_DOWN  → scroll log
-    BACK    → stopAll + finish
-    No on-screen buttons — everything via camera physical keys, parity
-    with PMCADemo menu-driven Activity pattern.
+  PMCA-compliant UI — only widget classes that PMCADemo demonstrably uses in
+  its own layouts: RelativeLayout + TextView. No Button, no LinearLayout, no
+  ScrollView, no ListView (PMCADemo's ListView is driven by ArrayAdapter +
+  LayoutInflater + android.R.layout.* — far more framework surface than a
+  TextView menu needs, and PMCA compliance forbids assuming those exist).
+
+  Three stacked TextViews:
+    status_line  ← StateText.statusLine(snapshot)
+    menu_view    ← StateText.menuText(snapshot, cursor)   "buttons", see below
+    log_view     ← ring-buffer tail
+
+  Interaction model (PMCADemo BaseActivity semantics, reproduced without
+  AdapterView):
+    D-pad UP/DOWN   → move the '>' cursor over the menu rows
+    ENTER / PLAY    → "click" the highlighted row (PMCADemo onItemClick)
+    MENU / SK1      → back: stop everything and exit
+    FN / C1 / MOVIE → shortcuts for the WiFi AP / PTP server / log rows
 -->
 <RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -18,10 +26,7 @@
     android:background="#101010"
     android:padding="8dip">
 
-    <!-- =========================================
-         Row 1: Status line — all 4 status + IP/SSID
-         Single TextView, update whole string in render()
-         ========================================= -->
+    <!-- Row 1: status — WiFi / IP / PTP / mDNS in one line -->
     <TextView
         android:id="@+id/status_line"
         android:layout_width="match_parent"
@@ -31,16 +36,28 @@
         android:textSize="12dip"
         android:paddingBottom="4dip"/>
 
-    <!-- =========================================
-         Log area — single TextView fills rest
-         Gravity bottom = latest at bottom, matches
-         PMCADemo log.xml pattern
-         ========================================= -->
+    <!-- Row 2: the menu itself. One TextView holding all rows keeps the
+         widget surface at TextView and gives us full control over which row
+         is "focused" (the '>' prefix) without relying on Android focus
+         traversal, which the camera's key driver does not drive. -->
+    <TextView
+        android:id="@+id/menu_view"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@+id/status_line"
+        android:background="#181818"
+        android:text=""
+        android:textColor="#FFFFFF"
+        android:textSize="12dip"
+        android:paddingTop="4dip"
+        android:paddingBottom="4dip"/>
+
+    <!-- Row 3: log tail — gravity bottom, matches PMCADemo log.xml pattern -->
     <TextView
         android:id="@+id/log_view"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:layout_below="@+id/status_line"
+        android:layout_below="@+id/menu_view"
         android:background="#000000"
         android:text=""
         android:textColor="#00FF00"
