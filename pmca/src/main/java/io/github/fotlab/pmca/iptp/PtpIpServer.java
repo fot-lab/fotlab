@@ -324,7 +324,7 @@ public class PtpIpServer implements Resource {
          * keeps CANCEL and PROBE reachable) plus the worker that executes
          * commands one at a time.
          */
-        private void runCommandConnection(IpPacket initPkt, PacketReader reader,
+        private void runCommandConnection(final IpPacket initPkt, final PacketReader reader,
                                           PacketWriter writer, String clientAddr) throws IOException {
             // §2.3.1 — Initiator GUID(16) + NUL-terminated friendly name +
             // Protocol Version(4). A payload that cannot hold all three is not
@@ -386,7 +386,7 @@ public class PtpIpServer implements Resource {
          * CANCEL here instead of on the command channel (§2.7), so both are
          * handled inline. pmca pushes no events of its own.
          */
-        private void runEventConnection(IpPacket initPkt, PacketReader reader,
+        private void runEventConnection(final IpPacket initPkt, final PacketReader reader,
                                         PacketWriter writer, String clientAddr) throws IOException {
             if (initPkt.payload.length < 4) {
                 if (log != null) log.warn("PTP", "short init event request from " + clientAddr);
