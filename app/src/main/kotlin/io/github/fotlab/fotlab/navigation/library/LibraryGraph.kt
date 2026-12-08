@@ -8,6 +8,8 @@ import io.github.fotlab.fotlab.feature.library.LibraryScreen
 import io.github.fotlab.fotlab.feature.library.LibraryViewerScreen
 import io.github.fotlab.fotlab.feature.studio.StudioEngine
 import io.github.fotlab.fotlab.navigation.studio.StudioDestination
+import io.github.fotlab.fotlab.ui.ImageCacheScope
+import io.github.fotlab.fotlab.ui.ProvideImageCacheScope
 
 /**
  * Route owned by the library feature; the shell only assembles the graph
@@ -31,37 +33,41 @@ object ViewerDestination {
  */
 fun NavGraphBuilder.libraryGraph(navController: NavHostController) {
     composable(route = LibraryDestination.ROUTE) {
-        LibraryScreen(
-            onNavigateToStudio = {
-                navController.navigate(StudioDestination.ROUTE) {
-                    popUpTo(navController.graph.startDestinationId) {
-                        saveState = true
+        ProvideImageCacheScope(ImageCacheScope.Library) {
+            LibraryScreen(
+                onNavigateToStudio = {
+                    navController.navigate(StudioDestination.ROUTE) {
+                        popUpTo(navController.graph.startDestinationId) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
                     }
-                    launchSingleTop = true
-                    restoreState = true
-                }
-            },
-            onOpenViewer = { navController.navigate(ViewerDestination.ROUTE) },
-        )
+                },
+                onOpenViewer = { navController.navigate(ViewerDestination.ROUTE) },
+            )
+        }
     }
 
     composable(route = ViewerDestination.ROUTE) {
-        LibraryViewerScreen(
-            onDismiss = { navController.popBackStack() },
-            onOpenInStudio = { node, exifTransform ->
-                // Equivalent to: leave the viewer, switch to Studio (nav bar), and open the
-                // tapped image there (`FOTLAB-UIXDES`, viewer layout). The viewer's EXIF
-                // transform is handed over so Studio's initial rotate/flip matches what was
-                // just on screen; it is identity for Coil-oriented formats.
-                node.uriStorage?.let { StudioEngine.setCurrentNode(it, exifTransform) }
-                navController.navigate(StudioDestination.ROUTE) {
-                    popUpTo(navController.graph.startDestinationId) {
-                        saveState = true
+        ProvideImageCacheScope(ImageCacheScope.Library) {
+            LibraryViewerScreen(
+                onDismiss = { navController.popBackStack() },
+                onOpenInStudio = { node, exifTransform ->
+                    // Equivalent to: leave the viewer, switch to Studio (nav bar), and open the
+                    // tapped image there (`FOTLAB-UIXDES`, viewer layout). The viewer's EXIF
+                    // transform is handed over so Studio's initial rotate/flip matches what was
+                    // just on screen; it is identity for Coil-oriented formats.
+                    node.uriStorage?.let { StudioEngine.setCurrentNode(it, exifTransform) }
+                    navController.navigate(StudioDestination.ROUTE) {
+                        popUpTo(navController.graph.startDestinationId) {
+                            saveState = true
+                        }
+                        launchSingleTop = true
+                        restoreState = true
                     }
-                    launchSingleTop = true
-                    restoreState = true
-                }
-            },
-        )
+                },
+            )
+        }
     }
 }

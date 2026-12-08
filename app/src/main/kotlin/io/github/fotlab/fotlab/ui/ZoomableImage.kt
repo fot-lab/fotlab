@@ -208,7 +208,13 @@ fun ZoomableAsyncImage(
     flipHorizontal: Boolean = false,
     flipVertical: Boolean = false,
 ) {
-    val painter = rememberAsyncImagePainter(model = model)
+    val painter = rememberAsyncImagePainter(
+        model = model,
+        imageLoader = rememberScopedImageLoader(),
+        // Explicit, though null is the default: it also picks the placeholder/flags overload out of
+        // the two `rememberAsyncImagePainter` shapes that both take an `imageLoader`.
+        placeholder = null,
+    )
     // The decoded size is what the pan limits are measured against; it is known once painted.
     //
     // Coil reports `Size.Unspecified` until the decode finishes, and reading `width` / `height`

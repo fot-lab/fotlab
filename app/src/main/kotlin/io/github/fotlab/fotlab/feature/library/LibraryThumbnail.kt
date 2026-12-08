@@ -29,6 +29,7 @@ import android.net.Uri
 import coil3.compose.AsyncImage
 import io.github.fotlab.fotlab.media.ExifOrientation
 import io.github.fotlab.fotlab.media.ExifTransform
+import io.github.fotlab.fotlab.ui.rememberScopedImageLoader
 
 /** Fraction of the square the folder glyph fills; the remainder is the inset. */
 private const val FolderGlyphFraction = 0.64f
@@ -43,7 +44,9 @@ private const val MimeGlyphFraction = 0.56f
  *
  * Thumbnails are loaded through [AsyncImage], which owns the memory **and** disk cache as well
  * as bitmap pooling — so we neither hand-manage a cache nor re-decode a node on every recomposition
- * or cold start. The frame is always a square with a default [MaterialTheme.colorScheme.surfaceVariant]
+ * or cold start. The memory cache is not the process-wide one: each screen family provides its own
+ * loader ([rememberScopedImageLoader]), so Library and Gallery never evict each other's cells. The
+ * frame is always a square with a default [MaterialTheme.colorScheme.surfaceVariant]
  * background, and every thumbnail uses [ContentScale.Fit] so the whole content stays visible inside
  * it — for non-square images the letterboxed bands show that background rather than the library behind it.
  */
@@ -84,6 +87,7 @@ internal fun NodeThumbnail(node: FsNodeObject, modifier: Modifier = Modifier) {
                     AsyncImage(
                         model = uri,
                         contentDescription = null,
+                        imageLoader = rememberScopedImageLoader(),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxSize()
