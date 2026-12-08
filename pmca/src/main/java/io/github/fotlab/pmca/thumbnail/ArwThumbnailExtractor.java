@@ -107,7 +107,7 @@ public final class ArwThumbnailExtractor {
             long fileLen = raf.length();
 
             Walk walk = walk(raf, fileLen, log, name);
-            if (walk.failStatus != null) {
+            if (walk.failed()) {
                 return ThumbnailResult.fail(walk.failStatus, walk.failDetail);
             }
             if (walk.cands.isEmpty()) {
@@ -158,8 +158,8 @@ public final class ArwThumbnailExtractor {
             long fileLen = raf.length();
 
             Walk walk = walk(raf, fileLen, log, name);
-            if (walk.failStatus != null) {
-                return ThumbnailFacts.absent(walk.failStatus + ": " + walk.failDetail);
+            if (walk.failed()) {
+                return ThumbnailFacts.absent(statusName(walk.failStatus) + ": " + walk.failDetail);
             }
             if (walk.cands.isEmpty()) {
                 return ThumbnailFacts.absent("no pointer in IFD or MakerNote");
@@ -192,9 +192,12 @@ public final class ArwThumbnailExtractor {
 
     /** Outcome of the ladder: either a failure, or the pointers it collected. */
     private static final class Walk {
-        String failStatus;
+        /** {@link ThumbnailResult#OK} while the walk is still healthy. */
+        int failStatus = ThumbnailResult.OK;
         String failDetail;
         final List<Candidate> cands = new ArrayList<Candidate>();
+
+        boolean failed() { return failStatus != ThumbnailResult.OK; }
     }
 
     private static Walk walk(RandomAccessFile raf, long fileLen,
@@ -677,4 +680,13 @@ public final class ArwThumbnailExtractor {
 
     private static void debug(ServerLog log, String m) { if (log != null) log.debug(LOG_SRC, m); }
     private static void info(ServerLog log, String m)  { if (log != null) log.info(LOG_SRC, m); }
+
+    /** Status constant → short name, for log/detail text only. */
+    private static String statusName(int status) {
+        if (status == ThumbnailResult.UNSUPPORTED_JPEG)   return "jpeg";
+        if (status == ThumbnailResult.UNSUPPORTED_FORMAT) return "format";
+        if (status == ThumbnailResult.NO_THUMBNAIL)       return "no-thumbnail";
+        if (status == ThumbnailResult.IO_ERROR)           return "io-error";
+        return "ok";
+    }
 }
