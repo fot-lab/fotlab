@@ -29,107 +29,142 @@ ptp/
 ## 2. PTP/IP 连接生命周期
 
 ```
-                        TCP 三次握手
+                        TCP 三次握手 (命令/数据通道, port 15740)
                              │
                              ▼
                     [TCP Socket Established]
                              │
               ┌──────────────┴──────────────┐
-              │ PTP/IP Init Handshake (type-12, 46B) │
+              │ Init Command Request (type 1) │
               └──────────────┬──────────────┘
                              │
-                    ┌────────┴────────┐
-                    │                 │
-                    ▼                 ▼
-           Command Socket       Event Socket (可选)
-           (port 15740)         (port 15740, 独立连接)
-                    │                 │
-                    ├─ Init Command   ├─ Init Event
-                    │  (发起方发 GUID   │  (发起方发 sessionId
-                    │   + name)        │   给设备)
-                    │                 │
-                    ▼                 ▼
-           Init Command Ack      Init Event Ack
-           (设备回 sessionId,    (设备回 OK + sessionId
-            GUID, name)          或拒接)
-                    │                 │
-                    ▼                 ▼
-              Transaction Loop    Event Push Loop
-              (command → resp →   (设备主动推送 events
-               data phases)        给 client)
+                    Init Command Ack (type 2)
+                    (设备回 Connection Number
+                     + GUID + name + UINT32 版本)
+                             │
+                             ▼
+                    TCP 第二次握手 (事件通道, 同 port 15740)
+                             │
+              ┌──────────────┴──────────────┐
+              │ Init Event Request (type 3)  │  ← 携带上面拿到的
+              │  payload = Connection Number │    Connection Number
+              └──────────────┬──────────────┘
+                             │
+                    Init Event Ack (type 4, 8 字节无 payload)
+                    （无法关联 Connection Number → Init Fail）
+                             │
+              ┌──────────────┴──────────────┐
+              ▼                             ▼
+        Transaction Loop              Event Loop
+        (command → data →             (设备推 event；
+         response)                     ​客户端 probe → 回 PONG)
 ```
 
 ---
 
-## 3. CIPA DC-X005 type-12 Init 消息格式
+## 3. CIPA DC-X005 Init 消息格式
 
-### 3.1 Init Command (客户端 → 设备, 46 字节)
+所有报文头都是 **8 字节**：`Packet Length (UINT32) | Packet Type (UINT32)`。
+init 报文**没有** TransactionID 字段；第三、第四个 UINT32 属于各自的结构体（Connection Number / DataPhaseInfo），不要和历史版文档里的 "TransactionID=0" 混淆。
 
-| Offset | Size | Field | Value |
-|--------|------|-------|-------|
-| 0 | 4 | Packet Length | 46 (0x2E) |
-| 4 | 4 | Packet Type | 0x00000002 (INIT_COMMAND) |
-| 8 | 4 | Transaction ID | 0 |
-| 12 | 16 | Initiator GUID | 发起方 GUID |
-| 28 | 2 | Host Protocol Version | 0x0100 (version 1.0) |
-| 30 | 32 | Initiator Name | UTF-16LE, 最多 32 字节 (16 chars) |
+### 3.1 Init Command Request (客户端 → 设备, 变长)
 
-### 3.2 Init Command Ack (设备 → 客户端, +2 字节 name null term = 48B+)
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 4 | Packet Length |
+| 4 | 4 | Packet Type = 0x00000001 |
+| 8 | 16 | Initiator GUID |
+| 24 | n | Initiator Friendly Name (UTF-16LE, NULL 结尾, 含结尾 ≤ 40 字节) |
+| 24+n | 4 | Initiator Protocol Version = 0x00010000 (UINT32) |
 
-| Offset | Size | Field | Value |
-|--------|------|-------|-------|
-| 0 | 4 | Packet Length | 可变 |
-| 4 | 4 | Packet Type | 0x00000003 (INIT_COMMAND_ACK) |
-| 8 | 4 | Transaction ID | 0 |
-| 12 | 4 | Session ID | 设备分配的 sessionId |
-| 16 | 16 | Responder GUID | 设备 GUID |
-| 32 | 2 | Host Protocol Version | 0x0100 |
-| 34 | +32 | Responder Name | UTF-16LE, 最多 32 字节 (null-terminated) |
+### 3.2 Init Command Ack (设备 → 客户端, 变长)
 
-我们的设备名字: `"FotLab PMCA"` (UTF-16LE: `46 00 6F 00 74 00 4C 00 61 00 62 00 20 00 50 00 4D 00 43 00 41 00` + `00 00`)
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 4 | Packet Length |
+| 4 | 4 | Packet Type = 0x00000002 |
+| 8 | 4 | Connection Number (UINT32, 响应端分配, 关联同一会话的多条 TCP 连接) |
+| 12 | 16 | Responder GUID |
+| 28 | n | Responder Friendly Name (UTF-16LE, NULL 结尾, 含结尾 ≤ 40 字节) |
+| 28+n | 4 | Responder Protocol Version = 0x00010000 (UINT32) |
 
-### 3.3 Event Socket Init (客户端 → 设备)
+我们的设备名: `"FotLab PMCA Bridge"` (18 chars → 36 字节 + `00 00` = 38 字节)。
+**注意**: 版本字段是 UINT32、且位于 name 之后 —— 旧版本写成了 UINT16 `0x0100` 并且放在 name 之前，导致客户端解析出 connection number = 0、GUID/名字整体错位。
 
-| Offset | Size | Field | Value |
-|--------|------|-------|-------|
-| 0 | 4 | Packet Length | 12 |
-| 4 | 4 | Packet Type | 0x00000004 (INIT_EVENT) |
-| 8 | 4 | Transaction ID | 0 |
-| 12 | 4 | Session ID | Command socket 协商得到的 sessionId |
+### 3.3 Init Event Request (客户端 → 设备, 事件连接)
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 4 | Packet Length = 12 |
+| 4 | 4 | Packet Type = 0x00000004 |
+| 8 | 4 | Connection Number (来自 Init Command Ack) |
+
+设备必须回 **Init Event Ack (type 0x00000005, 仅 8 字节头，无 payload)**；无法关联该 Connection Number 时回 Init Fail。
+缺少这个响应，标准客户端（包括我们的 fotlab app）会判定 PTP/IP 建立失败并关闭命令通道。
 
 ---
 
-## 4. ServerPacketType 枚举 (CIPA DC-X005)
+## 4. Packet Type 枚举 (CIPA DC-X005 §2.3)
 
 ```kotlin
 enum class PtpIpType(val value: Int) {
-    INIT_COMMAND(0x00000002),
-    INIT_COMMAND_ACK(0x00000003),
-    INIT_EVENT(0x00000004),
-    INIT_EVENT_ACK(0x00000005),
-    INIT_FAIL(0x00000006),
-    COMMAND(0x00000001),
-    RESPONSE(0x00000007),
+    // init 阶段
+    INIT_COMMAND_REQUEST(0x00000001),
+    INIT_COMMAND_ACK(0x00000002),
+    INIT_EVENT_REQUEST(0x00000003),
+    INIT_EVENT_ACK(0x00000004),
+    INIT_FAIL(0x00000005),
+    // 事务阶段
+    COMMAND_REQUEST(0x00000006),
+    COMMAND_RESPONSE(0x00000007),
     EVENT(0x00000008),
-    START_DATA(0x00000100),
-    DATA(0x00000101),
-    END_DATA(0x00000102),
+    START_DATA(0x00000009),     // 旧版误写成 0x00000100
+    DATA(0x0000000A),           // 旧版误写成 0x00000101
+    CANCEL(0x0000000B),
+    END_DATA(0x0000000C),       // 旧版误写成 0x00000102
+    PROBE_REQUEST(0x0000000D),
+    PROBE_RESPONSE(0x0000000E),
 }
 ```
 
----
+> 这些值是**连续的 1..14**。写成 0x100/0x101/0x102 会让标准客户端把整个数据阶段当成未知包丢弃。
 
-## 5. PTP/IP 通用 Packet Header (8 字节)
+## 5. COMMAND_REQUEST / COMMAND_RESPONSE 布局
+
+### 5.1 COMMAND_REQUEST (客户端 → 设备)
+
+8 字节头之后，payload 顺序是 **DataPhaseInfo 在最前**，不是 TransactionID：
+
+| Offset (payload) | Size | Field |
+|---|---|---|
+| 0 | 4 | DataPhaseInfo (UINT32) |
+| 4 | 2 | Operation Code (UINT16) |
+| 6 | 4 | TransactionID (UINT32) |
+| 10 | 4×N | Parameter 1..5 |
+
+`DataPhaseInfo` (§2.3.6)：
+- `0x00000001` — 无数据阶段 **或** data-IN（设备 → 客户端）
+- `0x00000002` — data-OUT（客户端 → 设备），后面必须跟 Start Data Packet
+
+> 旧实现把 offset 0 当 TransactionID、把真实 tid 的低 16 位当 "HasDataPhaseFlag"，于是 tid=1 的第一条事务被误判成 data-out，直接回 0x2005。响应里的 TransactionID 也因此回错，客户端会丢弃该响应并等到超时。
+
+### 5.2 COMMAND_RESPONSE (设备 → 客户端)
+
+| Offset (payload) | Size | Field |
+|---|---|---|
+| 0 | 2 | Response Code (UINT16) |
+| 2 | 4 | TransactionID (UINT32, 必须原样回显客户端 tid) |
+| 6 | 4×N | Response Parameter 1..N |
+
+### 5.3 通用 8 字节头
 
 ```kotlin
 data class PtpIpHeader(
-    val length: Int,       // 总包长度 (含 header)
-    val type: Int,         // 包类型
-    val transactionId: Int // 事务 ID
+    val length: Int,   // 含 header 的整包长度
+    val type: Int,
 )
 ```
-
-写入时按 little-endian。
+写入按 little-endian。
 
 ---
 
@@ -148,22 +183,18 @@ enum class TransactionPhase {
 
 ### 6.1 读方向 (GetObject — 设备 → 客户端)
 
+数据阶段在 **response 之前**：START_DATA → DATA* → END_DATA，最后才是 Operation Response（响应码在 response 包里，END_DATA **不带**状态码）。
+
 ```
 Client                         Server
   │                               │
-  │── COMMAND (opcode=0x1009)──▶ │
+  │── COMMAND (opcode=0x1009)──▶ │   payload: DataPhaseInfo=1, opcode, tid, params
   │                               │
-  │◀── RESPONSE (0x2001 OK)────── │
-  │                               │
-  │◀── START_DATA (length=N)───── │  // server 告知要发 N 字节
-  │                               │
-  │◀── DATA (chunk 1)──────────── │
-  │◀── DATA (chunk 2)──────────── │
+  │◀── START_DATA (type 9, N)──── │  // server 告知要发 N 字节
+  │◀── DATA (type 10, chunk 1)─── │
   │   ...                         │
-  │◀── DATA (chunk n, last)────── │
-  │                               │
-  │◀── END_DATA (0x2001 OK)────── │
-  │                               │
+  │◀── END_DATA (type 12, last)── │
+  │◀── RESPONSE (0x2001 OK)────── │  // 事务结束
 ```
 
 ### 6.2 写方向 (SendObject — 客户端 → 设备, 我们不支持)
@@ -293,17 +324,21 @@ data class ObjectInfo(
 )
 ```
 
-### 7.9 GetObject (0x1009) — I → R → I
+### 7.9 GetObject (0x1009) — I → R
 
 参数: `objectHandle`。
 
 ```
-Resp 阶段: 先返回 OK (0x2001)
-Data 阶段:
-  START_DATA(8 + 4) = 包长度 + 0x00000100 + transactionId + objectSize(Int64 或 Int32)
-  DATA(8 + chunkSize) × N
-  END_DATA(8 + 4) = 包长度 + 0x00000102 + transactionId + 0x2001 (成功)
+Data 阶段 (先发数据):
+  START_DATA : length=20 | 0x00000009 | transactionId | totalBytes (UINT64)
+  DATA       : length=12+n | 0x0000000A | transactionId | payload
+  END_DATA   : length=12+n | 0x0000000C | transactionId | payload (可为空)
+然后:
+  COMMAND_RESPONSE : length=14 | 0x00000007 | responseCode (UINT16) | transactionId
 ```
+
+- 空对象（totalBytes = 0）也必须发一个空 END_DATA 收尾，否则客户端一直等数据。
+- END_DATA 里**没有**响应码，状态只在最后的 COMMAND_RESPONSE 里。
 
 Chunk 大小建议: 64KB (0x10000)。
 
@@ -452,10 +487,19 @@ class PtpCommandHandler(
 
 ## 12. Event Socket 处理
 
-event socket 初始化后不主动推送任何事件（只读设备不需要）。
-接收端可以忽略 event socket，或者我们发 `DEVICE_INFO_CHANGED / OBJECT_ADDED` 等事件。
+事件连接是 **必需的**（DC-X005 §2.2.3.1）：客户端拿到 Init Command Ack 的
+Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request。
 
-**策略**: Event socket init ack 后，如果没有主动推送，event socket 保持空闲。
+服务器行为:
+
+1. 读第一个包，`type == 0x00000003` → 取 payload 前 4 字节的 Connection Number；
+2. 能在连接表里找到该 Connection Number → 回 **Init Event Ack（8 字节，无 payload）**；找不到 → 回 Init Fail（reason 1）；
+3. 之后该 socket 常驻，只做两件事:
+   - 收到 `PROBE_REQUEST (13)` → 回 `PROBE_RESPONSE (14)`（不回会让客户端判定会话已死）；
+   - 收到 `CANCEL (11)` → 中断对应连接上正在进行的流式传输。
+4. pmca 不主动推送 event；空闲是正常状态。
+
+命令连接结束（TCP 断开）时要把 Connection Number 从连接表移除，客户端重连才能拿到新的号码。
 
 ---
 
@@ -465,7 +509,10 @@ event socket 初始化后不主动推送任何事件（只读设备不需要）�
 |---------|------|
 | 收到未实现的 opcode | 回 `OPERATION_NOT_SUPPORTED (0x2005)` |
 | 参数不正确 (StorageID / ObjectHandle) | 回 `PARAMETER_NOT_SUPPORTED (0x2006)` 或 `INVALID_*` |
-| 网络断开 | catch IOException，关闭 session，清理状态 |
+| `DataPhaseInfo == 2`（客户端要写数据） | 命令阶段直接回 `OPERATION_NOT_SUPPORTED (0x2005)`，不等 data phase |
+| 首个包不是 init 包 | 记录日志后关闭该 TCP 连接 |
+| Init Event Request 的 Connection Number 未知 | 回 `INIT_FAIL`（reason 1） |
+| 网络断开 | catch IOException，关闭 session，清理状态，注销 Connection Number |
 | 并发问题 | 每次 TCP 连接独立 transaction loop；共享状态 (catalog) 需同步 |
 | Catalog Miss | ObjectHandle 找不到 → `INVALID_OBJECT_HANDLE (0x2009)` |
 | DCIM 不存在 | `STORE_NOT_AVAILABLE (0x2013)` |
@@ -494,3 +541,4 @@ event socket 初始化后不主动推送任何事件（只读设备不需要）�
 | 日期 | 变更 |
 |------|------|
 | 2026-12-07 | 初版，覆盖 PTP/IP type-12 server 架构 + 所有标准 opcode 实现细节 |
+| 2026-12-08 | 按 CIPA DC-X005 订正协议层：§2 生命周期补事件通道握手；§3 Init 报文去掉虚构的 TransactionID 字段、版本改为 UINT32 0x00010000 且位于 name 之后、新增 Connection Number 语义；§4 包类型改为标准 1..14（START/DATA/END 由 0x100/0x101/0x102 改为 9/10/12，补 probe 13/14）；新增 §5 COMMAND_REQUEST/COMMAND_RESPONSE 字段顺序与 DataPhaseInfo 语义；§6/§7.9 修正数据阶段顺序（数据先于响应）与 END_DATA 不携带状态码；§12 补事件通道应答与 probe/CANCEL 处理；§13 补 data-out 与 init 异常的响应策略 |

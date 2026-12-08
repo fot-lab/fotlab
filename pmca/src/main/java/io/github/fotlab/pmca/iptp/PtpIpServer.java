@@ -24,16 +24,22 @@ import io.github.fotlab.pmca.server.ServerLog;
 import io.github.fotlab.pmca.state.StateStore;
 
 /**
- * PTP/IP type-12 (single-socket) server — now an explicit {@link Resource}.
+ * PTP/IP responder (CIPA DC-X005) — an explicit {@link Resource}.
+ *
+ * <p>Connection model: every accepted TCP connection is classified by its
+ * first packet. {@code INIT_COMMAND_REQUEST} opens the command/data channel;
+ * {@code INIT_EVENT_REQUEST} opens the event channel for a Connection Number
+ * already handed out on a command channel. Both listen on the same port, as
+ * the standard requires.
  *
  * <p>Resource contract (fixes audit A1): the ServerSocket is a FIELD, not a
  * local variable. {@link #release()} closes it, which is the only operation
  * that unblocks a thread parked in {@code ServerSocket.accept()}; interrupt
  * alone never did. All accepted client sockets are tracked and closed too.
  *
- * <p>Concurrency contract (fixes audit A2): one connection has TWO threads —
- * a reader that consumes every packet and handles CANCEL inline, and a
- * worker that executes commands. The reader stays alive while the worker is
+ * <p>Concurrency contract (fixes audit A2): the command connection has TWO
+ * threads — a reader that consumes every packet and handles CANCEL inline, and
+ * a worker that executes commands. The reader stays alive while the worker is
  * blocked in {@code DataPhaseSender.stream()}, so CANCEL is no longer
  * unreachable. Only the worker writes to the socket (single writer).
  *
@@ -77,6 +83,22 @@ public class PtpIpServer implements Resource {
     private final List<Socket> clients = Collections.synchronizedList(new ArrayList<Socket>());
     /** All connection threads — interrupted on release. */
     private final List<Thread> connectionThreads = Collections.synchronizedList(new ArrayList<Thread>());
+
+    /**
+     * DC-X005 §2.3.2/§2.3.3 — every PTP/IP session is identified by a
+     * Connection Number the responder hands out in the Init Command Ack and the
+     * initiator echoes back in the Init Event Request. This map is how an
+     * incoming event connection is matched to the command connection that owns
+     * the session (and to the handler whose transaction a CANCEL aborts).
+     */
+    private final java.util.concurrent.ConcurrentHashMap<Integer, ConnectionRunner> connections =
+            new java.util.concurrent.ConcurrentHashMap<Integer, ConnectionRunner>();
+    /** Monotonic Connection Number allocator; 0x00000000 is never handed out. */
+    private final java.util.concurrent.atomic.AtomicInteger connectionCounter =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+
+    /** Responder friendly name, shown on the initiator's UI. DC-X005 caps it at 40 bytes. */
+    private static final String RESPONDER_NAME = "FotLab PMCA Bridge";
 
     public PtpIpServer(DcimProvider provider, PtpObjectCatalog catalog) {
         this(provider, catalog, PTP_PORT, null);
@@ -228,6 +250,8 @@ public class PtpIpServer implements Resource {
         private volatile PtpCommandHandler handler;
         private volatile Thread readerThread;
         private volatile Thread workerThread;
+        /** Connection Number this runner owns (command connection only; 0 = none). */
+        private volatile int connectionNumber;
 
         ConnectionRunner(Socket s) { this.socket = s; }
 
@@ -238,38 +262,134 @@ public class PtpIpServer implements Resource {
                 socket.setSoTimeout(120000);
                 final PacketReader reader = new PacketReader(socket.getInputStream());
                 final PacketWriter writer = new PacketWriter(socket.getOutputStream());
-                if (!doInitHandshake(reader, writer)) {
-                    if (log != null) log.warn("PTP", "init handshake failed from " + clientAddr);
+
+                // DC-X005 §2.2: the first packet on a freshly accepted TCP
+                // connection decides what the connection is for. Init Command
+                // Request → command/data channel; Init Event Request → event
+                // channel. Anything else is a protocol violation.
+                IpPacket first;
+                try {
+                    first = reader.readPacket();
+                } catch (IOException ioe) {
+                    first = null;
+                }
+                if (first == null) {
+                    if (log != null) log.warn("PTP", "no init packet from " + clientAddr);
                     return;
                 }
-                if (log != null) log.info("PTP", "init handshake OK (type-12)");
-                handler = new PtpCommandHandler(provider, catalog, writer, log, store());
-
-                readerThread = new Thread(new Runnable() {
-                    @Override public void run() { readerLoop(reader); }
-                }, "PTP/IP-read-" + clientAddr);
-                workerThread = new Thread(new Runnable() {
-                    @Override public void run() { workerLoop(); }
-                }, "PTP/IP-work-" + clientAddr);
-                readerThread.setDaemon(true);
-                workerThread.setDaemon(true);
-                track(readerThread);
-                track(workerThread);
-                readerThread.start();
-                workerThread.start();
-                try { workerThread.join(); }
-                catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+                if (first.type == PtpStd.INIT_COMMAND_REQUEST) {
+                    runCommandConnection(first, reader, writer, clientAddr);
+                } else if (first.type == PtpStd.INIT_EVENT_REQUEST) {
+                    runEventConnection(first, reader, writer, clientAddr);
+                } else if (log != null) {
+                    log.warn("PTP", "unexpected first packet type 0x"
+                            + Integer.toHexString(first.type) + " from " + clientAddr);
+                }
             } catch (Throwable t) {
                 if (log != null) log.error("PTP", "handler crashed: " + t.getMessage());
             } finally {
                 PtpCommandHandler h = handler;
                 if (h != null) h.releaseSessionIfOwner();
+                int owned = connectionNumber;
+                if (owned != 0) connections.remove(Integer.valueOf(owned));
                 closeSocket();
                 untrack(Thread.currentThread());
                 if (readerThread != null) untrack(readerThread);
                 if (workerThread != null) untrack(workerThread);
                 clients.remove(socket);
                 if (log != null) log.info("PTP", "connection closed: " + clientAddr);
+            }
+        }
+
+        /**
+         * Command/data channel: acknowledge the init, then run the reader (which
+         * keeps CANCEL reachable) plus the single-writer worker loop.
+         */
+        private void runCommandConnection(IpPacket initPkt, PacketReader reader,
+                                          PacketWriter writer, String clientAddr) throws IOException {
+            String clientName = readInitiatorName(initPkt.payload);
+            int number = connectionCounter.incrementAndGet();
+            connectionNumber = number;
+
+            handler = new PtpCommandHandler(provider, catalog, writer, log, store());
+            // Register BEFORE the ack goes out: the initiator opens the event
+            // connection the instant it reads the ack, and that connection looks
+            // this number up.
+            connections.put(Integer.valueOf(number), this);
+
+            writer.writeInitCommandAck(number, OUR_GUID, RESPONDER_NAME);
+            if (log != null) {
+                log.info("PTP", "init handshake OK (type-12) conn=" + number
+                        + " initiator=\"" + clientName + "\" from " + clientAddr);
+            }
+
+            readerThread = new Thread(new Runnable() {
+                @Override public void run() { readerLoop(reader); }
+            }, "PTP/IP-read-" + clientAddr);
+            workerThread = new Thread(new Runnable() {
+                @Override public void run() { workerLoop(); }
+            }, "PTP/IP-work-" + clientAddr);
+            readerThread.setDaemon(true);
+            workerThread.setDaemon(true);
+            track(readerThread);
+            track(workerThread);
+            readerThread.start();
+            workerThread.start();
+            try { workerThread.join(); }
+            catch (InterruptedException ie) { Thread.currentThread().interrupt(); }
+        }
+
+        /**
+         * Event channel: validate the Connection Number, acknowledge (§2.3.4),
+         * then stay resident. The initiator probes this connection and may send
+         * CANCEL here instead of on the command channel (§2.7), so both are
+         * handled inline. pmca pushes no events of its own.
+         */
+        private void runEventConnection(IpPacket initPkt, PacketReader reader,
+                                        PacketWriter writer, String clientAddr) throws IOException {
+            if (initPkt.payload.length < 4) {
+                if (log != null) log.warn("PTP", "short init event request from " + clientAddr);
+                writer.writeInitFail(PtpStd.INIT_FAIL_UNSPECIFIED);
+                return;
+            }
+            int number = readLEInt(initPkt.payload, 0);
+            ConnectionRunner owner = connections.get(Integer.valueOf(number));
+            if (owner == null) {
+                if (log != null) log.warn("PTP", "init event request for unknown connection number "
+                        + number + " from " + clientAddr);
+                writer.writeInitFail(PtpStd.INIT_FAIL_REJECTED_INITIATOR);
+                return;
+            }
+            writer.writeInitEventAck();
+            if (log != null) log.info("PTP", "event channel established conn=" + number
+                    + " from " + clientAddr);
+
+            while (isAcquired() && !Thread.currentThread().isInterrupted()) {
+                IpPacket pkt;
+                try {
+                    pkt = reader.readPacket();
+                } catch (java.net.SocketTimeoutException ste) {
+                    continue;           // idle event channel — normal
+                } catch (ProtocolException pe) {
+                    if (log != null) log.error("PTP", "event channel protocol error: " + pe.getMessage());
+                    break;
+                } catch (IOException ioe) {
+                    break;
+                }
+                if (pkt == null) break;
+
+                if (pkt.type == PtpStd.CANCEL) {
+                    if (log != null) log.info("PTP", "CANCEL received on event channel conn=" + number);
+                    PtpCommandHandler h = owner.handler;
+                    if (h != null) h.cancelCurrentTransaction();
+                } else if (pkt.type == PtpStd.PROBE_REQUEST) {
+                    // §2.3.13/§2.3.14 — an unanswered probe lets the initiator
+                    // conclude the session died.
+                    writer.writeProbeResponse();
+                } else if (log != null) {
+                    log.debug("PTP", "ignored event-channel packet type 0x"
+                            + Integer.toHexString(pkt.type));
+                }
             }
         }
 
@@ -321,57 +441,76 @@ public class PtpIpServer implements Resource {
     // Protocol helpers — pure with respect to our own state (log only)
     // ========================================================================
 
-    private boolean doInitHandshake(PacketReader reader, PacketWriter writer) {
-        IpPacket pkt;
-        try { pkt = reader.readPacket(); }
-        catch (IOException ioe) { return false; }
-        if (pkt == null || pkt.type != PtpStd.INIT_COMMAND_REQUEST) return false;
-
-        java.io.ByteArrayInputStream bis = new java.io.ByteArrayInputStream(pkt.payload);
-        io.github.fotlab.pmca.util.LittleEndianDataInputStream hdr =
-                new io.github.fotlab.pmca.util.LittleEndianDataInputStream(bis);
-        try {
-            hdr.readLEInt();
-            int peerProtoVer = hdr.readLEUShort();
-            hdr.read(new byte[16]);
-            hdr.read(new byte[16]);
-            if (peerProtoVer != 0x0100 && log != null) {
-                log.warn("PTP", "init handshake: peer protocol=0x"
-                        + Integer.toHexString(peerProtoVer) + " (expected 0x0100)");
+    /**
+     * Reads the Initiator Friendly Name out of an Init Command Request payload
+     * (CIPA DC-X005 §2.3.1): 16-byte GUID, then a NULL-terminated UTF-16LE name,
+     * then the UINT32 protocol version. Used for logging only — the name is
+     * variable length, so it must be scanned, never assumed.
+     */
+    private String readInitiatorName(byte[] payload) {
+        if (payload == null || payload.length <= 16) return "";
+        StringBuilder name = new StringBuilder();
+        int off = 16;
+        while (off + 1 < payload.length && name.length() < 20) {
+            int unit = (payload[off] & 0xFF) | ((payload[off + 1] & 0xFF) << 8);
+            off += 2;
+            if (unit == 0) break;
+            name.append((char) unit);
+        }
+        // §2.3.1 — the version follows the terminator; a different major version
+        // is a compatibility problem worth flagging, but not worth refusing.
+        if (log != null && off + 4 <= payload.length) {
+            int peerVersion = readLEInt(payload, off);
+            if (peerVersion != 0 && (peerVersion >>> 16) != (PtpStd.PTP_IP_BINARY_PROTOCOL_VERSION >>> 16)) {
+                log.warn("PTP", "init request: peer PTP/IP version 0x"
+                        + Integer.toHexString(peerVersion) + " (we speak 0x00010000)");
             }
-        } catch (IOException ioe) {
-            if (log != null) log.warn("PTP", "init handshake parse failed: " + ioe.getMessage());
-            return false;
         }
-        try {
-            writer.writeInitCommandAck(1, OUR_GUID, "FotLab PMCA Bridge");
-        } catch (IOException ioe) {
-            if (log != null) log.warn("PTP", "init handshake ack failed: " + ioe.getMessage());
-            return false;
-        }
-        return true;
+        return name.toString();
     }
 
+    /**
+     * Splits a COMMAND_REQUEST payload exactly as CIPA DC-X005 §2.3.6 lays it
+     * out — the DataPhaseInfo comes FIRST, then the operation code, then the
+     * transaction id:
+     * <pre>
+     *   0  4  Data Phase Info (UINT32)
+     *   4  2  Operation Code  (UINT16)
+     *   6  4  TransactionID   (UINT32)
+     *  10  n  Parameter 1..5  (UINT32 each)
+     * </pre>
+     * Treating offset 0 as the transaction id (and the low half of the real id
+     * as a data-phase flag) made every first transaction look like a data-out
+     * request and answered OPERATION_NOT_SUPPORTED.
+     */
     private void dispatchCommand(IpPacket pkt, PtpCommandHandler handler) {
-        java.io.ByteArrayInputStream bis = new java.io.ByteArrayInputStream(pkt.payload);
-        io.github.fotlab.pmca.util.LittleEndianDataInputStream hdr =
-                new io.github.fotlab.pmca.util.LittleEndianDataInputStream(bis);
-        try {
-            int tid = hdr.readLEInt();
-            int opcode = hdr.readLEUShort();
-            int hasDataPhaseFlag = hdr.readLEUShort();
-            hdr.readLEUShort();
-
-            java.util.ArrayList<Long> params = new java.util.ArrayList<Long>();
-            while (hdr.available() >= 4) params.add(hdr.readLEUInt());
-            long[] arr = new long[params.size()];
-            for (int i = 0; i < params.size(); i++) arr[i] = params.get(i).longValue();
-
-            if (log != null) log.debug("PTP", "opcode=0x" + Integer.toHexString(opcode)
-                    + " tid=" + tid + " hasDataPhase=" + hasDataPhaseFlag);
-            handler.handle(opcode, tid, arr, hasDataPhaseFlag);
-        } catch (IOException ioe) {
-            if (log != null) log.error("PTP", "command parse error: " + ioe.getMessage());
+        byte[] payload = pkt.payload;
+        if (payload == null || payload.length < 10) {
+            if (log != null) log.error("PTP", "short COMMAND_REQUEST (" +
+                    (payload == null ? 0 : payload.length) + " bytes)");
+            return;
         }
+        int dataPhaseInfo = readLEInt(payload, 0);
+        int opcode = (payload[4] & 0xFF) | ((payload[5] & 0xFF) << 8);
+        int tid = readLEInt(payload, 6);
+
+        java.util.ArrayList<Long> params = new java.util.ArrayList<Long>();
+        for (int off = 10; off + 4 <= payload.length; off += 4) {
+            params.add(Long.valueOf(readLEInt(payload, off) & 0xFFFFFFFFL));
+        }
+        long[] arr = new long[params.size()];
+        for (int i = 0; i < params.size(); i++) arr[i] = params.get(i).longValue();
+
+        if (log != null) log.debug("PTP", "opcode=0x" + Integer.toHexString(opcode)
+                + " tid=" + tid + " dataPhase=" + dataPhaseInfo);
+        handler.handle(opcode, tid, arr, dataPhaseInfo);
+    }
+
+    /** Reads one little-endian UINT32 at {@code off}. */
+    private static int readLEInt(byte[] buf, int off) {
+        return (buf[off] & 0xFF)
+                | ((buf[off + 1] & 0xFF) << 8)
+                | ((buf[off + 2] & 0xFF) << 16)
+                | ((buf[off + 3] & 0xFF) << 24);
     }
 }

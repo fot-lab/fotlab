@@ -68,16 +68,6 @@ public class PtpCommandHandler {
     // Main dispatch
     // ========================================================================
 
-    /**
-     * CIPA DC-X005 §2.3.1 — HasDataPhaseFlag values.
-     *  0 = no data phase
-     *  1 = client → server data phase (SendObject, SendObjectInfo — pmca 不支持)
-     *  2 = server → client data phase (GetObject, GetObjectHandles 等 — 我们支持)
-     */
-    public static final int NO_DATA_PHASE   = 0;
-    public static final int CLIENT_TO_SERVER = 1;
-    public static final int SERVER_TO_CLIENT = 2;
-
     /** 当前正在流式传输的 DataPhaseSender — 被 CANCEL 包中断。*/
     private volatile DataPhaseSender activeDataSender = null;
     /** 当前流式传输对应的 TransactionID — 收到 CANCEL 时用来判定是否命中。*/
@@ -90,18 +80,19 @@ public class PtpCommandHandler {
      * loops on return to process the next command.
      *
      * @param opcode             16-bit opcode from the command packet
-     * @param transactionId      UINT32 (always echoed back verbatim in response)
+     * @param transactionId      UINT32 echoed back verbatim in the response
      * @param params             decoded UINT32 parameter array (0–5 elements)
-     * @param hasDataPhaseFlag   UINT16 flag from COMMAND_REQUEST payload (CIPA DC-X005 §2.3.1)
+     * @param dataPhaseInfo      DataPhaseInfo UINT32 from the COMMAND_REQUEST
+     *                           header (CIPA DC-X005 §2.3.6)
      */
-    public void handle(int opcode, int transactionId, long[] params, int hasDataPhaseFlag) {
-        // 规范 §2.3.1：HasDataPhaseFlag=1 意味着 client→server data phase。
+    public void handle(int opcode, int transactionId, long[] params, int dataPhaseInfo) {
+        // 规范 §2.3.6：DataPhaseInfo=2 表示 client→server data phase (data out)。
         // pmca 不支持任何写入类 opcode (SendObject/SendObjectInfo 等)。
         // 客户端如果宣称要给我们发 data phase，直接在 command 阶段拒绝，
         // 不等整个 data phase 发完才发现没 handler。
-        if (hasDataPhaseFlag == CLIENT_TO_SERVER && !isServerWriteOp(opcode)) {
+        if (dataPhaseInfo == PtpStd.DATA_PHASE_OUT) {
             lWarn("opcode 0x" + Integer.toHexString(opcode) +
-                    " declared client→server data phase, not supported");
+                    " declared a data-out phase, not supported");
             writeResponse(PtpStd.OPERATION_NOT_SUPPORTED, transactionId);
             return;
         }
@@ -178,16 +169,6 @@ public class PtpCommandHandler {
             lInfo("connection ended — releasing session " + Integer.toHexString(owned));
             store.dispatch(BridgeEvent.of(BridgeEvent.Kind.PTP_SESSION_CLOSED));
         }
-    }
-
-    /**
-     * Returns true if this opcode is one we intentionally accept client→server
-     * data phases for. Currently pmca 不支持任何写入。保留入口，将来加
-     * SendObject/SendObjectInfo 时在此处加 opcode。
-     */
-    private static boolean isServerWriteOp(int opcode) {
-        // pmca 是只读 server — 没有任何 opcode 接受 client→server data phase
-        return false;
     }
 
     /** Dispatch table — one method per opcode we implement. */

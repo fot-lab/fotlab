@@ -60,6 +60,14 @@ public class DataPhaseSender {
         // 1. START_DATA — declare total
         writer.writeStartData(transactionId, totalBytes);
 
+        // An empty object still owns a data phase: DC-X005 §2.3.11 requires the
+        // End Data packet to close it, otherwise the initiator waits forever for
+        // data that will never arrive.
+        if (totalBytes <= 0) {
+            writer.writeEndDataEmpty(transactionId);
+            return true;
+        }
+
         // 2. DATA chunks + final END_DATA
         byte[] buffer = new byte[chunkSize];
         long remaining = totalBytes;

@@ -20,6 +20,12 @@ import io.github.fotlab.pmca.iptp.command.opcodes.PtpStd;
  */
 public class PacketWriter {
 
+    /**
+     * DC-X005 §2.3.1/§2.3.2 — the friendly name is a NULL-terminated UTF-16LE
+     * string whose total field size, terminator included, never exceeds 40 bytes.
+     */
+    private static final int MAX_FRIENDLY_NAME_BYTES = 40;
+
     private final LittleEndianDataOutputStream out;
 
     public PacketWriter(OutputStream tcpStream) {
@@ -41,56 +47,82 @@ public class PacketWriter {
      * handshake. Sent immediately after we receive an INIT_COMMAND_REQUEST
      * from the connecting client.
      *
-     * <p>CIPA DC-X005 §2.2.1 — PacketLength MUST be 64 bytes total:
+     * <p>CIPA DC-X005 §2.3.2 defines exactly this layout (no TransactionID
+     * field, no fixed name length, version is the LAST field):
      * <pre>
-     *   4  PacketLength (= 64)
+     *   4  PacketLength (whole packet, header included)
      *   4  PacketType   (= 0x00000002)
-     *   4  TransactionID (= 0)
-     *   4  SessionID     (allocated by server)
-     *  16  ResponderGUID
-     *   2  HostProtocolVersion (= 0x0100)
-     *  30  ResponderName (UTF-16LE, max 15 chars + null term, padded/truncated)
-     * = 64  total
+     *   4  Connection Number (assigned by the responder)
+     *  16  Responder GUID
+     *   n  Responder Friendly Name — UTF-16LE, NULL-terminated, max 40 bytes
+     *   4  Responder Protocol Version (= 0x00010000, UINT32)
      * </pre>
+     *
+     * <p>The friendly name is variable length on purpose: the protocol version
+     * is located after its NULL terminator, not at a fixed offset.
+     *
+     * @param connectionNumber connection number this responder allocated for
+     *                         the PTP/IP session (returned by the initiator in
+     *                         the Init Event Request)
      */
-    public void writeInitCommandAck(int sessionId, byte[] guid, String name) throws IOException {
-        // ResponderName = exactly 30 bytes UTF-16LE. 15 chars × 2 + 1 null × 2 = 30.
-        byte[] nameUtf16 = (name + "\u0000").getBytes("UTF-16LE");
-        if (nameUtf16.length > 30) {
-            byte[] truncated = new byte[30];
-            System.arraycopy(nameUtf16, 0, truncated, 0, 28);
-            truncated[28] = 0; truncated[29] = 0;
-            nameUtf16 = truncated;
-        } else {
-            byte[] padded = new byte[30];
-            System.arraycopy(nameUtf16, 0, padded, 0, nameUtf16.length);
-            nameUtf16 = padded;
-        }
-        byte[] guid4 = new byte[16];
-        System.arraycopy(guid, 0, guid4, 0, Math.min(guid.length, 16));
+    public void writeInitCommandAck(int connectionNumber, byte[] guid, String name) throws IOException {
+        byte[] nameUtf16 = friendlyName(name);
+        byte[] guid16 = new byte[16];
+        System.arraycopy(guid, 0, guid16, 0, Math.min(guid.length, 16));
 
-        // 8(header) + 4(tid) + 4(sessionId) + 16(guid) + 2(protoVer) + 30(name) = 64
-        out.writeLEInt(64);
+        // 8(header) + 4(connection number) + 16(guid) + name + 4(version)
+        int packetLength = 8 + 4 + 16 + nameUtf16.length + 4;
+        out.writeLEInt(packetLength);
         out.writeLEInt(PtpStd.INIT_COMMAND_ACK);
-        out.writeLEInt(0);        // TransactionID = 0 (handshake)
-        out.writeLEInt(sessionId);
-        out.write(guid4);
-        out.writeLEUShort(0x0100); // HostProtocolVersion
+        out.writeLEInt(connectionNumber);
+        out.write(guid16);
         out.write(nameUtf16);
+        out.writeLEUInt(PtpStd.PTP_IP_BINARY_PROTOCOL_VERSION);
         out.flush();
     }
 
     /**
-     * Writes an INIT_EVENT_ACK — our response to the optional INIT_EVENT
-     * handshake on the event socket. Always succeeds; pmca does not push events.
+     * Encodes a friendly name as UTF-16LE with its NULL terminator, clamped to
+     * the 40-byte ceiling DC-X005 sets for the field (terminator included).
      */
-    public void writeInitEventAck(int sessionId) throws IOException {
-        // Packet: length=12, type=INIT_EVENT_ACK, tid=0, sessionId
-        int packetLength = 16;
-        out.writeLEInt(packetLength);
+    private static byte[] friendlyName(String name) throws IOException {
+        String value = (name == null) ? "" : name;
+        byte[] raw = (value + "\u0000").getBytes("UTF-16LE");
+        if (raw.length <= MAX_FRIENDLY_NAME_BYTES) return raw;
+
+        // Truncate on a character boundary, then re-append the terminator.
+        byte[] truncated = new byte[MAX_FRIENDLY_NAME_BYTES];
+        System.arraycopy(raw, 0, truncated, 0, MAX_FRIENDLY_NAME_BYTES - 2);
+        return truncated; // trailing two zero bytes are the NULL terminator
+    }
+
+    /**
+     * Writes an INIT_EVENT_ACK — the responder's answer on the event
+     * connection (CIPA DC-X005 §2.3.4). The packet carries no payload: only
+     * the 8-byte header.
+     */
+    public void writeInitEventAck() throws IOException {
+        out.writeLEInt(8);
         out.writeLEInt(PtpStd.INIT_EVENT_ACK);
-        out.writeLEInt(0);
-        out.writeLEInt(sessionId);
+        out.flush();
+    }
+
+    /**
+     * Writes an INIT_FAIL packet (CIPA DC-X005 §2.3.5) — a bare header plus a
+     * UINT32 reason. May be sent on either TCP connection; the initiator must
+     * then tear the whole PTP/IP connection down.
+     */
+    public void writeInitFail(int reason) throws IOException {
+        out.writeLEInt(12);
+        out.writeLEInt(PtpStd.INIT_FAIL);
+        out.writeLEInt(reason);
+        out.flush();
+    }
+
+    /** Answer to a Probe Request (§2.3.14): bare header, type 0x0000000E. */
+    public void writeProbeResponse() throws IOException {
+        out.writeLEInt(8);
+        out.writeLEInt(PtpStd.PROBE_RESPONSE);
         out.flush();
     }
 
@@ -146,7 +178,7 @@ public class PacketWriter {
      *
      * <pre>
      * PacketLength = 20
-     * PacketType   = START_DATA (0x00000100)
+     * PacketType   = START_DATA (0x00000009)
      * TransactionID = from the original COMMAND_REQUEST
      * TotalBytes   = UINT64 LE
      * </pre>

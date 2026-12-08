@@ -26,6 +26,20 @@ public final class PtpStd {
     public static final int INIT_EVENT_ACK      = 0x00000004;
     public static final int INIT_FAIL           = 0x00000005;
 
+    /**
+     * CIPA DC-X005 §3 — binary protocol version 1.0: major number in the high
+     * 16 bits, minor in the low 16 bits, so the whole UINT32 is 0x00010000.
+     * Both Init Command Request and Init Command Ack carry it as a UINT32.
+     */
+    public static final int PTP_IP_BINARY_PROTOCOL_VERSION = 0x00010000;
+
+    /** INIT_FAIL reason — the responder refuses this initiator (§2.3.5). */
+    public static final int INIT_FAIL_REJECTED_INITIATOR = 0x00000001;
+    /** INIT_FAIL reason — no resources left for another connection (§2.3.5). */
+    public static final int INIT_FAIL_BUSY              = 0x00000002;
+    /** INIT_FAIL reason — anything else (§2.3.5). */
+    public static final int INIT_FAIL_UNSPECIFIED       = 0x00000003;
+
     /** Client → Server PTP command packet. */
     public static final int COMMAND_REQUEST     = 0x00000006;
     /** Server → Client PTP response packet. */
@@ -33,14 +47,36 @@ public final class PtpStd {
     /** Server → Client event (pmca doesn't push events, but type must be known). */
     public static final int EVENT               = 0x00000008;
 
-    /** Data-phase start (declares total bytes coming). */
-    public static final int START_DATA          = 0x00000100;
-    /** Data-phase chunk. */
-    public static final int DATA                = 0x00000101;
-    /** Data-phase end (last chunk + implicit response code position). */
-    public static final int END_DATA            = 0x00000102;
-    /** Client → Server cancel current transaction. */
+    /**
+     * Data-phase start (Start Data Packet) — declares the total byte count that
+     * follows. CIPA DC-X005 §2.3.9 numbers it {@code 0x00000009}; the earlier
+     * 0x100/0x101/0x102 values were wrong and made standard initiators skip
+     * every data packet we sent.
+     */
+    public static final int START_DATA          = 0x00000009;
+    /** Data-phase chunk (Data Packet, CIPA DC-X005 §2.3.10 = 0x0000000A). */
+    public static final int DATA                = 0x0000000A;
+    /** Data-phase end (End Data Packet, CIPA DC-X005 §2.3.11 = 0x0000000C). */
+    public static final int END_DATA            = 0x0000000C;
+    /** Client → Server cancel current transaction (CIPA DC-X005 §2.3.12). */
     public static final int CANCEL              = 0x0000000B;
+    /** Session-level liveness probe (CIPA DC-X005 §2.3.13). */
+    public static final int PROBE_REQUEST       = 0x0000000D;
+    /** Answer to {@link #PROBE_REQUEST} (CIPA DC-X005 §2.3.14). */
+    public static final int PROBE_RESPONSE      = 0x0000000E;
+
+    // ========================================================================
+    // CIPA DC-X005 §2.3.6 — DataPhaseInfo values (UINT32 after the header)
+    // ========================================================================
+
+    /**
+     * No data phase, or a data-IN phase (responder → initiator). DC-X005 §2.3.6
+     * folds both cases into one value: the initiator does not know whether the
+     * responder will answer with data plus a response, or with a response only.
+     */
+    public static final int DATA_PHASE_IN_OR_NONE = 0x00000001;
+    /** Data-OUT phase: the initiator follows the request with a Start Data packet. */
+    public static final int DATA_PHASE_OUT        = 0x00000002;
 
     // ========================================================================
     // PIMA 15740 §10 — Standard PTP Operation Codes
