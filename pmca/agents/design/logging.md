@@ -29,7 +29,7 @@ RFC 5424 的 severity 是 **0 最严重 → 7 最不严重**（数值越小越�
 **简写串 = `FACEWNID`**（编号 0→7 顺序）。两点说明：
 
 - **Emergency 用 `F` 而不是 `E`**：Emergency 与 Error 首字母都是 E，混用就失去了简写的意义。取 fatal 的首字母 `F` 作区分，这也是业界（如 Android `Log.wtf`、多数 logger）对 "最严重一级" 的惯用写法。
-- 简写是**单字母、大写、不补空格**，出现在日志行里用方括号包起来（`[E]`、`[I]`），详见 §5。
+- 简写是**单字母、大写、不补空格、不加方括号**，紧跟时间戳之后（`14:32:05 I [PTP  ] …`），详见 §5。
 
 ## 3. pmca-iptp 只用 4 级：E / W / I / D
 
@@ -75,26 +75,51 @@ public static final int LEVEL_DEBUG    = 7;   // D
 
 ## 5. 打印格式
 
+## 5.1 顺序来自 RFC 5424 的头部字段
+
+RFC 5424 报文的头部顺序是：
+
 ```
-HH:MM:SS [SRC] L message
-          ↑    ↑
-          │    └── 单字母等级：F A C E W N I D
-          └─────── 模块名，左侧对齐补到 5 字符
+<PRI> VERSION TIMESTAMP HOSTNAME APP-NAME PROCID MSGID STRUCTURED-DATA MSG
+```
+
+我们的日志行只保留其中三项，**顺序照抄**（时间在前，标识字段在后），只有严重级别的位置做过一次调整：
+
+| 我们的列 | 对应 RFC 5424 | 说明 |
+|---|---|---|
+| `HH:MM:SS` | TIMESTAMP | **简化**：RFC 用完整 ISO 8601（含日期与时区），相机一次运行不会跨天，也没有传输通道，故只留时分秒 |
+| `I` | 从 PRI 里拆出的 severity | **位置的唯一偏离**：RFC 把 severity 编码在**行首**的 `<PRI>`（facility×8+severity）里。我们不实现 PRI（无 facility、无 syslog 传输），所以把它单独拿出来、**放在时间之后**，而不是塞回行首 |
+| `[PTP  ]` | APP-NAME | 产生日志的模块。RFC 无方括号；我们加方括号+定宽 5，纯为肉眼分隔 |
+| 消息 | MSG | 自由文本 |
+
+**为什么不能把 facility 放在最前**：`<PRI>` 在行首是因为 syslog 接收端需要**机器**一眼取到 facility/severity；我们没有任何接收端，行首那个位置对人是成本最高的位置——眼睛从左往右读，第一个该看到的是"什么时候"，第二个才是"多严重"。所以：**时间 → 等级 → 模块 → 消息**。
+
+### 5.2 排版
+
+```
+HH:MM:SS L [SRC  ] message
+↑        ↑  ↑
+│        │  └── 模块名，方括号，左侧对齐补到 5 字符
+│        └───── 单字母等级：F A C E W N I D
+└────────────── 简化时间戳（HH:MM:SS，24 小时制）
 ```
 
 实例：
 
 ```
-14:32:05 [PTP  ] I OpenSession tid=42
-14:32:06 [WiFi ] E AP mode FAILED — Group create failed
-14:32:07 [WiFi ] I radio state → ENABLED
+14:32:05 I [PTP  ] OpenSession tid=42
+14:32:06 E [WiFi ] AP mode FAILED — Group create failed
+14:32:07 I [WiFi ] radio state → ENABLED
 ```
 
 规则：
 
-- 等级用 `[E]` / `[I]` 这种**方括号单字母**，不再写 `[ERROR]` / `[INFO]` 全称——每行省 3–4 个字符，在 3 寸屏上就是"能不能放下一个词"的差别。
-- `[SRC]` 固定宽度 5（`%-5s`），保证等级列垂直对齐；模块名超过 5 字符直接溢出，不截断（宁可错位也不丢信息）。
-- 时间只到秒，24 小时制，无日期——真机日志不会跨越一天还不重启。
+- 等级是**单字母、不加方括号**，不再写 `ERROR` / `INFO` 全称：每行省 3–4 个字符，在 3 寸屏上就是"能不能放下一个词"的差别。
+- **只有模块名加方括号**：`I` 是单字符、不需要框；模块名长度不一，必须框住才能定界。两列的视觉噪声都最小。
+- `[SRC]` 固定宽度 5（`%-5s`），保证消息列垂直对齐；模块名超过 5 字符直接溢出，不截断（宁可错位也不丢信息）。
+- 时间只到秒，无日期无毫秒——真机日志不会跨越一天还不重启。
+
+> 兼容性说明：早期版本行首是 `HH:MM:SS [SRC] LEVEL`（模块在前）。该顺序与 syslog 头部顺序相反，已作废；解析旧日志时注意区分。
 
 ## 6. 与既有文档的关系
 
@@ -106,4 +131,5 @@ HH:MM:SS [SRC] L message
 
 ## Change History
 
-- 2026-12-08: 初版。定义借自 RFC 5424 §6.2.1 的 8 级 severity（0–7）与 `FACEWNID` 单字母简写；声明 pmca-iptp 只用 `E/W/I/D` 四级并说明理由；`ServerEvent.format()` 由 `[ERROR]`/`[INFO]` 全称改为 `[E]`/`[I]` 单字母，`ServerLog` 只保留 4 个 emit 入口。
+- 2026-12-08: 初版。定义借自 RFC 5424 §6.2.1 的 8 级 severity（0–7）与 `FACEWNID` 单字母简写；声明 pmca-iptp 只用 `E/W/I/D` 四级并说明理由；`ServerEvent.format()` 由 `[ERROR]`/`[INFO]` 全称改为单字母。
+- 2026-12-08: **列顺序改为遵循 RFC 5424 头部顺序**。旧版是 `HH:MM:SS [SRC] LEVEL message`（facility/source 在最前），与 RFC 头部（TIMESTAMP → APP-NAME）相反；现改为 `HH:MM:SS L [SRC] message`，即时间 → 等级 → 模块 → 消息。severity 从行首 `<PRI>` 拆出后放在时间之后（我们不实现 PRI）。时间戳按 RFC 的 ISO 8601 简化到 `HH:MM:SS`。等级不再加方括号，只有模块名加。

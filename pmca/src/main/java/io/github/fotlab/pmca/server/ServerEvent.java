@@ -56,19 +56,24 @@ public final class ServerEvent {
     }
 
     /**
-     * Formats as {@code "14:32:05 [PTP  ] I OpenSession tid=42"}.
+     * Formats as {@code "14:32:05 I [PTP  ] OpenSession tid=42"}.
      *
-     * <p>Single-letter severity on purpose: "[ERROR]" costs four extra columns
-     * on a 3" LCD where a whole line is ~30 characters
+     * <p>Column order follows the RFC 5424 header order (TIMESTAMP before the
+     * identifying field), with severity pulled out of PRI and placed right after
+     * the timestamp — the whole PRI/facility concept is dropped because we have
+     * no syslog transport. Single-letter severity on purpose: "[ERROR]" costs
+     * four extra columns on a 3" LCD where a whole line is ~30 characters
      * (pmca/agents/design/logging.md §5).
      */
     public String format() {
         StringBuilder sb = new StringBuilder(64);
         java.util.Date d = new java.util.Date(timestamp);
+        // Simplified TIMESTAMP: RFC 5424 uses full ISO 8601 with offset; a camera
+        // session never spans midnight and has no transport, so HH:MM:SS is enough.
         sb.append(String.format("%02d:%02d:%02d ",
                 d.getHours(), d.getMinutes(), d.getSeconds()));
-        sb.append(String.format("%-5s ", "[" + source + "]"));
         sb.append(tag(level)).append(' ');
+        sb.append(String.format("%-5s ", "[" + source + "]"));
         sb.append(message);
         return sb.toString();
     }
