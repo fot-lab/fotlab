@@ -10,7 +10,9 @@ import java.util.List;
  *
  * <p>Every subsystem (PTP, mDNS, WiFi, DCIM, keymap) has a reference to the
  * singleton and emits events via {@link #info(String, String)},
- * {@link #warn(String, String)}, etc.
+ * {@link #warn(String, String)}, {@link #error(String, String)} and
+ * {@link #debug(String, String)} only — four of the eight RFC 5424 severities,
+ * see pmca/agents/design/logging.md.
  *
  * <p>BOUNDED STORAGE GUARANTEES — per user constraint:
  *   1. RAM buffer capped at {@link #DEFAULT_CAPACITY} entries (300). Immutable
@@ -64,7 +66,12 @@ public class ServerLog {
     }
 
     // ========================================================================
-    // Emit helpers — convenience methods for each severity
+    // Emit helpers — one per severity this app actually uses.
+    //
+    // RFC 5424 defines eight (F A C E W N I D), but pmca-iptp only emits four:
+    // E / W / I / D. There is deliberately no fatal/alert/critical/notice method
+    // — no entry point means nobody can sneak a level we never display into the
+    // ring. Rationale: pmca/agents/design/logging.md §3.
     // ========================================================================
 
     public synchronized void debug(String source, String message) {

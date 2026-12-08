@@ -10,20 +10,27 @@ package io.github.fotlab.pmca.server;
  * no Android dependencies, works fine in unit tests. Immutability is enforced
  * via final fields set once in the constructor.
  *
- * <p>Severity levels are numeric (1=DEBUG, 2=INFO, 3=WARN, 4=ERROR) to avoid
- * pulling enums into every caller — but the public {@link ServerLog} API uses
- * the named constants here.
+ * <p>Severity levels follow RFC 5424 §6.2.1 (0 = most severe, 7 = least):
+ * F/A/C/E/W/N/I/D. The numbers are the RFC numbers verbatim, so any external
+ * reader knows what a {@code 3} means. This app only ever emits E/W/I/D —
+ * see pmca/agents/design/logging.md for why the other four are defined but
+ * unused.
  */
 public final class ServerEvent {
 
-    public static final int LEVEL_DEBUG = 1;
-    public static final int LEVEL_INFO  = 2;
-    public static final int LEVEL_WARN  = 3;
-    public static final int LEVEL_ERROR = 4;
+    // RFC 5424 severity — SMALLER NUMBER = MORE SEVERE.
+    public static final int LEVEL_FATAL    = 0;   // F — not used by pmca-iptp
+    public static final int LEVEL_ALERT    = 1;   // A — not used by pmca-iptp
+    public static final int LEVEL_CRITICAL = 2;   // C — not used by pmca-iptp
+    public static final int LEVEL_ERROR    = 3;   // E
+    public static final int LEVEL_WARN     = 4;   // W
+    public static final int LEVEL_NOTICE   = 5;   // N — not used by pmca-iptp
+    public static final int LEVEL_INFO     = 6;   // I
+    public static final int LEVEL_DEBUG    = 7;   // D
 
     public final long timestamp;   // System.currentTimeMillis()
     public final String source;     // "PTP", "mDNS", "WiFi", "DCIM", "KEY", "SYS"
-    public final int level;         // LEVEL_DEBUG / INFO / WARN / ERROR
+    public final int level;         // RFC 5424 severity (see constants above)
     public final String message;    // free-form
 
     public ServerEvent(long timestamp, String source, int level, String message) {
@@ -33,20 +40,35 @@ public final class ServerEvent {
         this.message = message;
     }
 
-    /** Formats as "14:32:05 [PTP]  INFO  OpenSession tid=42 sessionId=77" */
+    /** Single-letter severity tag: F A C E W N I D. */
+    public static String tag(int level) {
+        switch (level) {
+            case LEVEL_FATAL:    return "F";
+            case LEVEL_ALERT:    return "A";
+            case LEVEL_CRITICAL: return "C";
+            case LEVEL_ERROR:    return "E";
+            case LEVEL_WARN:     return "W";
+            case LEVEL_NOTICE:   return "N";
+            case LEVEL_INFO:     return "I";
+            case LEVEL_DEBUG:    return "D";
+            default:             return "?";
+        }
+    }
+
+    /**
+     * Formats as {@code "14:32:05 [PTP  ] I OpenSession tid=42"}.
+     *
+     * <p>Single-letter severity on purpose: "[ERROR]" costs four extra columns
+     * on a 3" LCD where a whole line is ~30 characters
+     * (pmca/agents/design/logging.md §5).
+     */
     public String format() {
         StringBuilder sb = new StringBuilder(64);
         java.util.Date d = new java.util.Date(timestamp);
         sb.append(String.format("%02d:%02d:%02d ",
                 d.getHours(), d.getMinutes(), d.getSeconds()));
         sb.append(String.format("%-5s ", "[" + source + "]"));
-        switch (level) {
-            case LEVEL_DEBUG: sb.append("DEBUG "); break;
-            case LEVEL_INFO:  sb.append("INFO  "); break;
-            case LEVEL_WARN:  sb.append("WARN  "); break;
-            case LEVEL_ERROR: sb.append("ERROR "); break;
-            default:          sb.append("      "); break;
-        }
+        sb.append(tag(level)).append(' ');
         sb.append(message);
         return sb.toString();
     }
