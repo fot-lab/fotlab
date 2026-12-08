@@ -279,8 +279,12 @@ jobs:
   # RC release — every successful build produces a prerelease.
   #
   # pmca never ships a "formal" release in this workflow. Every successful
-  # (apk + spk) run publishes a prerelease tagged pmca-iptp-<timestamp>-rc. The
-  # timestamp is captured HERE, after both prior jobs have actually succeeded —
+  # (apk + spk) run publishes a prerelease. Two different strings, on purpose:
+  #   tag   — pmca-iptp-<timestamp>-rc      all lowercase (git ref convention)
+  #   title — PMCA-iPTP <timestamp>-rc      product casing, space before the
+  #                                         timestamp, "-rc" lowercase and joined
+  #                                         straight to the timestamp
+  # The timestamp is captured HERE, after both prior jobs have actually succeeded —
   # the build job writes nothing, only this stage names the release.
   # ===========================================================================
   release:
@@ -337,7 +341,10 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           files: release/assets/*
+          # Tag stays lowercase (git refs, grep-friendly); the displayed release
+          # title is the product name PMCA-iPTP, followed by a space, then the
+          # timestamp with lowercase "-rc" appended directly to it.
           tag_name: pmca-iptp-${{ env.PMCA_TS }}-rc
-          name: pmca-iptp ${{ env.PMCA_TS }} RC
+          name: PMCA-iPTP ${{ env.PMCA_TS }}-rc
           prerelease: true
           generate_release_notes: true
