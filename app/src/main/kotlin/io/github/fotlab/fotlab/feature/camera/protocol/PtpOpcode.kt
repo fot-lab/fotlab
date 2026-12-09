@@ -61,6 +61,7 @@ object PtpOpcode {
         const val NO_THUMBNAIL_PRESENT: Int = PtpStd.Response.NO_THUMBNAIL_PRESENT
         const val STORE_NOT_AVAILABLE: Int = PtpStd.Response.STORE_NOT_AVAILABLE
         const val DEVICE_BUSY: Int = PtpStd.Response.DEVICE_BUSY
+        const val SESSION_ALREADY_OPEN: Int = PtpStd.Response.SESSION_ALREADY_OPEN
         const val TRANSACTION_CANCELLED: Int = PtpStd.Response.TRANSACTION_CANCELLED
     }
 
