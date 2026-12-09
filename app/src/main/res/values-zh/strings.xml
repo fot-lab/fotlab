@@ -281,6 +281,7 @@
     <string name="camera_drawer_hint">通过 USB 或局域网发现相机，然后浏览、传输和管理文件。</string>
     <!-- screen: drawer settings -->
     <string name="camera_drawer_settings_title">发现</string>
+    <string name="camera_drawer_storages_section">存储卡</string>
     <string name="camera_setting_mdns_timeout">mDNS 超时</string>
     <string name="camera_setting_mdns_timeout_supporting">等待网络相机应答的秒数。调小可加快扫描速度。</string>
     <string name="camera_setting_keepalive">保活间隔</string>
@@ -324,8 +325,10 @@
     <string name="camera_cd_layout_mode">切换显示模式</string>
     <string name="camera_viewer_no_thumbnail">相机没有该文件的缩略图</string>
     <!-- screen: drawer tabs -->
-    <string name="camera_tab_storage">存储</string>
+    <string name="camera_tab_settings">设置</string>
     <string name="camera_tab_queue">队列</string>
+    <string name="camera_tab_storage">存储</string>
+    <string name="camera_cd_tab_settings">打开相机设置</string>
     <string name="camera_cd_tab_storage">显示相机存储</string>
     <string name="camera_cd_tab_queue">显示传输队列</string>
     <!-- screen: transfer queue -->

@@ -312,6 +312,7 @@
     <string name="camera_drawer_hint">Find cameras over USB or the local network, then browse, transfer and manage files.</string>
     <!-- screen: drawer settings -->
     <string name="camera_drawer_settings_title">Discovery</string>
+    <string name="camera_drawer_storages_section">Storages</string>
     <string name="camera_setting_mdns_timeout">mDNS timeout</string>
     <string name="camera_setting_mdns_timeout_supporting">Seconds to wait for network cameras to answer. Lower it to scan faster.</string>
     <string name="camera_setting_keepalive">Keepalive interval</string>
@@ -356,8 +357,10 @@
     <!-- screen: viewer -->
     <string name="camera_viewer_no_thumbnail">The camera has no thumbnail for this file</string>
     <!-- screen: drawer tabs -->
-    <string name="camera_tab_storage">Storage</string>
+    <string name="camera_tab_settings">Settings</string>
     <string name="camera_tab_queue">Queue</string>
+    <string name="camera_tab_storage">Storage</string>
+    <string name="camera_cd_tab_settings">Open camera settings</string>
     <string name="camera_cd_tab_storage">Show the camera storages</string>
     <string name="camera_cd_tab_queue">Show the transfer queue</string>
     <!-- screen: transfer queue -->

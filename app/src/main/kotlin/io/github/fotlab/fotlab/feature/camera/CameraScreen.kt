@@ -521,6 +521,11 @@ fun CameraScreen() {
         ListingBackStep(enabled = phase === Select) {
             listingState.exitSelection()
         },
+        // Out of the settings panel back to the storage listing. Settings has no listing
+        // state to save, just flip the view mode — parity with the queue below.
+        ListingBackStep(enabled = viewMode == CameraViewMode.SETTINGS) {
+            viewMode = CameraViewMode.STORAGE
+        },
         // Out of the queue back to the listing, before leaving the camera module itself.
         ListingBackStep(enabled = viewMode == CameraViewMode.QUEUE) {
             viewMode = CameraViewMode.STORAGE
@@ -598,14 +603,28 @@ fun CameraScreen() {
         drawerContent = {
             CameraDrawer(
                 viewMode = viewMode,
+                storages = storages,
+                selectedStorage = selectedStorage,
                 onSelectView = { selected ->
                     viewMode = selected
-                    // The drawer's tab is what moves the state machine: the queue is its own
-                    // phase, and coming back lands on browsing (or offline, if the link went).
+                    // Queue drives the listing state machine into its own phase;
+                    // settings and storage modes leave the queue phase.
                     if (selected == CameraViewMode.QUEUE) {
                         listingState.toQueue()
                     } else {
                         listingState.leaveQueue(connected)
+                    }
+                },
+                onSelectStorage = { id ->
+                    selectedStorage = id
+                    path = emptyList()
+                    scope.launch {
+                        busy = true
+                        runCatching { reloadObjects() }
+                            .onFailure { error ->
+                                errorMessage = error.message ?: error.toString()
+                            }
+                        busy = false
                     }
                 },
                 onClose = { scope.launch { drawerState.close() } },
@@ -949,31 +968,12 @@ fun CameraScreen() {
                 }
 
                 when (viewMode) {
+                    CameraViewMode.SETTINGS -> {
+                        CameraSettingsPanel()
+                    }
+
                     CameraViewMode.STORAGE -> {
                         if (connection is CameraConnectionState.Connected) {
-                            if (storages.size > 1) {
-                                LazyRow(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                                    items(storages, key = { it.id }) { storage ->
-                                        FilterChip(
-                                            selected = storage.id == selectedStorage,
-                                            onClick = {
-                                                selectedStorage = storage.id
-                                                path = emptyList()
-                                                scope.launch {
-                                                    busy = true
-                                                    runCatching { reloadObjects() }
-                                                        .onFailure { error ->
-                                                            errorMessage = error.message ?: error.toString()
-                                                        }
-                                                    busy = false
-                                                }
-                                            },
-                                            label = { Text(text = storageLabel(storage)) },
-                                        )
-                                    }
-                                }
-                            }
-
                             if (path.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -1459,10 +1459,6 @@ private fun ThumbnailImage(handle: Long, hasThumbnail: Boolean, modifier: Modifi
         )
     }
 }
-
-/** Storage label: its description when the device reports one, otherwise its id. */
-private fun storageLabel(storage: PtpStorage): String =
-    storage.description.ifBlank { storage.id.toString() }
 
 /**
  * Seam between the disconnect control and the act that ends a session.

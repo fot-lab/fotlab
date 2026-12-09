@@ -1,5 +1,8 @@
 package io.github.fotlab.fotlab.feature.camera
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,8 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.weight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cancel
@@ -28,31 +33,27 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Source
 import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.fotlab.fotlab.R
+import io.github.fotlab.fotlab.feature.camera.model.PtpStorage
 import io.github.fotlab.fotlab.filebrowser.ListingAction
 import io.github.fotlab.fotlab.filebrowser.ListingFunBar
 import io.github.fotlab.fotlab.filebrowser.ListingFunBarModel
@@ -284,18 +285,24 @@ internal fun CameraScreenFunBar(
 /**
  * The camera drawer, at 80% of the module width (`FOTLAB-UIXDES-000002` R3). Its bottom-left
  * close button shares the fun bar's height and inset so opening the drawer replaces the menu
- * icon in place (R6). Content is module-private (R5): only the view tabs, discovery/transfer
- * help and this module's own discovery settings, no app-level entries.
+ * icon in place (R6). Content is module-private (R5).
  *
- * The tabs sit at the very top of the drawer and switch the **content region**, the way the
- * library's drawer switches between its views (`FOTLAB-UIXDES-000004`): picking a tab closes
- * the drawer, so the user lands on the view they chose.
+ * Navigation is one vertical list — the same shape library and gallery use. Three fixed
+ * entries top the list: **Settings**, **Queue**, then the dynamic storage list — one row
+ * per [PtpStorage], visible even when there is only one.
+ *
+ * Unlike the old TabRow, the drawer does not embed settings content directly. The settings
+ * entry switches the main surface to [CameraViewMode.SETTINGS], the same way queue does —
+ * surface-side, drawer-side only carries a navigation row.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CameraDrawer(
     viewMode: CameraViewMode,
+    storages: List<PtpStorage>,
+    selectedStorage: Long?,
     onSelectView: (CameraViewMode) -> Unit,
+    onSelectStorage: (Long) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -304,65 +311,41 @@ internal fun CameraDrawer(
             .fillMaxHeight()
             .fillMaxWidth(0.8f),
     ) {
-        TabRow(selectedTabIndex = viewMode.ordinal) {
-            CameraViewMode.entries.forEach { entry ->
-                Tab(
-                    selected = viewMode == entry,
-                    onClick = {
-                        onSelectView(entry)
-                        onClose()
-                    },
-                    text = { Text(text = stringResource(id = entry.labelRes)) },
-                )
-            }
-        }
-
-        Text(
-            text = stringResource(id = R.string.app_nav_camera_label),
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(16.dp),
+        // ── Fixed navigation entries ────────────────────────────────────────
+        DrawerNavItem(
+            icon = Icons.Filled.Settings,
+            label = stringResource(id = R.string.camera_tab_settings),
+            contentDescription = stringResource(id = R.string.camera_cd_tab_settings),
+            selected = viewMode == CameraViewMode.SETTINGS,
+            onClick = { onSelectView(CameraViewMode.SETTINGS); onClose() },
         )
-        Text(
-            text = stringResource(id = R.string.camera_drawer_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(horizontal = 16.dp),
+        DrawerNavItem(
+            icon = Icons.Filled.MoreVert,
+            label = stringResource(id = R.string.camera_tab_queue),
+            contentDescription = stringResource(id = R.string.camera_cd_tab_queue),
+            selected = viewMode == CameraViewMode.QUEUE,
+            onClick = { onSelectView(CameraViewMode.QUEUE); onClose() },
         )
 
-        // The module's own settings: the two discovery knobs, both configurable with
-        // an unset (first install) value meaning "use the default".
-        val settings by CameraCore.settings.collectAsState()
+        // ── Dynamic storage list ─────────────────────────────────────────────
         Text(
-            text = stringResource(id = R.string.camera_drawer_settings_title),
+            text = stringResource(id = R.string.camera_drawer_storages_section),
             style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp),
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
         )
-
-        StepperSetting(
-            title = stringResource(id = R.string.camera_setting_mdns_timeout),
-            supporting = stringResource(id = R.string.camera_setting_mdns_timeout_supporting),
-            value = settings.mdnsTimeoutSeconds,
-            step = 1,
-            minimum = CameraSettings.MIN_MDNS_TIMEOUT_SECONDS,
-            maximum = CameraSettings.MAX_MDNS_TIMEOUT_SECONDS,
-            onChange = { CameraCore.setMdnsTimeoutSeconds(it) },
-        )
-
-        StepperSetting(
-            title = stringResource(id = R.string.camera_setting_keepalive),
-            supporting = stringResource(id = R.string.camera_setting_keepalive_supporting),
-            value = settings.keepaliveIntervalSeconds,
-            step = 5,
-            minimum = CameraSettings.MIN_KEEPALIVE_INTERVAL_SECONDS,
-            maximum = CameraSettings.MAX_KEEPALIVE_INTERVAL_SECONDS,
-            onChange = { CameraCore.setKeepaliveIntervalSeconds(it) },
-        )
-
-        SwitchSetting(
-            title = stringResource(id = R.string.camera_setting_ptp_std_only),
-            supporting = stringResource(id = R.string.camera_setting_ptp_std_only_supporting),
-            checked = settings.ptpStdOnly,
-            onChange = { CameraCore.setPtpStdOnly(it) },
-        )
+        storages.forEach { storage ->
+            DrawerNavItem(
+                icon = Icons.Filled.Source,
+                label = storageLabel(storage),
+                contentDescription = stringResource(id = R.string.camera_cd_tab_storage),
+                selected = viewMode == CameraViewMode.STORAGE && selectedStorage == storage.id,
+                onClick = {
+                    onSelectStorage(storage.id)
+                    onSelectView(CameraViewMode.STORAGE)
+                    onClose()
+                },
+            )
+        }
 
         Spacer(modifier = Modifier.weight(1f))
 
@@ -382,6 +365,101 @@ internal fun CameraDrawer(
         }
     }
 }
+
+/** Single drawer navigation row: icon + label, selected row tinted by the secondary container. */
+@Composable
+private fun DrawerNavItem(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (selected) {
+                    Modifier.background(MaterialTheme.colorScheme.secondaryContainer)
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Text(text = label, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/**
+ * The settings panel — the drawer's Settings tab landed on the main surface.
+ *
+ * Collects the camera module's own settings from [CameraCore] and renders the three
+ * knobs (discovery timeout, keepalive, PTP std-only). Previously these sat inside the
+ * drawer; now they are one drawer tab away from the queue and the storage list.
+ */
+@Composable
+internal fun CameraSettingsPanel() {
+    val settings by CameraCore.settings.collectAsState()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+    ) {
+        Text(
+            text = stringResource(id = R.string.camera_drawer_settings_title),
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        Text(
+            text = stringResource(id = R.string.camera_drawer_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            StepperSetting(
+                title = stringResource(id = R.string.camera_setting_mdns_timeout),
+                supporting = stringResource(id = R.string.camera_setting_mdns_timeout_supporting),
+                value = settings.mdnsTimeoutSeconds,
+                step = 1,
+                minimum = CameraSettings.MIN_MDNS_TIMEOUT_SECONDS,
+                maximum = CameraSettings.MAX_MDNS_TIMEOUT_SECONDS,
+                onChange = { CameraCore.setMdnsTimeoutSeconds(it) },
+            )
+
+            StepperSetting(
+                title = stringResource(id = R.string.camera_setting_keepalive),
+                supporting = stringResource(id = R.string.camera_setting_keepalive_supporting),
+                value = settings.keepaliveIntervalSeconds,
+                step = 5,
+                minimum = CameraSettings.MIN_KEEPALIVE_INTERVAL_SECONDS,
+                maximum = CameraSettings.MAX_KEEPALIVE_INTERVAL_SECONDS,
+                onChange = { CameraCore.setKeepaliveIntervalSeconds(it) },
+            )
+
+            SwitchSetting(
+                title = stringResource(id = R.string.camera_setting_ptp_std_only),
+                supporting = stringResource(id = R.string.camera_setting_ptp_std_only_supporting),
+                checked = settings.ptpStdOnly,
+                onChange = { CameraCore.setPtpStdOnly(it) },
+            )
+        }
+    }
+}
+
+/** Storage label: its description when the device reports one, otherwise its id. */
+private fun storageLabel(storage: PtpStorage): String =
+    storage.description.ifBlank { storage.id.toString() }
 
 /**
  * One boolean setting row: a title, a supporting line and a Switch toggle.
