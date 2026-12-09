@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.Source
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.FlipToBack
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -94,6 +93,7 @@ import io.github.fotlab.fotlab.filebrowser.ListingAction
 import io.github.fotlab.fotlab.filebrowser.ListingFunBar
 import io.github.fotlab.fotlab.filebrowser.ListingFunBarModel
 import io.github.fotlab.fotlab.filebrowser.ListingLayout
+import io.github.fotlab.fotlab.filebrowser.layoutKeyIcon
 import io.github.fotlab.fotlab.filebrowser.ListingMenuAction
 import io.github.fotlab.fotlab.filebrowser.ListingPane
 import io.github.fotlab.fotlab.filebrowser.ListingSelectionCount
@@ -269,6 +269,9 @@ fun LibraryScreen(
                         selectionModeActive = selectionModeActive,
                         selectionSize = selectedIds.size,
                         candidateIds = children.mapNotNull { it.fsNodeId },
+                        // The bar's layout key draws the glyph of the mode the screen is in, through
+                        // the one mapping shared with camera and gallery (`FOTLAB-UIXDES-000004` R9).
+                        layout = layoutMode,
                         onCycleLayout = { scope.launch { LibraryCore.cycleLayoutMode() } },
                         // Handed over un-launched: the icon owns the sweep's lifetime so its
                         // rotation can be scoped to it (R11).
@@ -563,6 +566,7 @@ private fun LibraryScreenFunBar(
     selectionModeActive: Boolean,
     selectionSize: Int,
     candidateIds: List<Long>,
+    layout: ListingLayout,
     onCycleLayout: () -> Unit,
     // Suspending, not a plain callback: the icon's rotation is scoped to this sweep, so it has to
     // be able to await the sweep's end and stop on it (`FOTLAB-UIXDES-000004` R11).
@@ -658,7 +662,7 @@ private fun LibraryScreenFunBar(
             }
             IconButton(onClick = onCycleLayout) {
                 Icon(
-                    imageVector = Icons.Filled.GridView,
+                    imageVector = layout.layoutKeyIcon,
                     contentDescription = stringResource(id = R.string.library_cd_layout_mode),
                 )
             }

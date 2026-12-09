@@ -17,7 +17,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.FlipToBack
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.RestoreFromTrash
@@ -139,6 +138,9 @@ fun RecycleBinScreen(
     var deleteForeverConfirm by remember { mutableStateOf(false) }
     var restoreConfirm by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    // The bar's layout key names the mode the bin is in; the inner lists collect the same flow, so
+    // the glyph and the content never disagree (`FOTLAB-UIXDES-000004` R9).
+    val layoutMode by source.layout.collectAsState(initial = ListingLayout.DEFAULT)
 
     fun enterSelection(id: Long) {
         selectionActive = true
@@ -180,6 +182,7 @@ fun RecycleBinScreen(
             RecycleBinFunBar(
                 selectionActive = selectionActive,
                 selectionSize = selectedIds.size,
+                layoutMode = layoutMode,
                 onOpenDrawer = onOpenDrawer,
                 onCycleLayout = onCycleLayout,
                 onRefresh = onRefresh,
@@ -314,6 +317,7 @@ fun RecycleBinScreen(
 private fun RecycleBinFunBar(
     selectionActive: Boolean,
     selectionSize: Int,
+    layoutMode: ListingLayout,
     onOpenDrawer: () -> Unit,
     onCycleLayout: () -> Unit,
     // Suspending, for the same reason as the bin screen above (R11).
@@ -378,7 +382,7 @@ private fun RecycleBinFunBar(
             }
             IconButton(onClick = onCycleLayout) {
                 Icon(
-                    imageVector = Icons.Filled.GridView,
+                    imageVector = layoutMode.layoutKeyIcon,
                     contentDescription = stringResource(id = R.string.library_cd_layout_mode),
                 )
             }

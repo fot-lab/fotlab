@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -80,8 +79,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -111,12 +108,10 @@ import io.github.fotlab.fotlab.filebrowser.ListingPane
 import io.github.fotlab.fotlab.filebrowser.ScrollTarget
 import io.github.fotlab.fotlab.filebrowser.Select
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /** One level of the folder path the user descended into. */
 private data class CameraFolder(
@@ -627,9 +622,9 @@ fun CameraScreen() {
                     drawerOpen = drawerState.isOpen,
                     queueMode = viewMode == CameraViewMode.QUEUE,
                     queueSelectionActive = queueSelection.isNotEmpty(),
-                    // The layout switch shows the current layout instead of a boolean: list, or
-                    // 1–4 columns, cycleable exactly like library and gallery.
-                    gridMode = layout.isGrid,
+                    // The layout switch shows the current layout: list, or 1–4 columns, cycleable
+                    // exactly like library and gallery, with the same glyph rule.
+                    layout = layout,
                     gridEnabled = connected && storageView,
                     // sync has a purpose in every non-queue mode: discover when idle,
                     // re-read the current folder while connected.
@@ -1454,26 +1449,24 @@ fun CameraScreen() {
 }
 
 /**
- * One thumbnail, fetched from the camera on demand.
+ * One thumbnail, taken from the camera on demand and then kept in the surface's shared cache.
  *
- * The bytes come from the device's own thumbnail command, so a cell that has never been
- * shown costs nothing; an object the device holds no thumbnail for is not asked for one.
- * The decoding happens off the main thread — a thumbnail is a full image, and decoding a
- * handful of them on the UI thread is what makes a grid stutter.
+ * The bytes come from the device's own thumbnail command, so a cell that has never been shown costs
+ * nothing; an object the device holds no thumbnail for is not asked for one. Both the picture and
+ * the fetch live in [CameraThumbnails], not in this composable: a cell that scrolls out and back
+ * keeps its image instead of issuing the command again, and the viewer opens on the very picture
+ * the cell was showing.
  */
 @Composable
 private fun ThumbnailImage(handle: Long, hasThumbnail: Boolean, modifier: Modifier = Modifier) {
-    var bitmap by remember(handle) { mutableStateOf<ImageBitmap?>(null) }
+    // Seeded from the cache, so a cell that comes back into view paints in the same frame.
+    var bitmap by remember(handle) { mutableStateOf(CameraThumbnails.peek(handle)) }
     // `hasThumbnail` is part of the key on purpose: a row starts out pending (no thumbnail
     // size known yet) and only learns it has one when its object info arrives. Keyed on the
     // handle alone the effect had already run and returned, so the fetch would never happen.
     LaunchedEffect(handle, hasThumbnail) {
         if (!hasThumbnail || bitmap != null) return@LaunchedEffect
-        val bytes = runCatching { CameraCore.thumbnail(handle) }.getOrNull() ?: return@LaunchedEffect
-        val decoded = withContext(Dispatchers.Default) {
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-        } ?: return@LaunchedEffect
-        bitmap = decoded.asImageBitmap()
+        bitmap = CameraThumbnails.load(handle)
     }
     val current = bitmap
     if (current != null) {

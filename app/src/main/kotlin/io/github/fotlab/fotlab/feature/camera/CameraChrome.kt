@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FlipToBack
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
@@ -30,7 +29,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Upload
-import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -58,7 +56,9 @@ import io.github.fotlab.fotlab.R
 import io.github.fotlab.fotlab.filebrowser.ListingAction
 import io.github.fotlab.fotlab.filebrowser.ListingFunBar
 import io.github.fotlab.fotlab.filebrowser.ListingFunBarModel
+import io.github.fotlab.fotlab.filebrowser.ListingLayout
 import io.github.fotlab.fotlab.filebrowser.ListingMenuAction
+import io.github.fotlab.fotlab.filebrowser.layoutKeyIcon
 import io.github.fotlab.fotlab.ui.SpinningSyncIcon
 
 /** Height shared by the camera fun bar and the drawer's in-place close row. */
@@ -70,7 +70,8 @@ internal val CameraScreenFunBarHeight = 64.dp
  *
  * The leading cluster carries the three affordances that are always meaningful: the drawer
  * toggle (the three-line glyph opens the drawer, the close glyph closes it again), the layout
- * switch (list ↔ thumbnail grid) and the refresh that re-reads the folder currently on screen.
+ * switch (list and 1–4 columns, the same cycle the library and gallery use) and the refresh that
+ * re-reads the folder currently on screen.
  *
  * The trailing cluster carries the overflow menu — the selection trio, shared with the
  * library — plus two slots whose glyph depends on whether anything is selected. With a
@@ -89,7 +90,9 @@ internal fun CameraScreenFunBar(
     drawerOpen: Boolean,
     queueMode: Boolean,
     queueSelectionActive: Boolean,
-    gridMode: Boolean,
+    // The current display mode, not a list/grid boolean: the key has five modes to cycle, and its
+    // glyph has to answer for the one it is in (`FOTLAB-UIXDES-000004` R9).
+    layout: ListingLayout,
     gridEnabled: Boolean,
     refreshEnabled: Boolean,
     // Whether the refresh's work is still running outside the call — the camera's listing is a
@@ -239,16 +242,11 @@ internal fun CameraScreenFunBar(
         if (!queueMode) {
             IconButton(onClick = onToggleGrid, enabled = gridEnabled) {
                 Icon(
-                    // The glyph names the layout the button switches to, the way the library's
-                    // layout switch does.
-                    imageVector = if (gridMode) Icons.Filled.ViewList else Icons.Filled.GridView,
-                    contentDescription = stringResource(
-                        id = if (gridMode) {
-                            R.string.camera_cd_layout_list
-                        } else {
-                            R.string.camera_cd_layout_grid
-                        },
-                    ),
+                    // The glyph names the layout the screen is in, through the one mapping all three
+                    // surfaces share — the camera used to draw the opposite one here, so a grid
+                    // looked like a list in its own bar.
+                    imageVector = layout.layoutKeyIcon,
+                    contentDescription = stringResource(id = R.string.camera_cd_layout_mode),
                 )
             }
 

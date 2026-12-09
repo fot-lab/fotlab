@@ -466,10 +466,13 @@ usually finishes in well under a second — so it is what tells the user the pre
   directories), or stay empty? The current Library implementation shows nothing in the title slot
   (R6) and surfaces the selection count in the leading cluster instead. **TBD.**
 - Q10 — Does the layout-toggle glyph follow the current mode (`ViewList` in detail-list mode,
-  `GridView` in any grid mode per R9/AC18), or stay the grid / 田字 glyph in every mode? The
-  current Library implementation always shows `GridView`. The refresh glyph is likewise `Sync`, not
-  `Refresh` (R1/R10) — both glyphs are interchangeable for these functions per
-  `FOTLAB-UIXDES-000005` R4. **TBD.**
+  `GridView` in any grid mode per R9/AC18), or stay the grid / 田字 glyph in every mode?
+  **Resolved 2026-12-09: it follows the current mode.** The mapping is one property of the shared
+  layout type (`filebrowser.layoutKeyIcon`), applied by library, gallery, camera and the recycle bin,
+  so a surface cannot answer differently — the camera had it inverted (grid drew the list glyph)
+  while the library drew `GridView` in every mode. Realized in `FOTLAB-UIXDES-000007` R11. The
+  second half of this question is still open: the refresh glyph is `Sync`, not `Refresh`
+  (R1/R10) — interchangeable for this function per `FOTLAB-UIXDES-000005` R4. **TBD.**
 
 Resolved and retired on 2026-09-08: Q1 (the state holder — a process-scoped object owned by
 `LibraryCore`, read by the screen with plain `remember`; now R3 and C6), Q2 (the type keeps its
@@ -550,3 +553,8 @@ their icons are fixed in R5 and recorded with their Chinese and English names in
   Modules list follow; R11's shared-icon clause is reworded because the icon is now
   `filebrowser.ListingSyncIcon` (all three listing bars, not just two). Earlier entries in this log
   keep the old name on purpose — they record what was decided then.
+- 2026-12-09 — Q10's layout half is closed in favour of R9: the layout key's glyph names the mode
+  the surface is in, through `filebrowser.layoutKeyIcon`, and all four bars (library, gallery,
+  camera, recycle bin) use that one mapping. The camera had the branches swapped — grid mode drew
+  `ViewList` — which is what made its key look unresponsive while cycling 1–4 columns. The refresh
+  glyph half of Q10 stays open.

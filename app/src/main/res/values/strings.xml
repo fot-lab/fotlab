@@ -352,8 +352,9 @@
     <string name="camera_cd_download">Download selected files to this phone</string>
     <string name="camera_cd_new_folder">Create a folder on the camera</string>
     <string name="camera_cd_refresh">Refresh this folder</string>
-    <string name="camera_cd_layout_grid">Show as thumbnails</string>
-    <string name="camera_cd_layout_list">Show as a list</string>
+    <string name="camera_cd_layout_mode">Switch display mode</string>
+    <!-- screen: viewer -->
+    <string name="camera_viewer_no_thumbnail">The camera has no thumbnail for this file</string>
     <!-- screen: drawer tabs -->
     <string name="camera_tab_storage">Storage</string>
     <string name="camera_tab_queue">Queue</string>

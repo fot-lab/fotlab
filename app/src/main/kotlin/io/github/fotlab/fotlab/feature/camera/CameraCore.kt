@@ -393,6 +393,8 @@ object CameraCore {
         active = null
         activeToken = null
         linkFailureHandled.set(false)
+        // Handles are session identities: this camera's pictures must not answer for the next one.
+        CameraThumbnails.clear()
         current.eventJob.cancel()
         withContext(Dispatchers.IO) { runCatching { current.closeAll() } }
         appContext?.let { CameraConnectionDaemon.stop(it) }
@@ -453,6 +455,8 @@ object CameraCore {
                 override fun onActiveCleared() {
                     active = null
                     activeToken = null
+                    // The link is gone, so are its handles: drop their thumbnails with it.
+                    CameraThumbnails.clear()
                 }
                 override fun onJobsCanceled() {
                     keepaliveJob?.cancel()

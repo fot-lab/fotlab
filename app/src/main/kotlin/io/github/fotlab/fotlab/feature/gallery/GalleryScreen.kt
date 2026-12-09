@@ -10,7 +10,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.FlipToBack
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -78,6 +77,7 @@ import io.github.fotlab.fotlab.filebrowser.ListingPane
 import io.github.fotlab.fotlab.filebrowser.ListingSelectionCount
 import io.github.fotlab.fotlab.filebrowser.NodeThumbnail
 import io.github.fotlab.fotlab.filebrowser.isMedia
+import io.github.fotlab.fotlab.filebrowser.layoutKeyIcon
 import io.github.fotlab.fotlab.filebrowser.toListingItem
 import kotlinx.coroutines.launch
 
@@ -143,6 +143,9 @@ fun GalleryScreen(
                         selectionModeActive = selectionModeActive,
                         selectionSize = selectedIds.size,
                         candidateIds = children.mapNotNull { it.fsNodeId },
+                        // The key's glyph follows the current mode, through the mapping shared with
+                        // library and camera (`FOTLAB-UIXDES-000004` R9).
+                        layout = layoutMode,
                         onCycleLayout = { scope.launch { GalleryCore.cycleLayoutMode() } },
                         onRefresh = { GalleryCore.refresh() },
                         onOpenDrawer = { scope.launch { drawerState.open() } },
@@ -381,6 +384,7 @@ private fun GalleryScreenFunBar(
     selectionModeActive: Boolean,
     selectionSize: Int,
     candidateIds: List<Long>,
+    layout: ListingLayout,
     onCycleLayout: () -> Unit,
     onRefresh: suspend () -> Unit,
     onOpenDrawer: () -> Unit,
@@ -455,7 +459,7 @@ private fun GalleryScreenFunBar(
             }
             IconButton(onClick = onCycleLayout) {
                 Icon(
-                    imageVector = Icons.Filled.GridView,
+                    imageVector = layout.layoutKeyIcon,
                     contentDescription = stringResource(id = R.string.library_cd_layout_mode),
                 )
             }
