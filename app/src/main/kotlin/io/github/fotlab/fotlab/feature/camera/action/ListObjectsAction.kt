@@ -7,6 +7,7 @@ import io.github.fotlab.fotlab.feature.camera.model.PtpFormats
 import io.github.fotlab.fotlab.feature.camera.model.PtpMediaFilter
 import io.github.fotlab.fotlab.feature.camera.model.PtpObject
 import io.github.fotlab.fotlab.feature.camera.model.PtpObjectInfo
+import io.github.fotlab.fotlab.feature.camera.model.PtpResponseException
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.operation.SonyContentListDecoder
 import io.github.fotlab.fotlab.feature.camera.protocol.opcode.PtpSony
@@ -15,6 +16,8 @@ import io.github.fotlab.fotlab.feature.camera.transport.DlnaEntry
 import io.github.fotlab.fotlab.feature.camera.transport.DlnaResource
 import io.github.fotlab.fotlab.feature.camera.transport.DlnaResourceSelector
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 
 /**
  * List objects by storage + parent folder + media filter.
@@ -59,6 +62,94 @@ object ListObjectsAction {
         else -> error("Unknown TransportPath: ${ctx.path}")
     }
 
+    // ── Progressive listing ─────────────────────────────────────────────
+
+    /**
+     * The same listing as [execute], emitted while it is still being assembled.
+     *
+     * The first emission carries one placeholder row per handle: the device answers the
+     * handle list in a single round trip, so the grid can take its final shape at once.
+     * Every later emission replaces the rows whose object info has arrived, in handle
+     * order, so nothing shifts under the user's finger.
+     *
+     * Only the standard PTP path streams, because its cost *is* the per-handle
+     * GetObjectInfo that waiting for the whole list hides. The paginated paths (Sony
+     * content list, Sony HTTP, DLNA) derive a row per entry from one page reply and emit
+     * the finished list once.
+     */
+    fun stream(
+        ctx: CameraActionContext,
+        storageId: Long,
+        parent: Long = PTP_PARENT_ROOT,
+        filter: PtpMediaFilter = PtpMediaFilter.ALL,
+    ): Flow<List<PtpObject>> = when {
+        ctx.path.isPtp && ctx.path != TransportPath.PTP_USB_SONY_0X92XX ->
+            streamPtpStandard(ctx, storageId, parent, filter)
+        else -> flow { emit(execute(ctx, storageId, parent, filter)) }
+    }
+
+    /**
+     * Shortest interval between two progressive emissions, in nanoseconds.
+     *
+     * Each resolved object does change the list, but repainting the grid hundreds of times
+     * to reveal one more name is wasted work. 80 ms keeps the fill visibly continuous while
+     * collapsing a fast device's replies into a handful of recompositions.
+     */
+    private const val PROGRESS_EMIT_NANOS: Long = 80_000_000L
+
+    private fun streamPtpStandard(
+        ctx: CameraActionContext,
+        storageId: Long,
+        parent: Long,
+        filter: PtpMediaFilter,
+    ): Flow<List<PtpObject>> = flow {
+        delay(ctx.profile.preListDelayUsbMs)
+        val handles = listHandles(ctx, storageId, parent)
+        if (handles.isEmpty()) {
+            emit(emptyList())
+            return@flow
+        }
+        // One slot per handle, in the order the device returned them. A slot holds a
+        // pending row or the resolved row; `null` marks a resolved row the filter rejected.
+        val slots = arrayOfNulls<PtpObject>(handles.size)
+        handles.forEachIndexed { index, handle ->
+            slots[index] = PtpObject(
+                handle = handle,
+                name = "",
+                format = PtpFormats.UNDEFINED,
+                sizeBytes = 0L,
+                pending = true,
+            )
+        }
+        emit(slots.filterNotNull())
+
+        var lastEmit = System.nanoTime()
+        handles.forEachIndexed { index, handle ->
+            val info = try {
+                ObjectInfoAction.execute(ctx, handle)
+            } catch (_: PtpResponseException) {
+                PtpObjectInfo(handle = handle)
+            }
+            val folder = info.format == PtpFormats.ASSOCIATION
+            val accepted = folder || filter == PtpMediaFilter.ALL || filter.accepts(info.format)
+            slots[index] = if (accepted) {
+                PtpObject(
+                    handle = handle, name = info.name.ifEmpty { handle.toString() },
+                    format = info.format, sizeBytes = info.sizeBytes,
+                    storageId = info.storageId, parent = info.parent,
+                    hasThumbnail = info.thumbBytes > 0,
+                )
+            } else {
+                null
+            }
+            val now = System.nanoTime()
+            if (index == handles.lastIndex || now - lastEmit >= PROGRESS_EMIT_NANOS) {
+                emit(slots.filterNotNull())
+                lastEmit = now
+            }
+        }
+    }
+
     // ── Standard PTP path (with vendor fallback from Opcodes table) ─────
 
     private suspend fun executePtpStandard(
@@ -75,7 +166,7 @@ object ListObjectsAction {
             batch.forEach { handle ->
                 val info = try {
                     ObjectInfoAction.execute(ctx, handle)
-                } catch (_: io.github.fotlab.fotlab.feature.camera.model.PtpResponseException) {
+                } catch (_: PtpResponseException) {
                     PtpObjectInfo(handle = handle)
                 }
                 val folder = info.format == PtpFormats.ASSOCIATION

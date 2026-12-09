@@ -42,7 +42,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -480,6 +482,29 @@ object CameraCore {
         parent: Long = PTP_PARENT_ROOT,
         filter: PtpMediaFilter = PtpMediaFilter.ALL,
     ) = runFileOperation { repository -> repository.objects(storageId, parent, filter) }
+
+    /**
+     * The object list while it is still being assembled.
+     *
+     * Each emission is a complete snapshot; the first one is the handle list as
+     * placeholder rows, later ones fill the resolved rows in. A dead link is routed the
+     * same way as [runFileOperation] — the session is torn down once and the collector
+     * still sees the exception instead of a silently truncated list.
+     */
+    fun objectsStream(
+        storageId: Long,
+        parent: Long = PTP_PARENT_ROOT,
+        filter: PtpMediaFilter = PtpMediaFilter.ALL,
+    ): Flow<List<PtpObject>> = flow {
+        val connection = active ?: throw IllegalStateException("No camera session is connected")
+        val token = activeToken
+        try {
+            emitAll(connection.repository.objectsStream(storageId, parent, filter))
+        } catch (error: CameraLinkException) {
+            reportLinkFailure(token, error)
+            throw error
+        }
+    }
 
     suspend fun thumbnail(handle: Long) = runFileOperation { repository -> repository.thumbnail(handle) }
 

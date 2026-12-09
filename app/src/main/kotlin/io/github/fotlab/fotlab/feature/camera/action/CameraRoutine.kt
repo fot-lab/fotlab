@@ -11,6 +11,7 @@ import io.github.fotlab.fotlab.feature.camera.profile.CameraProfile
 import io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport
 import java.io.InputStream
 import java.io.OutputStream
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -53,6 +54,18 @@ class CameraRoutine private constructor(
         filter: PtpMediaFilter = PtpMediaFilter.ALL,
         batchSize: Int = 500,
     ): List<PtpObject> = ListObjectsAction.execute(ctx, storageId, parent, filter, batchSize)
+
+    /**
+     * Progressive listing: placeholder rows first, resolved rows as they arrive.
+     *
+     * The UI collects this instead of [objects] so a folder with hundreds of objects can
+     * paint immediately instead of waiting for the last GetObjectInfo.
+     */
+    fun objectsStream(
+        storageId: Long,
+        parent: Long = PTP_PARENT_ROOT,
+        filter: PtpMediaFilter = PtpMediaFilter.ALL,
+    ): Flow<List<PtpObject>> = ListObjectsAction.stream(ctx, storageId, parent, filter)
 
     suspend fun objectInfo(handle: Long): PtpObjectInfo = ObjectInfoAction.execute(ctx, handle)
 

@@ -59,6 +59,16 @@ data class PtpObject(
     val storageId: Long = 0L,
     val parent: Long = 0L,
     val hasThumbnail: Boolean = false,
+    /**
+     * A slot reserved for a handle whose object info has not come back yet.
+     *
+     * Listing is progressive: the handle list is known long before the metadata is,
+     * because each object costs its own round trip. A pending row lets the grid take
+     * its final shape immediately and fill in place, instead of staying blank for the
+     * length of the whole listing. Rows carry `name = ""` and `format = UNDEFINED`
+     * until they resolve, so nothing may treat them as media or ask for a thumbnail.
+     */
+    val pending: Boolean = false,
 ) {
     /** Folder entries are associations, not media objects. */
     val isFolder: Boolean get() = format == PtpFormats.ASSOCIATION

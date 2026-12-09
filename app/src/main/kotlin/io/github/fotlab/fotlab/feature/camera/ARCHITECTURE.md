@@ -164,7 +164,15 @@ starts the runner when a camera is connected.
 ### File operations
 
 - List: `GetStorageIDs` (0x1004) -> `GetObjectHandles` (0x1007) ->
-  `GetObjectInfo` (0x1008) in bounded batches -> format filter -> `PtpObject`.
+  `GetObjectInfo` (0x1008) per handle -> format filter -> `PtpObject`.
+- List, progressively: the standard PTP path is exposed as a `Flow<List<PtpObject>>`, not
+  only as a suspend call. The handle list is emitted first with one `pending` row per
+  handle, and each resolved object info replaces its row in place (coalesced to at most one
+  emission per 80 ms). A folder is therefore browsable the moment the handles arrive
+  instead of after the last `GetObjectInfo` — on PTP/IP that is one round trip per object.
+  The paginated paths (Sony content list, Sony HTTP, DLNA) emit their finished list once.
+  A newer listing cancels the older stream; the screen renders pending rows as skeletons
+  and never selects or fetches thumbnails for them.
 - Browse: the listing is scoped to a parent folder. The root is parent `0`, and entering
   a folder asks for that folder's children; a device that ignores the parent argument
   answers with its whole tree, so an empty scoped listing falls back to the flat listing

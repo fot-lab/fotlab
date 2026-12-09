@@ -24,6 +24,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -63,6 +64,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
@@ -104,7 +106,9 @@ import io.github.fotlab.fotlab.feature.camera.model.TransferProgress
 import io.github.fotlab.fotlab.feature.camera.model.TransferState
 import io.github.fotlab.fotlab.feature.camera.routine.CameraConnectionState
 import io.github.fotlab.fotlab.feature.camera.routine.CameraRetryState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -178,6 +182,12 @@ fun CameraScreen() {
     var path by remember { mutableStateOf<List<CameraFolder>>(emptyList()) }
     var filter by remember { mutableStateOf(PtpMediaFilter.ALL) }
     var objects by remember { mutableStateOf<List<PtpObject>>(emptyList()) }
+    // The listing runs as a stream: the grid paints placeholder rows as soon as the
+    // handles arrive and fills them in as each object info comes back.
+    var listing by remember { mutableStateOf(false) }
+    var listingJob by remember { mutableStateOf<Job?>(null) }
+    // Identifies the newest stream; a superseded stream must not clear its successor's flag.
+    var listingToken by remember { mutableStateOf<Any?>(null) }
     var selection by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var busy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -219,11 +229,42 @@ fun CameraScreen() {
     // The link's own state, so the queue can say what is happening to the transfers in it.
     val retryState by CameraCore.retryState.collectAsState()
 
+    /**
+     * Re-reads the folder as a stream instead of waiting for the whole listing.
+     *
+     * A folder listing is one GetObjectHandles round trip followed by one GetObjectInfo per
+     * handle. On PTP/IP that is hundreds of round trips for a full DCIM folder, and awaiting
+     * all of them left the grid blank (or showing the previous folder) for seconds. The
+     * stream's first emission is the handle list as placeholder rows — the grid takes its
+     * final shape at once — and each later emission replaces the resolved rows in place, in
+     * device order, so nothing shifts.
+     *
+     * A newer call cancels the older stream. The token guards the flag: a cancelled stream's
+     * `finally` must not report the successor as finished.
+     */
     suspend fun reloadObjects() {
         val storage = selectedStorage ?: return
         val parent = path.lastOrNull()?.handle ?: PTP_PARENT_ROOT
-        objects = CameraCore.objects(storage, parent, filter)
+        val activeFilter = filter
+        listingJob?.cancel()
         selection = emptySet()
+        objects = emptyList()
+        listing = true
+        val token = Any()
+        listingToken = token
+        listingJob = scope.launch {
+            try {
+                CameraCore.objectsStream(storage, parent, activeFilter).collect { partial ->
+                    if (listingToken === token) objects = partial
+                }
+            } catch (_: CancellationException) {
+                // Superseded by a newer listing, or the screen left the composition.
+            } catch (error: Throwable) {
+                if (listingToken === token) errorMessage = error.message ?: error.toString()
+            } finally {
+                if (listingToken === token) listing = false
+            }
+        }
     }
 
     suspend fun reloadFiles() {
@@ -232,12 +273,15 @@ fun CameraScreen() {
         val storage = selectedStorage?.takeIf { id -> loaded.any { it.id == id } }
             ?: loaded.firstOrNull()?.id
         selectedStorage = storage
-        objects = if (storage != null) {
-            CameraCore.objects(storage, path.lastOrNull()?.handle ?: PTP_PARENT_ROOT, filter)
-        } else {
-            emptyList()
-        }
         selection = emptySet()
+        if (storage != null) {
+            reloadObjects()
+        } else {
+            listingJob?.cancel()
+            listingToken = null
+            listing = false
+            objects = emptyList()
+        }
     }
 
     /** Re-reads the folder on screen. The fun bar's refresh button calls this. */
@@ -462,6 +506,9 @@ fun CameraScreen() {
                 errorMessage = error.message ?: error.toString()
             }
         } else {
+            listingJob?.cancel()
+            listingToken = null
+            listing = false
             storages = emptyList()
             selectedStorage = null
             path = emptyList()
@@ -503,8 +550,9 @@ fun CameraScreen() {
     // The fun bar's storage actions only make sense while the storages are on screen.
     val storageView = viewMode == CameraViewMode.STORAGE
     val hasSelection = selection.isNotEmpty()
-    // The selection acts on the objects on screen; a folder is navigated, never selected.
-    val selectableHandles = objects.filter { !it.isFolder }.map { it.handle }
+    // The selection acts on the objects on screen; a folder is navigated, never selected,
+    // and a row whose object info has not arrived yet cannot be acted on at all.
+    val selectableHandles = objects.filter { !it.isFolder && !it.pending }.map { it.handle }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -816,6 +864,24 @@ fun CameraScreen() {
                                 }
                             }
 
+                            // The listing's own progress: how many rows have their object
+                            // info already. The grid below shows the rest as skeletons.
+                            if (listing) {
+                                val resolved = objects.count { !it.pending }
+                                Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    Text(
+                                        text = if (objects.isEmpty()) {
+                                            stringResource(id = R.string.camera_listing_preparing)
+                                        } else {
+                                            stringResource(R.string.camera_listing_progress, resolved, objects.size)
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(top = 4.dp),
+                                    )
+                                }
+                            }
+
                             if (path.isNotEmpty()) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -849,6 +915,7 @@ fun CameraScreen() {
                             if (gridMode) {
                                 ObjectGrid(
                                     objects = objects,
+                                    listing = listing,
                                     selection = selection,
                                     onToggleSelection = { handle ->
                                         selection = if (handle in selection) {
@@ -872,7 +939,7 @@ fun CameraScreen() {
                                 )
                             } else {
                                 LazyColumn(modifier = Modifier.fillMaxSize().padding(top = 8.dp)) {
-                                    if (objects.isEmpty()) {
+                                    if (objects.isEmpty() && !listing) {
                                         item {
                                             Text(
                                                 text = stringResource(id = R.string.camera_empty_files),
@@ -1281,10 +1348,15 @@ private fun ObjectRow(
         Checkbox(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = !item.pending,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = item.name,
+                text = if (item.pending) {
+                    stringResource(id = R.string.camera_listing_pending)
+                } else {
+                    item.name
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1307,16 +1379,21 @@ private fun ObjectRow(
 @Composable
 private fun ObjectGrid(
     objects: List<PtpObject>,
+    listing: Boolean,
     selection: Set<Long>,
     onToggleSelection: (Long) -> Unit,
     onOpenFolder: (PtpObject) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (objects.isEmpty()) {
-        Text(
-            text = stringResource(id = R.string.camera_empty_files),
-            style = MaterialTheme.typography.bodyMedium,
-        )
+        // While the listing is still running an empty grid means "nothing yet", not
+        // "nothing here": the progress row above already says what is happening.
+        if (!listing) {
+            Text(
+                text = stringResource(id = R.string.camera_empty_files),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
         return
     }
     LazyVerticalGrid(
@@ -1328,7 +1405,7 @@ private fun ObjectGrid(
                 Column(
                     modifier = Modifier
                         .padding(4.dp)
-                        .clickable {
+                        .clickable(enabled = !item.pending) {
                             if (item.isFolder) onOpenFolder(item) else onToggleSelection(item.handle)
                         },
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1339,24 +1416,35 @@ private fun ObjectGrid(
                             .aspectRatio(1f),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (item.isFolder) {
-                            Icon(
+                        when {
+                            // A row whose object info is still in flight: a skeleton in the
+                            // cell's final place, so the grid never reflows when the name and
+                            // thumbnail arrive.
+                            item.pending -> Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(6.dp)
+                                    .background(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = MaterialTheme.shapes.small,
+                                    ),
+                            )
+                            item.isFolder -> Icon(
                                 imageVector = Icons.Filled.Folder,
                                 contentDescription = null,
                                 modifier = Modifier.size(40.dp),
                             )
-                        } else {
-                            ThumbnailImage(handle = item.handle, hasThumbnail = item.hasThumbnail)
+                            else -> ThumbnailImage(handle = item.handle, hasThumbnail = item.hasThumbnail)
                         }
                     }
                     Text(
-                        text = item.name,
+                        text = if (item.pending) "" else item.name,
                         style = MaterialTheme.typography.bodySmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (!item.isFolder) {
+                if (!item.isFolder && !item.pending) {
                     Checkbox(
                         checked = item.handle in selection,
                         onCheckedChange = { onToggleSelection(item.handle) },
@@ -1379,7 +1467,10 @@ private fun ObjectGrid(
 @Composable
 private fun ThumbnailImage(handle: Long, hasThumbnail: Boolean) {
     var bitmap by remember(handle) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(handle) {
+    // `hasThumbnail` is part of the key on purpose: a row starts out pending (no thumbnail
+    // size known yet) and only learns it has one when its object info arrives. Keyed on the
+    // handle alone the effect had already run and returned, so the fetch would never happen.
+    LaunchedEffect(handle, hasThumbnail) {
         if (!hasThumbnail || bitmap != null) return@LaunchedEffect
         val bytes = runCatching { CameraCore.thumbnail(handle) }.getOrNull() ?: return@LaunchedEffect
         val decoded = withContext(Dispatchers.Default) {

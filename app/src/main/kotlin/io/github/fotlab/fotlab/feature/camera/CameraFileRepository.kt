@@ -22,9 +22,11 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 
 /**
@@ -52,6 +54,19 @@ class CameraFileRepository(
     ): List<PtpObject> = withContext(Dispatchers.IO) {
         routine.objects(storageId, parent, filter)
     }
+
+    /**
+     * The object list as it is being built, for a screen that renders while it loads.
+     *
+     * Emitted on [Dispatchers.IO]: the device round trips that produce each emission are
+     * blocking calls, and the collector is the UI.
+     */
+    fun objectsStream(
+        storageId: Long,
+        parent: Long,
+        filter: PtpMediaFilter = PtpMediaFilter.ALL,
+    ): Flow<List<PtpObject>> = routine.objectsStream(storageId, parent, filter)
+        .flowOn(Dispatchers.IO)
 
     suspend fun thumbnail(handle: Long): ByteArray? = withContext(Dispatchers.IO) {
         runCatching { routine.thumbnail(handle) }.getOrNull()
