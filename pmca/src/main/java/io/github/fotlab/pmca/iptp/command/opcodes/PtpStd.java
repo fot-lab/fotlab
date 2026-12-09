@@ -100,7 +100,8 @@ public final class PtpStd {
     public static final int GET_OBJECT_INFO           = 0x1008;
     /** Stream a file (START_DATA → DATA* → END_DATA → RESPONSE). */
     public static final int GET_OBJECT                = 0x1009;
-    /** Stream thumbnail — pmca returns NOT_SUPPORTED (no thumbnail data cached). */
+    /** Thumbnail of one object — the embedded JPEG of an ARW, or the Exif 1st-IFD
+     *  thumbnail of a JPEG; 0x2005 when the file carries neither. */
     public static final int GET_THUMB                 = 0x100A;
     /** Delete one object — pmca is RO-ONLY, returns NOT_SUPPORTED. */
     public static final int DELETE_OBJECT             = 0x100B;

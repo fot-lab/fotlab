@@ -16,7 +16,7 @@
 |---|---|---|
 | P1 | PTP 栈的输入是 `java.io.File`，文件可直接读取 | 成立 |
 | P2 | **PTP 栈不调用 avindex**：不使用 `AvindexStore` 任何 `ContentResolver` / `Uri` / content id 接口，也不使用 `AvindexFactory` / `AvindexContentInfo` / `AvindexContentFaceInfo` | **硬约束（本版新增）** |
-| P3 | stub 只在"把已有 JPEG 编成目标缩略图/预览"这类**纯算法**环节复用 | 硬约束（当前实现**不使用**任何 stub：JPEG 已被策略排除，ARW 只需取字节） |
+| P3 | stub 只在"把已有 JPEG 编成目标缩略图/预览"这类**纯算法**环节复用 | 硬约束（当前实现**不使用**任何 stub：ARW 与 JPG 都只需取文件自带的字节） |
 | P4 | JPEG 解码由 Android 平台 `BitmapFactory` 保证 | 无条件成立（本链路不使用解码） |
 | P5 | ARW 解码无任何保证，`OptimizedImageFactory.decodeImage` 对 ARW 的支持**不可假设** | 关键约束 |
 | P6 | ARW 是 TIFF 容器，内含 JPEG 预览，可按规范自行提取 | 格式保证，不依赖固件 |
@@ -43,14 +43,14 @@
 
 ## 3. 核心结论
 
-**一条输入，一条输出，一条内核；JPG 不在其中。**
+**一条输入，一条输出，一条内核；ARW 与 JPG 走同一个内核，差别只在 TIFF 结构的起点。**
 
 ```
 ARW 文件 ──> TIFF/IFD（含 MakerNote）──> 内嵌 JPEG 原字节 ──> PTP GetThumb
-JPG 文件 ──> 不生产缩略图，直接 0x2005（见 §4）
+JPG 文件 ──> Exif APP1 内的 TIFF/IFD ──> 1st IFD 的缩略图原字节 ──> PTP GetThumb
 ```
 
-- 本链路**只服务 ARW**。JPEG 的 `GetThumb` 请求由策略拒绝，理由是它本体已是客户端可直接拉取的成品，再产一份等于一次解码 + 一次重编码，且会引入"缩略图与本体不一致"的第二种真相。
+- 本链路**服务 ARW/SR2 与 JPEG**，两者共用同一套「IFD1 快路 + ladder」（见 [`getthumb-ladder.md`](getthumb-ladder.md) §3）。差别只有一处：ARW 的 TIFF 头是文件头（base=0），JPG 的在 Exif APP1 段内（base = APP1 payload + 6）。
 - **不重新编码、不缩放、不旋转**：内嵌 JPEG 原字节直传。`GetThumb` 无尺寸协商，尺寸由文件决定，不构成决策依据。
 - stub 纯算法（A 档）不进入本链路。ARW 解码不可假设（P5），而"从 ARW 里取出它自带的 JPEG"是可保证的，两者不是同一件事。
 
@@ -60,17 +60,19 @@ JPG 文件 ──> 不生产缩略图，直接 0x2005（见 §4）
 
 ---
 
-## 4. JPG 路径：不提供缩略图
+## 4. JPG 路径：取 Exif 自带的缩略图（2026-12-09 改判）
 
-**决策**：`GetThumb` 对 JPEG 对象返回 `OPERATION_NOT_SUPPORTED (0x2005)`，不生成、不传输。
+**决策**：`GetThumb` 对 JPEG 对象返回文件里自带的 Exif 1st-IFD 缩略图；文件没有（无 Exif APP1 / 无 1st IFD）时才返回 `OPERATION_NOT_SUPPORTED (0x2005)`。
 
 | 理由 | 说明 |
 |---|---|
-| 无增益 | JPEG 本体已经可经 `GetObject` 原样取走，客户端自己就能缩 |
-| 有代价 | 产缩略图 = 解码 + 重编码，在 2012 年前后的相机 SoC 上是纯开销 |
-| 两种真相 | 缩略图与本体可能不同步（旋转、编辑），客户端无从判断以谁为准 |
+| 代价与"自造"不同 | 取文件自带的那张只要几次 seek；"解码 + 重编码"的开销只在**自造**缩略图时存在，本链路两种容器都不编码、不解码 |
+| 不做反而更贵 | 报 0 会让 initiator 按 PIMA 15740 §5.5.2 的"图像对象应能产出缩略图"期待落空，退化成 `GetObject` 拉整图 —— 那才是真正的大开销 |
+| 无两种真相 | 只发文件自己写进去的那张，不生成新图，不存在"缩略图与本体不一致" |
 
-**此前版本的错误**：曾把平台 `android.media.ExifInterface.getThumbnail()` 列为 JPG 主路。该 API 本身可用（framework 非相机实现即此法，`framework/ImageInfo.java:203-205`），但它与"pmca 是否需要给 JPEG 提供缩略图"是两个问题 —— 前者是能力，后者是策略，本版明确选择不做。`ExifInterface` 仍用于 §7 的**元数据**读取，职责收窄。
+Exif 对缩略图的规定是**可选**（"It is optional to record thumbnails but it is recommended…", §4.5.8），所以"没有"必须如实报，不能假设每张 JPG 都有；DCF 合规的那张是 160×120 / 4:3 / 4:2:2。
+
+**为什么不用平台 `ExifInterface.getThumbnail()`**：该 API 可用（framework 非相机实现即此法，`framework/ImageInfo.java:203-205`），但本模块的提取器只依赖 `java.io`：① 与 ARW 共用同一个 TIFF 读取器，JPG 不需要第二套实现；② 提取逻辑可在 PC 上对样本目录离线跑，不绑 Android 运行时。`ExifInterface` 仍用于 §7 的**元数据**读取。
 
 ### 4.1 为什么不使用 `AvindexContentInfo.getThumbnail()`
 
@@ -83,7 +85,7 @@ JPG 文件 ──> 不生产缩略图，直接 0x2005（见 §4）
 
 ---
 
-## 5. ARW 路径：提取内嵌 JPEG
+## 5. TIFF 路径：提取内嵌 JPEG（ARW 与 JPG 共用）
 
 ### 5.1 结构
 
@@ -94,7 +96,7 @@ JPG 文件 ──> 不生产缩略图，直接 0x2005（见 §4）
 | ExifIFD → MakerNote `0xB028` | `0x0088` / `0x0089` | 另一处缩略图指针（见 `getthumb-ladder.md` §3.3） |
 | SubIFD（IFD0 的 `0x014A` 指向） | 同上 | 大预览，**本链路不使用** |
 
-**尺寸一栏不再给"典型值"**：三处位置都可能命中，实际尺寸必须从选中那张 JPEG 的 SOF 段读取。
+上表对 ARW 与 JPG 同样成立 —— JPG 的这四层都在 Exif APP1 段内的那段 TIFF 里，只是所有偏移相对那段 TIFF 的头，而不是相对文件头。**尺寸一栏不再给"典型值"**：三处位置都可能命中，实际尺寸必须从选中那张 JPEG 的 SOF 段读取。
 
 ### 5.2 提取算法要点
 
@@ -127,41 +129,47 @@ JPG 文件 ──> 不生产缩略图，直接 0x2005（见 §4）
 | `thumbnail/ThumbnailFacts.java` | ObjectInfo 用的事实值对象（formatCode / byteSize / 尺寸 / present / detail），不带负载字节 |
 | `thumbnail/ThumbnailResult.java` | 结果值对象（status / jpeg / 尺寸 / 来源 / detail） |
 | `thumbnail/JpegSofParser.java` | `looksLikeJpeg`、`readSize` —— 从 SOF 段读宽高，不解码 |
-| `thumbnail/ArwThumbnailExtractor.java` | IFD0 → IFD1 → MakerNote 的指针收集、候选校验与排序；`probe()` 只读头部，`read()` 取字节 |
-| `thumbnail/ThumbnailProvider.java` | 格式分支、阈值日志、计时、`facts()` + 缓存；PTP 栈唯一入口 |
+| `thumbnail/TiffThumbnailReader.java` | **机制（容器无关）**：IFD0 → IFD1 → MakerNote 的指针收集、候选校验与排序、`probe()`/`read()`；偏移一律相对传入的 TIFF base |
+| `thumbnail/ArwThumbnailExtractor.java` | ARW/SR2 适配层：base 恒 0 |
+| `thumbnail/JpegThumbnailExtractor.java` | JPG 适配层：SOI → APPn 段链定位 Exif APP1，取 TIFF base |
+| `thumbnail/ThumbnailProvider.java` | 格式分类（唯一来源）、阈值日志、计时、`facts()` + 缓存；PTP 栈唯一入口 |
 
-策略与机制分开：`ThumbnailProvider` 决定"给不给、怎么记日志"，`ArwThumbnailExtractor` 决定"怎么从 TIFF 里挖字节"。
+策略与机制分开：`ThumbnailProvider` 决定"给不给、怎么记日志"，`TiffThumbnailReader` 决定"怎么从 TIFF 里挖字节"，两个 `*Extractor` 只回答"这个容器的 TIFF 从哪开始"。
 
 ### 6.2 决策流程
 
 ```
 输入 (path, name, mimeType)
   │
-  ├─ 判定 JPEG ────────────────────> 0x2005（策略，§4）
-  ├─ 判定非 ARW ───────────────────> 0x2005
+  ├─ 判定其它格式 ─────────────────> 0x2005
   │
-  └─ ARW
-       ├─ ① IFD0 0x0201/0x0202
-       ├─ ② IFD1（next-IFD）
-       ├─ ③ ExifIFD → MakerNote 0xB028 → 0x0088/0x0089
+  ├─ JPG ──> 定位 Exif APP1 得 base
+  └─ ARW ──> base = 0
        │
-       ├─ 候选集合 ─> 校验（长度/范围/FFD8FF/SOF）
-       │             └─> 排序：有 SOF 优先 → 长边最短 → 阶梯顺序
+       ├─ 快路：只读 IFD1 的 0x0201/0x0202，SOF 恰为 160×120 即返回
        │
-       ├─ 有结果 ─> 原字节直传（≤1920 DEBUG / >1920 INFO / 无 SOF INFO）
-       └─ 无结果 ─> 0x2005
+       └─ 完整阶梯（未裁剪）
+            ├─ ① IFD0 0x0201/0x0202
+            ├─ ② IFD1（next-IFD）
+            ├─ ③ ExifIFD → MakerNote 0xB028 → 0x0088/0x0089
+            │
+            ├─ 候选集合 ─> 校验（长度/范围/FFD8FF/SOF）
+            │             └─> 排序：有 SOF 优先 → 长边最短 → 阶梯顺序
+            │
+            ├─ 有结果 ─> 原字节直传（≤1920 DEBUG / >1920 INFO / 无 SOF INFO）
+            └─ 无结果 ─> 0x2005
 ```
 
-同一条阶梯还服务 `GetObjectInfo`：`probe()` 走到"选中候选"为止就返回（每候选只读 ≤16 KB 头部），不取字节；`read()` 再补一次整段读。两个出口共用 `walk()` + `select()`，因此 ObjectInfo 声明的字节数与 `GetThumb` 实发字节数必然相等。
+同一条阶梯还服务 `GetObjectInfo`：`probe()` 走到"选中候选"为止就返回（每候选只读 ≤16 KB 头部），不取字节；`read()` 再补一次整段读。两个出口共用同一套选择逻辑，因此 ObjectInfo 声明的字节数与 `GetThumb` 实发字节数必然相等。
 
-ARW 走阶梯前先过一道**独立**快路：读 16 B TIFF 头，再读 IFD0 的 2 B 计数与尾部 4 B next 指针来定位 IFD1（TIFF 没有 IFD1 固定偏移，这两处省不掉），只取 IFD1 的 `0x0201/0x0202`；SOF 恰为 160×120 即命中并返回，IFD0 条目数组、ExifIFD、MakerNote 全不读。未命中则由**未裁剪的完整阶梯**从头跑：IFD0 与 IFD1 都全量扫描，IFD1 候选照常进排序。尾缀 `.jpg`/`.jpeg` 与其它格式在第 0 层就返回，不打开文件。详见 [`getthumb-ladder.md`](getthumb-ladder.md) §3。
+两种容器走阶梯前都先过一道**独立**快路：读 16 B TIFF 头，再读 IFD0 的 2 B 计数与尾部 4 B next 指针来定位 IFD1（TIFF 没有 IFD1 固定偏移，这两处省不掉），只取 IFD1 的 `0x0201/0x0202`；SOF 恰为 160×120 即命中并返回，IFD0 条目数组、ExifIFD、MakerNote 全不读。未命中则由**未裁剪的完整阶梯**从头跑：IFD0 与 IFD1 都全量扫描，IFD1 候选照常进排序。JPG 在快路之前多一步段链定位（SOI 后首段通常就是 Exif APP1），其它格式在第 0 层就返回，不打开文件。详见 [`getthumb-ladder.md`](getthumb-ladder.md) §3。
 
 ### 6.3 与 PTP 对接
 
 | opcode | 行为 |
 |---|---|
 | `GetThumb (0x100A)` | 上图的直传结果，写入数据阶段；失败 `0x2005` |
-| `GetObjectInfo (0x1008)` | 非目录对象调 `facts()`：JPG/非 ARW 写 0；ARW 探测到内嵌 JPEG 则写 `0x3801` + 真实字节数 + SOF 尺寸，探测不到写 0。与 `GetThumb` 共用同一套候选选择逻辑，size 与实发字节数必然一致。见 `getthumb-ladder.md` §8.2 |
+| `GetObjectInfo (0x1008)` | 非目录对象调 `facts()`：其它格式写 0；ARW / JPG 探测到内嵌缩略图则写 `0x3801` + 真实字节数 + SOF 尺寸，探测不到写 0。与 `GetThumb` 共用同一套选择逻辑，size 与实发字节数必然一致。见 `getthumb-ladder.md` §8.2 |
 | `GetObject (0x1009)` | 全尺寸原图，JPEG/ARW 都走原文件流 |
 
 `GetThumb` 的数据阶段是一次性的 `sendInMemoryAndRespond`（≤2 MB 上限），不占 `GetObject` 的单事务槽。
@@ -196,10 +204,10 @@ P2 排除了 `AvindexContentInfo`，元数据必须自持。分两条：
 
 | 情形 | 行为 |
 |---|---|
-| JPEG 对象 | `GetThumb` 返回 `OPERATION_NOT_SUPPORTED (0x2005)`（策略，§4） |
-| 非 ARW 的其它格式 | `OPERATION_NOT_SUPPORTED (0x2005)` |
-| ARW 无任何缩略图指针（IFD 与 MakerNote 都空） | `OPERATION_NOT_SUPPORTED (0x2005)` |
-| ARW 有指针但全部校验失败 | `OPERATION_NOT_SUPPORTED (0x2005)` |
+| JPG 无 Exif APP1 / APP1 内无 1st IFD | `GetThumb` 返回 `OPERATION_NOT_SUPPORTED (0x2005)`（"确实没有"，不是拒绝，§4） |
+| 非 ARW / 非 JPG 的其它格式 | `OPERATION_NOT_SUPPORTED (0x2005)` |
+| ARW / JPG 无任何缩略图指针（IFD 与 MakerNote 都空） | `OPERATION_NOT_SUPPORTED (0x2005)` |
+| ARW / JPG 有指针但全部校验失败 | `OPERATION_NOT_SUPPORTED (0x2005)` |
 | 有 JPEG 但 SOF 解不出尺寸 | **正常返回**原字节，INFO 记录 |
 | 长边 > 1920 | **正常返回**原字节，INFO 记录 |
 | 文件读取异常 / 畸形文件 | `OPERATION_NOT_SUPPORTED (0x2005)`，`catch Throwable` |
@@ -207,7 +215,7 @@ P2 排除了 `AvindexContentInfo`，元数据必须自持。分两条：
 
 **不要返回占位图**：客户端会把它当真实缩略图缓存。
 
-完整探针表见 [`getthumb-ladder.md`](getthumb-ladder.md) §7（P01–P28）。
+完整探针表见 [`getthumb-ladder.md`](getthumb-ladder.md) §7（P01–P35）。
 
 ---
 
@@ -232,7 +240,7 @@ P2 排除了 `AvindexContentInfo`，元数据必须自持。分两条：
 | 原因 | 说明 |
 |---|---|
 | 对 ARW 不可假设 | 用户明确否掉该假设（P5） |
-| 对 JPEG 无必要 | JPEG 已由 §4 策略拒绝，不产缩略图 |
+| 对两种容器都无必要 | 都只需取文件自带的字节，不产新图 |
 | 违反 B4 | 它的唯一出口就是重编码 |
 
 保留记录仅为将来若出现"非标准预览通道"需求时的候选方案，届时需重新过 §2 的边界裁定表。
@@ -241,7 +249,7 @@ P2 排除了 `AvindexContentInfo`，元数据必须自持。分两条：
 
 ## 12. 待实测清单
 
-缩略图相关的验证项已随实现迁移到 [`getthumb-ladder.md`](getthumb-ladder.md) §11（G1–G6：指针所在 IFD、MakerNote 基址、尺寸分布、两来源是否同段、端到端耗时、客户端接受度）。
+缩略图相关的验证项已随实现迁移到 [`getthumb-ladder.md`](getthumb-ladder.md) §11（G1–G8：指针所在 IFD、MakerNote 基址、尺寸分布、两来源是否同段、端到端耗时、客户端接受度、Sony 直出 JPG 是否带 1st IFD、APP1 内字节序）。
 
 仍在本文档范围内的两项：
 
@@ -257,7 +265,7 @@ T1 是唯一能验证提取器正确性的手段，值得在调试分支保留�
 ## 13. 与既有调研的关系
 
 - 本文上一版把 `AvindexContentInfo` / `getScreenNail` 列为 JPG 主路，**在 P2 约束下已被推翻**：两者分别属 C 档与 B 档。
-- 上一版还以 `ExifInterface.getThumbnail()` 作为 JPG 兜底，**本版按"JPEG 不提供缩略图"的策略再次推翻**（§4）；`ExifInterface` 的职责收窄到元数据（§7）。
+- 上一版还以 `ExifInterface.getThumbnail()` 作为 JPG 兜底，**上一版又按"JPEG 不提供缩略图"的策略推翻**；2026-12-09 再改判：JPG 提供缩略图，但取的是 Exif APP1 里自带的那张，走与 ARW 同一个 TIFF 读取器（§4），`ExifInterface` 仍只负责元数据（§7）。
 - 本文确立了新的边界裁定表（§2），后续任何涉及 stub 的设计都应先过这张表。
 - 保留了 [`../struct/OPENMEMORIES-AVINDEX-RAW-PAYLOAD.md`](../struct/OPENMEMORIES-AVINDEX-RAW-PAYLOAD.md) 的事实性结论（无 `getRawImage`、RAW 只能经 `_data` 路径、`_data` 单列单路径），其"以 decodeImage 为主力"的方案性建议已废弃。
 
@@ -271,3 +279,4 @@ T1 是唯一能验证提取器正确性的手段，值得在调试分支保留�
 - 2026-12-08: **§6.3 的 ObjectInfo 行修正**。原文写"`ThumbFormat`/`ThumbPixWidth`/`ThumbPixHeight` 仍为 0（逐对象解析代价过高）"——代价可以用"只读候选头部 + facts 缓存"压下去，而报 0 的后果是客户端不发 `GetThumb`（PIMA 15740 §5.5.2/§10.4.8 与实测 gating 一致）。改为：非目录对象调 `facts()` 探测，ARW 有内嵌 JPEG 则如实声明 `0x3801` + 字节数 + SOF 尺寸，与 `GetThumb` 共用选择逻辑。
 - 2026-12-08: **加入第 0 层格式路由与 IFD1 快路（性能）**。① 尾缀优先判定，`.jpg`/`.jpeg` 与其它格式直接返回，不打开文件；② ARW 先只看 IFD1，SOF 恰为 160×120（DCF *preferred*，非强制）即命中并立即返回，不读 MakerNote、不探测其它候选；③ 缺失/无 SOF/尺寸不符才落回完整阶梯。§6.2 补一段说明，细节见 `getthumb-ladder.md` §3。
 - 2026-12-08: **快路改为独立路径**。上一版把快路嵌在阶梯内部（先全量扫 IFD0 再判 160×120 提前返回），语义纠缠且仍需读 IFD0 条目数组。改为独立 `fastIfd1()`：只读 16 B 头 + IFD0 的 2 B 计数 + 4 B next 指针 + IFD1 + ≤16 KB 头部；阶梯保持未裁剪，IFD0/IFD1 都全量扫描。§6.2 说明同步更新。
+- 2026-12-09: **JPG 从"策略拒绝"改为"取 Exif 自带缩略图"，与 ARW 共用同一内核**。① §3 的单输入结论作废，改为两种容器共用「IFD1 快路 + ladder」；② §4 重写：拒绝的理由（解码 + 重编码）只对自造缩略图成立，对取文件自带的那张不成立，而报 0 会让 initiator 退化成拉整图；③ 新增 `thumbnail/TiffThumbnailReader.java`（机制，偏移相对 TIFF base）、`thumbnail/JpegThumbnailExtractor.java`（SOI → APPn → Exif APP1 → base），`ArwThumbnailExtractor` 收成 base=0 的薄适配层；④ §6.1/§6.2/§6.3、§9 失败面、§11 表格口径同步为双容器；⑤ `ThumbnailResult.UNSUPPORTED_JPEG` 删除。**未验证**：仓内无 Sony 实拍 JPG 样本，APP1 是否存在及其字节序未经实测（见 `getthumb-ladder.md` §11 G7/G8）。

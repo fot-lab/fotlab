@@ -27,23 +27,27 @@
 
 | 判定 | 判据 | 结果 |
 |---|---|---|
-| JPEG | MIME 含 `jpeg`，或扩展名 `jpg`/`jpeg` | **`OPERATION_NOT_SUPPORTED (0x2005)`**，不生成、不传输 |
-| ARW | MIME 含 `sony-arw`/`sony-sr2`，或扩展名 `arw`/`sr2` | 进入 §3 的提取阶梯 |
+| JPEG | MIME 含 `jpeg`，或扩展名 `jpg`/`jpeg` | 进入 §3 的提取阶梯；**TIFF base = Exif APP1 内那段 TIFF 的头** |
+| ARW | MIME 含 `sony-arw`/`sony-sr2`，或扩展名 `arw`/`sr2` | 进入 §3 的提取阶梯；**TIFF base = 0**（文件头即 TIFF 头） |
 | 其它 | 其余全部 | **`OPERATION_NOT_SUPPORTED (0x2005)`** |
 
-两个判定是**或**关系且 JPEG 优先：只要任一来源指向 JPEG 就拒绝。方向性理由 —— 把 ARW 误判成 JPEG 只是少给一张缩略图；把 JPEG 误判成 ARW 会去解 TIFF 头，浪费 IO 且必然失败。误判代价不对称，所以往"拒绝"一侧偏。
+两个判定是**或**关系且 JPEG 优先：只要任一来源指向 JPEG 就按 JPG 路由。方向性理由 —— 把 ARW 误判成 JPEG 只会去跳段链（几字节）然后落回阶梯失败；把 JPEG 误判成 ARW 会直接按 TIFF 读文件头，也必然失败。两者都不产出坏数据，JPEG 优先只是让最常见的容器先进它自己的定位器。
 
-**JPEG 为什么不给缩略图**：JPEG 本体已经是客户端能直接拉取的成品（`GetObject`），再产一份缩略图意味着一次解码 + 一次重编码，在 2012 年的相机 SoC 上是纯浪费，而且会引入"缩略图与本体不一致"的第二种真相。
+**为什么 JPG 也给缩略图**（2026-12-09 改判，原策略为"JPEG 一律 0x2005"）：相机直出的 JPEG，其 Exif APP1 里通常就带一张 DCF 160×120 记录，取它只要几次 seek；而报 0 会让 initiator 按 PIMA 15740 §5.5.2 的"图像对象应能产出缩略图"期待落空，退化成拉整图。原策略的理由（"再产一份等于解码 + 重编码"）只对**自造**缩略图成立，对**取文件自带的那张**不成立 —— 本链路依然不编码、不解码。
+
+**JPG 的边界**：只认 Exif APP1。没有 Exif APP1（软件导出、截图、strip 过的图）或 APP1 里没有 1st IFD 时，如实返回"无缩略图"（`0x2005`），不生成、不放占位图。
 
 ---
 
-## 3. 提取阶梯（ARW）
+## 3. 提取阶梯（ARW / JPG 共用同一套机制）
+
+两种容器的差别只有一处：**TIFF 结构在文件里的起点（base）**。ARW 的 TIFF 头就是文件头（base=0）；JPG 的是 Exif APP1 段内那段 TIFF 的头（base = APP1 payload + 6）。除此之外字节序、IFD 链、tag、MakerNote、校验与排序完全一致 —— 所以阶梯只有一份实现，base 是个参数。
 
 ```
 第 0 层（格式路由，不做任何 IO）
-  尾缀 .jpg/.jpeg ────────────────> 不处理（0x2005）
-  尾缀 .arw/.sr2 ────────────────> 进入下面
-  其它 ─────────────────────────> 不处理（0x2005）
+  尾缀 .jpg/.jpeg ──> SOI → APPn 段链 → 找 Exif APP1（"Exif\0\0"）→ 得 base
+  尾缀 .arw/.sr2 ──> base = 0
+  其它 ─────────────> 不处理（0x2005）
 
 第 1 层（独立快路，命中即返回；不是阶梯的一段）
   读 16B TIFF 头 → 读 IFD0 的 2B 计数 → 读 IFD0 尾部的 4B next 指针 → 定位 IFD1
@@ -61,17 +65,20 @@
 ①②③ 全部落空 ──> OPERATION_NOT_SUPPORTED (0x2005)
 ```
 
+**所有偏移都相对 base**。这是"一份实现服务两种容器"的关键：`readAt()` 只在最后一跳加上 base，IFD 读取、指针校验、候选范围检查全在相对坐标里做。代价是一处诚实声明 —— 若某机型的 MakerNote 把缩略图偏移写成**文件绝对偏移**，在 base≠0 的容器（JPG）里它会偏 base 个字节，于是首三字节不是 `FF D8 FF`，被校验丢弃。宁可漏一张，也不产出错字节。
+
 **快路与阶梯是两条独立路径，不是"阶梯的前两段"**：快路自带一次精简探测（只碰 IFD0 的计数与尾指针，不碰它的条目数组），命中就 `return`，根本不会进入阶梯；未命中则由阶梯从头完整扫描，**IFD0 与 IFD1 在阶梯里都是全量扫描，没有被短路或降级**——IFD1 那个候选依旧进候选集合、依旧参与校验与排序。所以快路只影响"什么时候提前结束"，不影响"最终能选出什么"。
 
 **IFD0 在快路里为什么无法完全跳过**：TIFF 没有 IFD1 的固定偏移，它的地址只存在于 IFD0 尾部那 4 字节 next 指针里，而要定位那 4 字节必须先知道 IFD0 的条目数（头部 2 字节）。因此快路至少要碰 IFD0 的**帧**（2B + 4B）；能省掉的是它的**内容**——条目数组（ARW 上通常 40–60 条、数百字节）与标签扫描，这部分完全挪进第 2 层。
 
-**为什么要第 1 层**：`GetObjectInfo` 是逐对象调用，完整阶梯要读 TIFF 头 + 两个 IFD 的全部条目 + ExifIFD + MakerNote（≤64 KB）+ 每个候选的头部。而这一代机型上 IFD1 通常就挂 DCF 那块 160×120，所以先用"最便宜、最常见的那一个"试探，命中即返回。
+**为什么要第 1 层**：`GetObjectInfo` 是逐对象调用，完整阶梯要读 TIFF 头 + 两个 IFD 的全部条目 + ExifIFD + MakerNote（≤64 KB）+ 每个候选的头部。而这一代机型上 IFD1 通常就挂 DCF 那块 160×120，所以先用"最便宜、最常见的那一个"试探，命中即返回。JPG 在快路之前多一小段成本：SOI 之后的首段通常就是 Exif APP1，定位 base 只要 2–3 次 ≤8 B 的读；命中后与 ARW 一样不再往下走。
 
 **成本账**：
 
 | 情形 | 读操作 |
 |---|---|
-| 快路命中 | 16 B 头 + 2 B 计数 + 4 B next + IFD1 条目 + 1 次 ≤16 KB |
+| 快路命中（ARW） | 16 B 头 + 2 B 计数 + 4 B next + IFD1 条目 + 1 次 ≤16 KB |
+| 快路命中（JPG） | 上述 + 段链定位（SOI + 每段 2 B 标记 + 2 B 长度 + 6 B 标识） |
 | 快路未命中 | 上述 + 完整阶梯（多读一次 16 B 头与 IFD1 条目，可忽略） |
 
 **160×120 是"快路判据"，不是"缩略图规格"**：DCF v1.0 的 "160 x 120 pixel image record with a 4:3 aspect ratio" 是 *preferred*（PIMA 15740 §6.1.1 转述），不是强制。因此尺寸不匹配**绝不等于**没有缩略图——只是说明这条快路不适用，必须回到完整阶梯（§5 的"尺寸只读不假设"仍然成立；1616×1080 的 IFD1 缩略图照样会被阶梯排序选中并原样传输）。
@@ -188,10 +195,11 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 
 | # | 位置 | 级别 | 消息要点 | 排查用途 |
 |---|---|---|---|---|
-| P01 | 格式判定 = JPEG | INFO | `JPEG — thumbnail request answered with 0x2005 by policy` | 确认拒绝是自己主动的，不是提取失败 |
+| P01 | JPG：定位 Exif APP1 | INFO | `<name>: Exif APP1 at N, TIFF base M (P B payload)` | 确认 base 取对了；段链扫描的唯一成功出口 |
 | P02 | 格式判定 = 其它 | INFO | `format not covered (mime=…) — 0x2005` | 发现意外格式（如 DNG） |
 | P03 | 文件不可读 | INFO | `file missing or unreadable at <path>` | 目录列举后文件被删/权限问题 |
-| P04 | 非 TIFF 容器 | INFO | `no TIFF byte-order mark (xxxx)` | 扩展名是 .arw 但内容不是 |
+| P04 | 非 TIFF 容器 | INFO | `no TIFF byte-order mark at <base> (xxxx)` | 扩展名是 .arw/.jpg 但内容不是 |
+| P04a | JPG：无 Exif APP1 | INFO | `reached SOS/EOI at N before any Exif APP1` / `no SOI — not a JPEG stream` / `marker chain broken at N` | 软件导出、截图、strip 过的 JPG；这是"确实没有"，不是提取失败 |
 | P05 | TIFF magic ≠ 42 | INFO | `TIFF magic N != 42` | 文件头损坏 |
 | P06 | IFD0 偏移越界 | INFO | `IFD0 offset N outside file` | 截断文件 |
 | P07 | IFD0 不可读 | INFO | `IFD0 at N unreadable` | 条目数不合理（>512）或读失败 |
@@ -217,12 +225,12 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | P27 | PTP 层：handle 无效 | WARN | `GetThumb handle=N not in catalog / is a directory` | 客户端传错 handle |
 | P28 | PTP 层：成功发送 | DEBUG | `GetThumb '<name>' NB <detail> WxH` | 与 P23–P25 对齐 |
 | P29 | ObjectInfo 探测命中缓存 | DEBUG | `<name>: thumb facts from cache — <facts>` | 缓存是否生效 |
-| P30 | ObjectInfo：ARW 有缩略图 | DEBUG | `<name>: ObjectInfo thumb NB WxH from <src>/<where> (Tms)` | 客户端应当据此发 GetThumb |
-| P31 | ObjectInfo：ARW 无缩略图 | INFO | `<name>: ObjectInfo claims no thumbnail — <reason> (Tms)` | 与"客户端没问"区分开 |
-| P32 | ObjectInfo：JPG / 非 ARW | DEBUG | `<name>: jpeg — ObjectInfo claims no thumbnail (policy)` / `format not covered` | 策略性为 0，非异常 |
+| P30 | ObjectInfo：ARW / JPG 有缩略图 | DEBUG | `<name>: ObjectInfo thumb NB WxH from <src>/<where> (Tms)` | 客户端应当据此发 GetThumb |
+| P31 | ObjectInfo：ARW / JPG 无缩略图 | INFO | `<name>: ObjectInfo claims no thumbnail — <reason> (Tms)` | 与"客户端没问"区分开 |
+| P32 | ObjectInfo：非 ARW / 非 JPG | DEBUG | `<name>: format not covered (mime=…) — ObjectInfo claims none` | 未覆盖格式，非异常 |
 | P33 | ObjectInfo：文件不可读 | INFO | `<name>: unreadable at <path> — ObjectInfo claims no thumbnail` | 权限/挂载问题 |
-| P34 | 快路命中 IFD1 160×120 | DEBUG | `<name>: IFD1 fast hit 160x120 len=N — IFD0 entries and MakerNote not read` | 常态；出现即说明阶梯没跑 |
-| P35 | 快路未命中（各类原因） | DEBUG | `no IFD1 pointer` / `IFD1 has no 0x0201/0x0202` / `IFD1 thumb WxH is not 160x120` / `no parsable SOF` — 均以 `— full ladder will run` 结尾 | 正常分支，非异常 |
+| P34 | 快路命中 IFD1 160×120（ARW 与 JPG 共用） | DEBUG | `<name>: IFD1 fast hit 160x120 len=N — IFD0 entries and MakerNote not read` | 常态；出现即说明阶梯没跑 |
+| P35 | 快路未命中（各类原因，ARW 与 JPG 共用） | DEBUG | `no IFD1 pointer` / `IFD1 has no 0x0201/0x0202` / `IFD1 thumb WxH is not 160x120` / `no parsable SOF` — 均以 `— full ladder will run` 结尾 | 正常分支，非异常 |
 
 **两级可读性设计**：DEBUG 面向"我在调这个功能"，能看到每个候选与每次探测；INFO 面向"现场用户报了个问题"，只看异常路径和结果，不会刷屏。
 
@@ -235,10 +243,12 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | `thumbnail/ThumbnailFacts.java` | ObjectInfo 用的"事实"值对象：formatCode / byteSize / width / height / present / detail（**不带字节**） | 数据 |
 | `thumbnail/ThumbnailResult.java` | 结果值对象：status / jpeg / width / height / dimsFromSof / source / detail | 数据 |
 | `thumbnail/JpegSofParser.java` | `looksLikeJpeg(byte[])`、`readSize(byte[])` —— 纯字节算术 | 工具 |
-| `thumbnail/ArwThumbnailExtractor.java` | `openTiff()`（16 B 头）、`ifd1Pointer()`（2 B 计数 + 4 B next）、`fastIfd1()`（独立快路）、`walk()`（完整阶梯）→ `probe()` / `read()` | 机制 |
-| `thumbnail/ThumbnailProvider.java` | 格式分支、阈值日志、计时、`facts()` 缓存；**PTP 栈唯一需要知道的类** | 入口 |
+| `thumbnail/TiffThumbnailReader.java` | **机制（容器无关）**：`open()`（16 B 头 + base）、`ifd1Pointer()`（2 B 计数 + 4 B next）、`fastIfd1()`（独立快路）、`walk()`（完整阶梯）、`select()`（校验与排序）、`readIfd()`/`scanMakerNote()`；对外的 `probe()` / `read()` 以「`BaseLocator` + File」为参数，全部偏移相对 base | 机制 |
+| `thumbnail/ArwThumbnailExtractor.java` | ARW/SR2 适配层：`BaseLocator` 恒返回 0，其余全部转交 `TiffThumbnailReader` | 入口（ARW） |
+| `thumbnail/JpegThumbnailExtractor.java` | JPG 适配层：SOI → APPn 段链 → Exif APP1，取 TIFF base 后转交 `TiffThumbnailReader` | 入口（JPG） |
+| `thumbnail/ThumbnailProvider.java` | 格式分类（唯一来源）、阈值日志、计时、`facts()` 缓存；**PTP 栈唯一需要知道的类** | 入口 |
 
-分层意图：`ThumbnailProvider` 放**策略**（什么格式给不给、什么尺寸记什么级别），`ArwThumbnailExtractor` 放**机制**（怎么从 TIFF 里挖出字节）。策略变更不需要动解析器，反之亦然。
+分层意图：`ThumbnailProvider` 放**策略**（什么格式给不给、什么尺寸记什么级别），`TiffThumbnailReader` 放**机制**（怎么从 TIFF 里挖出字节），两个 `*Extractor` 只回答"这个容器的 TIFF 从哪开始"。策略变更不需要动解析器，新增容器也不需要动解析器 —— 只加一个 `BaseLocator`。
 
 ### 8.1 PTP 对接
 
@@ -267,8 +277,8 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 
 | 出口 | 用途 | 代价 |
 |---|---|---|
-| `ArwThumbnailExtractor.probe()` | 回答"有没有、多大、多少像素" | TIFF 头 + IFD0/IFD1 + ExifIFD + MakerNote(≤64 KB) + 每候选 ≤16 KB 头部读 |
-| `ArwThumbnailExtractor.read()` | 回答"给我字节" | 上面那些 + 选中候选的一次整段读（≤2 MB） |
+| `TiffThumbnailReader.probe()`（经 ARW / JPG 适配层） | 回答"有没有、多大、多少像素" | 容器头（JPG 含段链）+ IFD0/IFD1 + ExifIFD + MakerNote(≤64 KB) + 每候选 ≤16 KB 头部读 |
+| `TiffThumbnailReader.read()`（经 ARW / JPG 适配层） | 回答"给我字节" | 上面那些 + 选中候选的一次整段读（≤2 MB） |
 
 两者走**完全相同的** `walk()`（阶梯）与 `select()`（校验与排序），因此 `ObjectInfo` 报的 `ThumbCompressedSize` 与 `GetThumb` 实际发出的字节数**必然相等**。这一点不能打折：客户端会按 dataset 里的长度预分配/校验，若声明 30 KB 实际发 8 KB，行为取决于客户端实现，属于自找的兼容性问题。
 
@@ -279,10 +289,10 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | 时机 | 行为 |
 |---|---|
 | `GetObjectHandles` | 不探测。列 500 个文件不产生任何文件读 |
-| `GetObjectInfo`（每个对象一次） | JPG → 直接 `NONE`（策略：JPEG 不提供缩略图）；非 ARW → `NONE`；ARW → `probe()` |
+| `GetObjectInfo`（每个对象一次） | JPG → `probe()`（先定位 Exif APP1）；ARW → `probe()`；其它格式 → `NONE` |
 | 重复 `GetObjectInfo` | 命中缓存，键为 `path`，失效条件 `(lastModified, length)`；上限 512 条，access-order，淘汰最久未用 |
 
-**"没有"也要如实说。** ARW 探测失败（无 IFD 指针 / MakerNote 也无 / 全部候选校验不过 / 读失败）时返回 `ThumbnailFacts.absent(reason)`，ObjectInfo 写 0——此时 `GetThumb` 也会返回 `0x2005`，两条路径结论一致。日志上区分得很清楚：`GetObjectInfo claims no thumbnail — <reason>`（INFO）说明"我们查过了，确实没有"；如果连这条日志都没有，说明客户端根本没问——这两种现场完全不同，不能混。
+**"没有"也要如实说。** ARW 或 JPG 探测失败（无 IFD 指针 / MakerNote 也无 / 全部候选校验不过 / 读失败 / JPG 没有 Exif APP1）时返回 `ThumbnailFacts.absent(reason)`，ObjectInfo 写 0——此时 `GetThumb` 也会返回 `0x2005`，两条路径结论一致。日志上区分得很清楚：`GetObjectInfo claims no thumbnail — <reason>`（INFO）说明"我们查过了，确实没有"；如果连这条日志都没有，说明客户端根本没问——这两种现场完全不同，不能混。
 
 **未动的字段。** `ImagePixWidth` / `ImagePixHeight` / `ImageBitDepth`（offset 26/30/34）仍为 0：那需要解析图像本体（ARW 主 IFD 的 `0x0100/0x0101`，或 JPEG 的 SOF），与本模块"只挖缩略图"的边界无关，属独立改动。
 
@@ -314,16 +324,15 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 |---|---|---|
 | handle 不在 catalog / 是目录 | `INVALID_OBJECT_HANDLE (0x2009)` | WARN (P27) |
 | 参数缺失 | `PARAMETER_NOT_SUPPORTED (0x201C)` | —（与其它 opcode 一致） |
-| JPEG | `OPERATION_NOT_SUPPORTED` | INFO (P01) |
-| 其它格式 | `OPERATION_NOT_SUPPORTED` | INFO (P02) |
-| ARW 无 IFD 指针且无 MakerNote | `OPERATION_NOT_SUPPORTED` | INFO (P11/P16/P19/P26) |
-| ARW 有指针但全部校验失败 | `OPERATION_NOT_SUPPORTED` | INFO (P20/P26) |
+| 其它格式（非 ARW / 非 JPG） | `OPERATION_NOT_SUPPORTED` | INFO (P02) |
+| JPG 无 Exif APP1 / 无 1st IFD | `OPERATION_NOT_SUPPORTED` | INFO (P04a/P11/P26) |
+| ARW/JPG 有指针但全部校验失败 | `OPERATION_NOT_SUPPORTED` | INFO (P20/P26) |
 | 读取异常 / 畸形文件 | `OPERATION_NOT_SUPPORTED` | INFO（catch `Throwable`，绝不让命令线程崩） |
 | SOF 解析不到但有 JPEG | **OK**，原字节 | INFO (P22/P25) |
 | 长边 > 1920 | **OK**，原字节 | INFO (P24) |
-| `GetObjectInfo`：JPG / 非 ARW | dataset 写 0 | DEBUG |
-| `GetObjectInfo`：ARW 探测成功 | dataset 写 `0x3801` + 真实字节数 + SOF 尺寸 | DEBUG |
-| `GetObjectInfo`：ARW 探测失败 | dataset 写 0，`GetThumb` 同样 `0x2005` | INFO（带原因） |
+| `GetObjectInfo`：其它格式 | dataset 写 0 | DEBUG (P32) |
+| `GetObjectInfo`：ARW / JPG 探测成功 | dataset 写 `0x3801` + 真实字节数 + SOF 尺寸 | DEBUG (P30) |
+| `GetObjectInfo`：ARW / JPG 探测失败 | dataset 写 0，`GetThumb` 同样 `0x2005` | INFO（带原因，P31） |
 
 数据阶段先行、`COMMAND_RESPONSE` 后行，顺序与既有 `sendInMemoryAndRespond` 一致（CIPA DC-X005 Figure 14）。
 
@@ -339,8 +348,10 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | G4 | 同一文件 IFD 与 MakerNote 是否指向同一段字节 | 两候选 offset 是否相等 |
 | G5 | `GetThumb` 端到端耗时 | P23–P26 的 `Tms` |
 | G6 | 真实客户端（Imaging Edge / 系统相册导入）是否接受非 160×120 的缩略图 | 客户端实测 |
+| G7 | Sony 直出 JPG 是否普遍带 Exif APP1 的 1st IFD 160×120 | P01 出现率 + P34 命中率 |
+| G8 | JPG 的 APP1 内 TIFF 是 `II` 还是 `MM` 字节序，是否与 ARW 一致 | P01 的 base 日志 + P34/P35 分布 |
 
-G1–G4 可在 PC 上对样本目录离线跑（提取器只依赖 `java.io`），不依赖真机。
+G1–G4、G7–G8 可在 PC 上对样本目录离线跑（提取器只依赖 `java.io`），不依赖真机。
 
 ---
 
@@ -350,3 +361,4 @@ G1–G4 可在 PC 上对样本目录离线跑（提取器只依赖 `java.io`）�
 - 2026-12-08: 新增 §8.2，接通 ObjectInfo 链路。原 §8 断言"`ThumbFormat`/`ThumbPixWidth`/`ThumbPixHeight` 仍填 0，客户端按句柄直接问即可"——该断言与 PIMA 15740 §5.5.2/§10.4.8 冲突，且与实测客户端行为冲突（客户端读 offset 14 的 `ThumbCompressedSize`，为 0 就不发 `GetThumb`）。改为：`GetObjectHandles` 不探测，`GetObjectInfo` 对非目录对象调 `ThumbnailProvider.facts()`，按 jpg / arw-ifd / 其它分支；`ArwThumbnailExtractor` 拆成 `probe()`（≤16 KB 头部读）与 `read()`（取字节）共用同一套 `walk()`+`select()`，保证声明的 size 与实发字节数相等；新增按 `path + (mtime, length)` 失效的 512 条 facts 缓存；新增 P29–P33 探针。
 - 2026-12-08: **新增第 0 层格式路由与第 1 层 IFD1 快路（性能）**。原实现每次 ARW 都走完整阶梯：TIFF 头 + IFD0 + IFD1 + ExifIFD + MakerNote(≤64 KB) + 每候选头部读，对逐对象的 `GetObjectInfo` 偏重。改为：① 尾缀优先（`.jpg`/`.jpeg` 与其它格式直接返回，不开文件；`.arw`/`.sr2` 才进入）；② ARW 先只看 IFD1 的 `0x0201/0x0202`，读 ≤16 KB 头，SOF 恰为 160×120（DCF *preferred*，非强制）即命中并**立刻返回**——MakerNote 不读、其它候选不探测；③ 只有 IFD1 缺失、无 SOF、或尺寸不是 160×120 时才落回完整阶梯，且该候选仍在排序集合里。`probe()` 与 `read()` 共用同一个 `walk.fastCand`，size 一致性不变。新增 P34/P35 探针（均 DEBUG，避免刷屏）。
 - 2026-12-08: **快路改为独立路径，不再是阶梯的一段；阶梯恢复为未裁剪的完整扫描**。上一版把快路嵌在 `walk()` 的 IFD1 之后（先 `scanIfd(ifd0)` 全量扫、再判 160×120 提前 `return`），导致"命中"与"完整扫描"语义纠缠、且延迟返回仍需读 IFD0 条目数组。改为：① 新增 `openTiff()` 只解析 16 B 头（字节序 / magic / IFD0 偏移），由快路与阶梯共用，头只读一次；② 新增 `ifd1Pointer()`，只读 IFD0 的 2 B 条目计数与尾部 4 B next 指针——TIFF 没有 IFD1 的固定偏移，这两处是定位 IFD1 的最小代价，IFD0 的条目数组与标签扫描因此完全移出快路；③ 新增独立入口 `fastIfd1()`，命中直接返回 `Candidate`，`read()`/`probe()` 在进入阶梯前调用它，二者共用同一结果以保证 size 一致；④ `walk()` 签名改为接收 `TiffHeader`，内部仍是"IFD0 全量扫描 → IFD1 全量扫描 → ExifIFD → MakerNote"，`Walk.fastCand`/`tryFastIfd1` 删除。口径明确为：快路只决定"何时提前结束"，不改变"最终能选出什么"。
+- 2026-12-09: **JPG 接入真实动作，与 ARW 共用同一套「快路 + ladder」；机制抽成独立文件**。① 容器无关化：新增 `thumbnail/TiffThumbnailReader.java`，把 `openTiff`/`ifd1Pointer`/`fastIfd1`/`walk`/`select`/`readIfd`/`scanMakerNote` 全部迁入，所有偏移改为**相对 TIFF base**；`read()`/`probe()` 以 `BaseLocator` 为参数，文件打开/关闭/异常兜底也收敛到一处。② 新增 `thumbnail/JpegThumbnailExtractor.java`：SOI → APPn 段链（遇 SOS/EOI 即止，跳过 XMP 等非 Exif APP1）找到 `Exif\0\0` 之后的 TIFF 头得 base，再交给共享读取器 —— JPG 的提取逻辑不是第二份实现。③ `ArwThumbnailExtractor` 收成薄适配层（base 恒 0）。④ 策略改判：`ThumbnailProvider` 不再对 JPEG 直接 `0x2005` / `NONE`，`getThumbnail()` 与 `facts()` 共用同一个 `classify()`，JPG 与 ARW 一样先快路后 ladder，`ThumbCompressedSize` 报真实值。⑤ `ThumbnailResult.UNSUPPORTED_JPEG` 删除（语义已不存在）。⑥ 探针：P01 改为「Exif APP1 定位成功」，新增 P04a（无 Exif APP1 的三种成因），P30/P31/P32/P34/P35 口径改为覆盖两种容器；新增待实测 G7/G8。**未验证项**：仓内仍无 Sony 实拍 JPG 样本，P01/P34 的真实出现率与 APP1 内字节序未经实测；JPG 的 MakerNote 若写文件绝对偏移会被 base 错开、由 `FF D8 FF` 校验丢弃（漏一张，不出错字节）。

@@ -83,8 +83,8 @@ public final class ObjectInfoBuilder {
      * thumbnail is not a harmless "we are shy" signal: per PIMA 15740 §5.5.2 that
      * value means "non-image object", and per §10.4.8 the initiator decides whether
      * to issue {@code GetThumb} from this dataset. A zero here means the request is
-     * never made. Hence a probed ARW reports its real JPEG thumbnail, and only a
-     * genuinely thumbnail-less object reports 0.
+     * never made. Hence a probed ARW or JPEG reports its real embedded thumbnail,
+     * and only a genuinely thumbnail-less object reports 0.
      *
      * @param storageId       storage identifier (pmca uses 0x00010001)
      * @param parentHandle    handle of the parent directory (from PtpObjectCatalog)

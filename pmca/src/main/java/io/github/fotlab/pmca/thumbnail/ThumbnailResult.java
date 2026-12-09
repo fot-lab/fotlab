@@ -12,16 +12,22 @@ public final class ThumbnailResult {
 
     /** A JPEG payload is available; {@link #jpeg} is non-null. */
     public static final int OK = 0;
-    /** ObjectHandle's file is a JPEG — by policy pmca does not serve thumbnails for JPEG. */
-    public static final int UNSUPPORTED_JPEG = 1;
+    // 1 was UNSUPPORTED_JPEG, retired 2026-12-09 when JPEG objects began being
+    // served from their own Exif thumbnail. The value is deliberately not reused.
     /** Not a format this module handles at all (PNG/TIFF/DNG/MP4/…). */
     public static final int UNSUPPORTED_FORMAT = 2;
-    /** ARW, but neither the standard IFD nor the MakerNote yielded a usable thumbnail. */
+    /**
+     * A served container (ARW/SR2, or JPEG) that yielded no usable thumbnail:
+     * neither the standard IFD nor the MakerNote had one, or — for JPEG — the file
+     * has no Exif APP1 with a 1st IFD.
+     */
     public static final int NO_THUMBNAIL = 3;
     /** The file could not be read / is not a TIFF container. */
     public static final int IO_ERROR = 4;
 
-    /** Thumbnail pointer came from IFD0/IFD1's standard 0x0201/0x0202 pair. */
+    /** Thumbnail pointer came from the standard 0x0201/0x0202 pair in IFD0/IFD1.
+     *  The containing TIFF structure is the file itself for ARW, and the Exif APP1
+     *  segment for JPEG. */
     public static final String SOURCE_IFD = "ifd";
     /** Thumbnail pointer came from Sony MakerNote 0xB028 / 0x0088+0x0089. */
     public static final String SOURCE_MAKERNOTE = "makernote";

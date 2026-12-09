@@ -23,7 +23,7 @@ public final class ThumbnailFacts {
     /** PTP ObjectFormatCode for a JPEG stream (PIMA 15740 Appendix D, 0x3801). */
     public static final int PTP_FORMAT_JPEG = 0x3801;
 
-    /** The "no printable thumbnail" answer — used for JPEGs, folders, unknowns. */
+    /** The "no printable thumbnail" answer — used for folders, other formats, unknowns. */
     public static final ThumbnailFacts NONE =
             new ThumbnailFacts(false, 0, 0, 0, 0, "none");
 

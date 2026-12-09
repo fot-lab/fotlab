@@ -9,20 +9,24 @@ import io.github.fotlab.pmca.server.ServerLog;
 /**
  * Entry point of the thumbnail module — the only class the PTP stack needs to
  * know about. It applies the format policy and the size-threshold logging, then
- * delegates the actual extraction to {@link ArwThumbnailExtractor}.
+ * delegates the actual extraction to {@link ArwThumbnailExtractor} or
+ * {@link JpegThumbnailExtractor}, which share one mechanism
+ * ({@link TiffThumbnailReader}).
  *
- * <h3>Format policy (deliberate, not a limitation of the extractor)</h3>
+ * <h3>Format policy</h3>
  * <table>
  *   <tr><th>Object</th><th>GetThumb answer</th><th>Why</th></tr>
- *   <tr><td>JPEG</td><td>{@code OPERATION_NOT_SUPPORTED}</td>
- *       <td>a JPEG's own pixels are already small enough for a client to pull
- *           directly; producing a second encoding of it buys nothing and costs
- *           a decode + re-encode on a 2012-era camera SoC</td></tr>
+ *   <tr><td>JPEG</td><td>embedded Exif 1st-IFD thumbnail, verbatim</td>
+ *       <td>a camera JPEG normally carries a DCF 160×120 record inside its Exif
+ *           APP1; serving it costs a few seeks, while answering 0x2005 leaves the
+ *           initiator to pull the full frame (PIMA 15740 §5.5.2)</td></tr>
  *   <tr><td>ARW</td><td>embedded JPEG, verbatim</td>
  *       <td>the only form of the image obtainable cheaply</td></tr>
  *   <tr><td>anything else</td><td>{@code OPERATION_NOT_SUPPORTED}</td>
  *       <td>out of scope</td></tr>
  * </table>
+ * Both served families get the same treatment: the IFD1 fast path first, the
+ * uncut ladder as the fallback. Neither container is re-encoded or decoded.
  *
  * <h3>No re-encoding, ever</h3>
  * The embedded JPEG is transmitted byte-for-byte. Its size is NOT normalised —
@@ -31,8 +35,8 @@ import io.github.fotlab.pmca.server.ServerLog;
  * ObjectHandle), so the client would scale it anyway. The long-edge threshold
  * below is a <b>logging</b> threshold, not a transformation trigger.
  *
- * <p>Thread safety: stateless apart from the log sink — one instance may be
- * shared by every PTP connection.
+ * <p>Thread safety: stateless apart from the log sink and the synchronized cache
+ * — one instance may be shared by every PTP connection.
  */
 public final class ThumbnailProvider {
 
@@ -41,12 +45,19 @@ public final class ThumbnailProvider {
 
     /**
      * Bounded facts cache. {@code GetObjectInfo} runs once per object on every
-     * listing, and a folder of a few hundred RAWs is normal, so a re-probe per
+     * listing, and a folder of a few hundred photos is normal, so a re-probe per
      * request would mean hundreds of file opens per scroll. Keyed by path and
      * invalidated by (mtime, length); each entry is a few dozen bytes, so the
      * bound is entries, not bytes.
      */
     private static final int FACTS_CACHE_ENTRIES = 512;
+
+    /** Served family: JPEG — the Exif APP1 TIFF structure. */
+    private static final int KIND_JPEG = 1;
+    /** Served family: ARW / SR2 — a TIFF container at file offset 0. */
+    private static final int KIND_ARW = 2;
+    /** Everything else — no thumbnail source. */
+    private static final int KIND_OTHER = 3;
 
     private final ServerLog log;
 
@@ -71,19 +82,11 @@ public final class ThumbnailProvider {
             return ThumbnailResult.fail(ThumbnailResult.UNSUPPORTED_FORMAT, "null path/name");
         }
 
-        // Layer-1 router: the extension, which costs no IO at all. MIME is only a
-        // cross-check (either one saying "jpeg" is enough to refuse, because
-        // refusing a JPEG is the safe direction). No file is opened before this
-        // decision is made.
-        boolean jpeg = hasExt(name, "jpg") || hasExt(name, "jpeg") || looksJpeg(mimeType);
-        boolean arw = hasExt(name, "arw") || hasExt(name, "sr2") || looksArw(mimeType);
-
-        if (jpeg) {
-            info(name + ": JPEG — thumbnail request answered with 0x2005 by policy "
-                    + "(full image is served through GetObject)");
-            return ThumbnailResult.fail(ThumbnailResult.UNSUPPORTED_JPEG, "jpeg-not-thumbnailed");
-        }
-        if (!arw) {
+        // Layer-1 router: the extension, which costs no IO at all. MIME is a
+        // cross-check (either one saying "jpeg" is enough to route to the JPEG
+        // path). No file is opened before this decision is made.
+        int kind = classify(name, mimeType);
+        if (kind == KIND_OTHER) {
             info(name + ": format not covered (mime=" + mimeType + ") — 0x2005");
             return ThumbnailResult.fail(ThumbnailResult.UNSUPPORTED_FORMAT,
                     "unsupported:" + mimeType);
@@ -96,7 +99,7 @@ public final class ThumbnailProvider {
         }
 
         long t0 = System.currentTimeMillis();
-        ThumbnailResult r = ArwThumbnailExtractor.read(file, log);
+        ThumbnailResult r = readThumb(kind, file);
         long dt = System.currentTimeMillis() - t0;
 
         if (!r.isOk()) {
@@ -133,15 +136,15 @@ public final class ThumbnailProvider {
      * <p>Why this exists at all: PIMA 15740 §5.5.2 says {@code ThumbFormat} and
      * {@code ThumbCompressedSize} should be 0 only for non-image objects, and
      * §10.4.8 makes that dataset the input an initiator uses to decide whether to
-     * issue {@code GetThumb}. Reporting 0 for an ARW that does own a thumbnail
+     * issue {@code GetThumb}. Reporting 0 for an image that does own a thumbnail
      * therefore means the request is never sent — the thumbnail code would be
      * correct and still never run.
      *
-     * <p>Cost control: the probe reads TIFF directories and at most 16 KB per
-     * candidate; the payload is never loaded here (that is {@link #getThumbnail}'s
-     * job). Results are cached per path and invalidated by (mtime, length).
-     * {@code GetObjectHandles} deliberately does no probing at all — only objects
-     * the client actually asks about are inspected.
+     * <p>Cost control: the probe reads the container header + directories and at
+     * most 16 KB per candidate; the payload is never loaded here (that is
+     * {@link #getThumbnail}'s job). Results are cached per path and invalidated by
+     * (mtime, length). {@code GetObjectHandles} deliberately does no probing at
+     * all — only objects the client actually asks about are inspected.
      *
      * <p>Never throws and never returns null.
      */
@@ -151,17 +154,9 @@ public final class ThumbnailProvider {
         }
 
         // Same layer-1 router as getThumbnail(): extension first, no IO, MIME as
-        // cross-check. JPEG and "other" are answered without touching the file.
-        boolean jpeg = hasExt(name, "jpg") || hasExt(name, "jpeg") || looksJpeg(mimeType);
-        boolean arw = hasExt(name, "arw") || hasExt(name, "sr2") || looksArw(mimeType);
-
-        if (jpeg) {
-            // Policy: a JPEG is served whole through GetObject; it offers no
-            // separate thumbnail, so the dataset honestly says so.
-            debug(name + ": jpeg — ObjectInfo claims no thumbnail (policy)");
-            return ThumbnailFacts.NONE;
-        }
-        if (!arw) {
+        // cross-check. "Other" is answered without touching the file.
+        int kind = classify(name, mimeType);
+        if (kind == KIND_OTHER) {
             debug(name + ": format not covered (mime=" + mimeType + ") — ObjectInfo claims none");
             return ThumbnailFacts.NONE;
         }
@@ -186,7 +181,7 @@ public final class ThumbnailProvider {
         long t0 = System.currentTimeMillis();
         ThumbnailFacts f;
         try {
-            f = ArwThumbnailExtractor.probe(file, log);
+            f = probeThumb(kind, file);
         } catch (Throwable t) {
             f = ThumbnailFacts.absent(t.getClass().getSimpleName());
         }
@@ -230,8 +225,37 @@ public final class ThumbnailProvider {
     }
 
     // ========================================================================
-    // Format classification
+    // Format classification and dispatch
     // ========================================================================
+
+    /**
+     * The one place a file's family is decided, so {@code GetThumb} and
+     * {@code GetObjectInfo} can never disagree about which extractor serves a file.
+     *
+     * <p>Extension first (no IO), MIME as a cross-check. Only these two families
+     * are served; everything else is answered 0x2005 / "no thumbnail".
+     */
+    private static int classify(String name, String mimeType) {
+        if (hasExt(name, "jpg") || hasExt(name, "jpeg") || looksJpeg(mimeType)) {
+            return KIND_JPEG;
+        }
+        if (hasExt(name, "arw") || hasExt(name, "sr2") || looksArw(mimeType)) {
+            return KIND_ARW;
+        }
+        return KIND_OTHER;
+    }
+
+    private ThumbnailResult readThumb(int kind, File file) {
+        return (kind == KIND_JPEG)
+                ? JpegThumbnailExtractor.read(file, log)
+                : ArwThumbnailExtractor.read(file, log);
+    }
+
+    private ThumbnailFacts probeThumb(int kind, File file) {
+        return (kind == KIND_JPEG)
+                ? JpegThumbnailExtractor.probe(file, log)
+                : ArwThumbnailExtractor.probe(file, log);
+    }
 
     private static boolean looksJpeg(String mime) {
         return mime != null && mime.toLowerCase().indexOf("jpeg") >= 0;
@@ -249,6 +273,6 @@ public final class ThumbnailProvider {
         return name.substring(dot + 1).equalsIgnoreCase(ext);
     }
 
-    private void debug(String m) { if (log != null) log.debug(ArwThumbnailExtractor.LOG_SRC, m); }
-    private void info(String m)  { if (log != null) log.info(ArwThumbnailExtractor.LOG_SRC, m); }
+    private void debug(String m) { if (log != null) log.debug(TiffThumbnailReader.LOG_SRC, m); }
+    private void info(String m)  { if (log != null) log.info(TiffThumbnailReader.LOG_SRC, m); }
 }

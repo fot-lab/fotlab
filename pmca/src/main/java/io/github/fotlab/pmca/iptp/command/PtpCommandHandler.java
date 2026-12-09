@@ -478,10 +478,11 @@ public class PtpCommandHandler {
      * and returns a JPEG dataset. There is no size request, so nothing is
      * resized: the file's own embedded thumbnail goes out verbatim.
      *
-     * <p>Every "no thumbnail" outcome — JPEG object, other format, ARW without a
-     * usable embedded JPEG — is answered with {@code OPERATION_NOT_SUPPORTED
-     * (0x2005)}, never with an empty data phase and never with a placeholder:
-     * a placeholder would be cached by the client as a real thumbnail.
+     * <p>Every "no thumbnail" outcome — other format, ARW without a usable
+     * embedded JPEG, JPEG without an Exif 1st IFD — is answered with {@code
+     * OPERATION_NOT_SUPPORTED (0x2005)}, never with an empty data phase and never
+     * with a placeholder: a placeholder would be cached by the client as a real
+     * thumbnail.
      */
     private void handleGetThumb(int tid, long[] params) {
         if (params.length < 1) {

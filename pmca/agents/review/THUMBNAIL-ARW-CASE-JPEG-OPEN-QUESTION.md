@@ -1,6 +1,6 @@
 # 缩略图提取：ARW IFD1 快路（已实践成功案例）与 JPG IFD1（未决问题）
 
-- 状态: Mixed —— Part A 为 Accepted（已落地、CI 验证）；Part B 为 Open Question（无结论、待决策）
+- 状态: Part A 为 Accepted（已落地、CI 验证）；Part B 已决策并落地 **Q2**（2026-12-09），遗留「无 Sony 实拍 JPG 样本」这一个证据缺口
 - 优先级: P2
 - 创建: 2026-12-08
 - 基准: `refactor(pmca): make the IFD1 fast path independent of the ladder` 之后（CI run 48049964939，三 job 全 success）
@@ -12,7 +12,7 @@
 本文件把两件事分开归档：
 
 - **Part A —— 已实践成功的案例**：ARW 内嵌缩略图的"独立快路 + 完整阶梯"双层结构。它在真实代码里跑通了、编译过了、CI 全绿，结构上也闭合，因此可以当作后续同类优化的模板复用。
-- **Part B —— 未决问题**：JPG 是否同样带 IFD1 小缩略图、DCF v1.0 与 PIMA 15740 是否对此有强制规定。这一部分**只做了取证，没有做任何决策**，也不改代码。
+- **Part B —— 未决问题 → 已落地**：JPG 是否同样带 IFD1 小缩略图、DCF v1.0 与 PIMA 15740 是否对此有强制规定。取证在 2026-12-08 完成；2026-12-09 按 **Q2** 落地（JPG 走与 ARW 相同的「快路 + ladder」，机制抽到独立文件），见 B7。
 
 两者放在同一文件，是因为它们是同一个机制的两面：Part B 的技术可行性判断，直接建立在 Part A 验证过的那套 IFD 读取代码之上。
 
@@ -31,8 +31,8 @@
 
 ```
 第 0 层  尾缀 / MIME 路由（ThumbnailProvider）
-         jpg|jpeg 或 looksJpeg  → 不做缩略图，返回"不支持的操作"
-         arw|sr2 或 looksArw     → 进入第 1 层
+         arw|sr2 或 looksArw     → base = 0，进入第 1 层
+         jpg|jpeg 或 looksJpeg   → SOI→APPn 段链找到 Exif APP1，base = APP1 内 TIFF 头，进入第 1 层（2026-12-09 起）
          其他                     → 不做处理
 
 第 1 层  独立快路 fastIfd1()（read() / probe() 在进阶梯前调用）
@@ -202,7 +202,7 @@ DCF 自述的强制范围也是"形态"而非"存在"："DCF, in stipulating as 
 
 ## B5. 对 pmca 的影响（三个候选方向，本文件不做决定）
 
-当前实现对 JPG 一律返回 `0x2005 OPERATION_NOT_SUPPORTED`，`ThumbCompressedSize` 报 0。结合 B2 的取证，这条路线的性质是：
+当前实现（**以下为 2026-12-08 取证时的状态；2026-12-09 已按 Q2 改判，见 B7**）对 JPG 一律返回 `0x2005 OPERATION_NOT_SUPPORTED`，`ThumbCompressedSize` 报 0。结合 B2 的取证，这条路线的性质是：
 
 - **是策略选择，不是技术不可能**：Sony 相机 JPG 若带 IFD1，理论上可复用与 ARW 完全相同的提取器，增量成本只是"跳 SOI/APPn 段找到 APP1 里的 TIFF 头"这一层段解析（ARW 是直接读文件头）。
 - **存在标准层面的张力**：PIMA §5.5.2 把 "In order for an object to be referred to as an image, it must be able to produce a thumbnail" 写进了 ObjectInfo 语义，§10.4.8 又让客户端据此决定是否发 GetThumb。对 JPG 报 0 并拒绝 GetThumb，严格讲偏离了"图像对象应能产出缩略图"的期望，只靠"客户端 fallback 到 GetObject 取整图"兜住。
@@ -229,6 +229,48 @@ DCF 自述的强制范围也是"形态"而非"存在"："DCF, in stipulating as 
 
 ---
 
+## B7. 决策与落地（2026-12-09）：选 Q2
+
+### B7.1 决策
+
+**Q2 —— 打通 JPG IFD1**，并让 JPG 与 ARW 共用同一套「第 1 层快路 + 第 2 层完整阶梯」。不选 Q1（B5 已指出它与 PIMA §5.5.2 的张力，且真机上真带 IFD1 就等于白丢）；暂不选 Q3（`0x2010 Thumbnail_Not_Present` 语义更准，但把"有对象无缩略图"的响应码在 ARW/JPG 之间分叉，客户端兼容性未知，留待实测后再议）。
+
+支撑这条决策的是 B3 的两个结论：结构上同构同 tag（强证据），存在性上可选（强证据）。于是"实现"只需要回答一个问题 —— **这段 TIFF 从文件的哪个字节开始**，其余逻辑与 ARW 完全一样。
+
+### B7.2 落地形态
+
+| 文件 | 角色 |
+| --- | --- |
+| `thumbnail/TiffThumbnailReader.java`（新增） | **机制，容器无关**：`open()`（16 B 头 + base）、`ifd1Pointer()`、`fastIfd1()`、`walk()`、`select()`、`readIfd()`、`scanMakerNote()`；`read()`/`probe()` 以 `BaseLocator` 为参数；所有偏移**相对 TIFF base** |
+| `thumbnail/JpegThumbnailExtractor.java`（新增） | JPG 适配层：SOI → APPn 段链（遇 SOS/EOI 即止；跳过 XMP/ICC 等非 Exif APP1）→ 读 `"Exif\0\0"` 后得 base |
+| `thumbnail/ArwThumbnailExtractor.java`（收薄） | ARW/SR2 适配层：`BaseLocator` 恒返回 0 |
+| `thumbnail/ThumbnailProvider.java`（改） | `classify()` 成为格式判定的唯一来源；`getThumbnail()` 与 `facts()` 走同一路由；JPG 不再 `0x2005`/`NONE` |
+| `thumbnail/ThumbnailResult.java`（改） | 删除 `UNSUPPORTED_JPEG`（语义已不存在） |
+
+B6 预估的"最小增量"因此没有变成第二套实现：段解析是新增的约 100 行，提取逻辑一行未复制。
+
+### B7.3 验证状态
+
+**已验证**
+
+- 结构层面：Exif §4.5.4 / §4.5.8 + exiftool `Exif.pm:1152-1157` 互证"JPG 的 1st IFD 与 ARW 的 IFD1 同一机制、同一组 tag"（B2.1）。
+- 规范层面：存在性 optional、尺寸 160×120 为 DCF 强制 / PTP preferred（B2.2）。
+- 代码层面：机制抽取后 ARW 路径的读序列不变（base=0 时 `base + rel` 退化为原绝对偏移），编译与打包由 CI 判定（本次提交的 run 结果回填到本条）。
+
+**未验证（不得当作已成立）**
+
+- 无 Sony 实拍 JPG 样本：APP1 是否存在、1st IFD 是否 160×120、P01/P34 的真实命中率，全部未实测（对应 B4-2、B4-3、G7/G8）。
+- APP1 内 TIFF 的字节序（`II`/`MM`）未经样本确认；读取器按文件头自适应，但仍需样本覆盖大端分支。
+- 客户端对"JPG 现在有 `ThumbCompressedSize`"的行为未验证（是否真会发 `GetThumb`、是否接受非 160×120 的尺寸）。
+
+### B7.4 已知风险（可接受，但需记录）
+
+1. **MakerNote 写文件绝对偏移时，在 JPG 上会错位**：base≠0 使该值落点偏移 base 个字节，首三字节不再是 `FF D8 FF`，被候选校验丢弃。结果是漏一张，不出错字节。
+2. **大预览兜底**：若某 JPG 的 1st IFD 存的是 1616×1080 而非 160×120，快路不命中，ladder 仍会选中它并原字节直传（>1920 只提日志级别）。这是既有"不缩放"决策的延续，不是本次改动引入的。
+3. **段链健壮性**：标记链断裂、段长为 0、APP1 出现在 SOS 之后，均按"无 Exif 缩略图"处理并记 INFO（P04a），不做猜测式重扫。
+
+---
+
 ## 待办与触发条件
 
 | 编号 | 事项 | 触发条件 | 归属 |
@@ -236,9 +278,11 @@ DCF 自述的强制范围也是"形态"而非"存在"："DCF, in stipulating as 
 | T1 | 回填 P34/P35 探针比例 | 真机联调 | Part A 收益判定 |
 | T2 | 获取 Sony 实拍 JPG（含 EXIF）样本 | 有卡可导出 | B4-2 / Q2 前置 |
 | T3 | 用 exiftool 核对 JPG 样本的 IFD1 存在性与尺寸 | T2 完成 | B4-3 |
-| T4 | 决定 Q1 / Q2 / Q3 | T1、T3 有结果后 | 需拍板 |
+| T4 | 决定 Q1 / Q2 / Q3 | 已完成 2026-12-09：选 Q2，见 B7 | 已结 |
 | T5 | 补 DCF v1.0 §3.3.6 原文 | 找到权威副本 | B4-1 |
+| T6 | 回填 P01/P34 在 JPG 上的出现率与命中率 | 拿到实拍 JPG 后 | Q2 收益判定（同 T2/T3） |
 
 ## Change History
 
 - 2026-12-08: 初版。Part A 归档 ARW IFD1 独立快路（`refactor(pmca): make the IFD1 fast path independent of the ladder`，CI 48049964939 三 job 全绿）为已实践案例，含"IFD0 帧可留/内容可挪"的结构判断与"快路命中不等于阶梯裁剪"的边界声明、"真机收益未验证"的诚实标注。Part B 归档 JPG IFD1 取证：结构上同构同 tag（Exif §4.5.4/§4.5.8 + exiftool 实现互证）、存在性 Exif 定为 optional、尺寸 DCF 固定 160×120 而 PTP 仅作 preferred；列三个候选方向 Q1–Q3 与五项待办，均未做决定、未改代码。
+- 2026-12-09: **Part B 结案，选 Q2 并落地**。新增 B7（决策依据、落地形态、验证状态、已知风险）；Part A 的第 0 层路由图改为两种容器并列；B5 标注为取证时状态；T4 结案，新增 T6（回填 JPG 侧的 P01/P34）。实现上新增 `TiffThumbnailReader`（机制，偏移相对 TIFF base）与 `JpegThumbnailExtractor`（SOI→APPn→Exif APP1→base），`ArwThumbnailExtractor` 收成 base=0 的薄适配层，`ThumbnailProvider` 的 `getThumbnail()`/`facts()` 共用同一个 `classify()`，`ThumbnailResult.UNSUPPORTED_JPEG` 删除。**未验证**：仍无 Sony 实拍 JPG 样本，APP1 存在性/尺寸/字节序与客户端行为均未实测。
