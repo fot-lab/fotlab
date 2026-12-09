@@ -94,7 +94,6 @@ import io.github.fotlab.fotlab.feature.camera.model.CameraQueueStates
 import io.github.fotlab.fotlab.feature.camera.model.CameraQueueUri
 import io.github.fotlab.fotlab.feature.camera.model.CameraTransferDirection
 import io.github.fotlab.fotlab.feature.camera.model.PTP_PARENT_ROOT
-import io.github.fotlab.fotlab.feature.camera.model.PtpMediaFilter
 import io.github.fotlab.fotlab.feature.camera.model.PtpObject
 import io.github.fotlab.fotlab.feature.camera.model.PtpStorage
 import io.github.fotlab.fotlab.feature.camera.model.TransferProgress
@@ -179,7 +178,6 @@ fun CameraScreen() {
     var storages by remember { mutableStateOf<List<PtpStorage>>(emptyList()) }
     var selectedStorage by remember { mutableStateOf<Long?>(null) }
     var path by remember { mutableStateOf<List<CameraFolder>>(emptyList()) }
-    var filter by remember { mutableStateOf(PtpMediaFilter.ALL) }
     var objects by remember { mutableStateOf<List<PtpObject>>(emptyList()) }
     // The listing runs as a stream: the grid paints placeholder rows as soon as the
     // handles arrive and fills them in as each object info comes back.
@@ -253,7 +251,6 @@ fun CameraScreen() {
     suspend fun reloadObjects() {
         val storage = selectedStorage ?: return
         val parent = path.lastOrNull()?.handle ?: PTP_PARENT_ROOT
-        val activeFilter = filter
         listingJob?.cancel()
         listingState.dropSelection()
         objects = emptyList()
@@ -262,7 +259,7 @@ fun CameraScreen() {
         listingToken = token
         listingJob = scope.launch {
             try {
-                CameraCore.objectsStream(storage, parent, activeFilter).collect { partial ->
+                CameraCore.objectsStream(storage, parent).collect { partial ->
                     if (listingToken === token) objects = partial
                 }
             } catch (_: CancellationException) {
@@ -622,6 +619,10 @@ fun CameraScreen() {
                     drawerOpen = drawerState.isOpen,
                     queueMode = viewMode == CameraViewMode.QUEUE,
                     queueSelectionActive = queueSelection.isNotEmpty(),
+                    // Selection action mode: drives the leading cluster swap (menu → close, layout
+                    // key → count, sync hidden) so the bar matches library and gallery exactly.
+                    selectionModeActive = phase === Select,
+                    selectionCount = selection.size,
                     // The layout switch shows the current layout: list, or 1–4 columns, cycleable
                     // exactly like library and gallery, with the same glyph rule.
                     layout = layout,
@@ -702,6 +703,7 @@ fun CameraScreen() {
                         folderLauncher.launch(intent)
                     },
                     onUpload = { uploadLauncher.launch(arrayOf("*/*")) },
+                    onExitSelection = { listingState.exitSelection() },
                     onCancelSelected = { cancelSelectedQueueItems() },
                     onRetrySelected = { retrySelectedQueueItems() },
                     onDeleteSelected = { deleteSelectedQueueItems() },
@@ -969,29 +971,6 @@ fun CameraScreen() {
                                             label = { Text(text = storageLabel(storage)) },
                                         )
                                     }
-                                }
-                            }
-
-                            LazyRow(
-                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                items(PtpMediaFilter.entries.toList(), key = { it.name }) { entry ->
-                                    FilterChip(
-                                        selected = filter == entry,
-                                        onClick = {
-                                            filter = entry
-                                            scope.launch {
-                                                busy = true
-                                                runCatching { reloadObjects() }
-                                                    .onFailure { error ->
-                                                        errorMessage = error.message ?: error.toString()
-                                                    }
-                                                busy = false
-                                            }
-                                        },
-                                        label = { Text(text = stringResource(id = filterLabel(entry))) },
-                                    )
                                 }
                             }
 
@@ -1484,13 +1463,6 @@ private fun ThumbnailImage(handle: Long, hasThumbnail: Boolean, modifier: Modifi
 /** Storage label: its description when the device reports one, otherwise its id. */
 private fun storageLabel(storage: PtpStorage): String =
     storage.description.ifBlank { storage.id.toString() }
-
-/** Copy for one media filter chip. */
-private fun filterLabel(filter: PtpMediaFilter): Int = when (filter) {
-    PtpMediaFilter.ALL -> R.string.camera_filter_all
-    PtpMediaFilter.IMAGE -> R.string.camera_filter_image
-    PtpMediaFilter.VIDEO -> R.string.camera_filter_video
-}
 
 /**
  * Seam between the disconnect control and the act that ends a session.

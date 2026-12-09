@@ -58,6 +58,7 @@ import io.github.fotlab.fotlab.filebrowser.ListingFunBar
 import io.github.fotlab.fotlab.filebrowser.ListingFunBarModel
 import io.github.fotlab.fotlab.filebrowser.ListingLayout
 import io.github.fotlab.fotlab.filebrowser.ListingMenuAction
+import io.github.fotlab.fotlab.filebrowser.ListingSelectionCount
 import io.github.fotlab.fotlab.filebrowser.layoutKeyIcon
 import io.github.fotlab.fotlab.ui.SpinningSyncIcon
 
@@ -90,6 +91,10 @@ internal fun CameraScreenFunBar(
     drawerOpen: Boolean,
     queueMode: Boolean,
     queueSelectionActive: Boolean,
+    // Whether the listing is in selection action mode (library/gallery parity): drawer + layout +
+    // sync swap to close + count while this is on, exactly like the library bar does.
+    selectionModeActive: Boolean,
+    selectionCount: Int,
     // The current display mode, not a list/grid boolean: the key has five modes to cycle, and its
     // glyph has to answer for the one it is in (`FOTLAB-UIXDES-000004` R9).
     layout: ListingLayout,
@@ -115,6 +120,8 @@ internal fun CameraScreenFunBar(
     onDelete: () -> Unit,
     onDownload: () -> Unit,
     onUpload: () -> Unit,
+    // The close button in selection mode exits the mode (parity with library/gallery).
+    onExitSelection: () -> Unit,
     // The queue's multi-selection: the three actions that apply to the selected rows.
     onCancelSelected: () -> Unit,
     onRetrySelected: () -> Unit,
@@ -222,40 +229,54 @@ internal fun CameraScreenFunBar(
     )
 
     ListingFunBar(model = model, modifier = modifier) {
-        // The drawer toggle keeps the slot filled in both states: the three-line glyph opens the
-        // drawer, the close glyph closes it again.
-        IconButton(onClick = onToggleDrawer) {
-            Icon(
-                imageVector = if (drawerOpen) Icons.Filled.Close else Icons.Filled.Menu,
-                contentDescription = stringResource(
-                    id = if (drawerOpen) {
-                        R.string.common_drawer_close
-                    } else {
-                        R.string.common_drawer_open
-                    },
-                ),
-            )
-        }
-
-        // The layout switch and the refresh belong to the storage view; the queue has neither a
-        // layout nor a folder to re-read, so the bar carries the drawer toggle alone there.
-        if (!queueMode) {
-            IconButton(onClick = onToggleGrid, enabled = gridEnabled) {
+        // The leading cluster swaps on selection action mode — exactly like library and gallery:
+        // drawer + layout + sync while idle, close + count while selecting. The mode lives in the
+        // state machine, so the bar cannot drift from the list: both agree on when the mode is on.
+        val inSelectLeading = !queueMode && selectionModeActive
+        if (inSelectLeading) {
+            IconButton(onClick = onExitSelection) {
                 Icon(
-                    // The glyph names the layout the screen is in, through the one mapping all three
-                    // surfaces share — the camera used to draw the opposite one here, so a grid
-                    // looked like a list in its own bar.
-                    imageVector = layout.layoutKeyIcon,
-                    contentDescription = stringResource(id = R.string.camera_cd_layout_mode),
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(id = R.string.library_cd_clear_selection),
+                )
+            }
+            ListingSelectionCount(selectionCount)
+        } else {
+            // The drawer toggle keeps the slot filled in both states: the three-line glyph opens
+            // the drawer, the close glyph closes it again.
+            IconButton(onClick = onToggleDrawer) {
+                Icon(
+                    imageVector = if (drawerOpen) Icons.Filled.Close else Icons.Filled.Menu,
+                    contentDescription = stringResource(
+                        id = if (drawerOpen) {
+                            R.string.common_drawer_close
+                        } else {
+                            R.string.common_drawer_open
+                        },
+                    ),
                 )
             }
 
-            SpinningSyncIcon(
-                onRefresh = onRefresh,
-                contentDescription = stringResource(id = R.string.camera_cd_refresh),
-                enabled = refreshEnabled,
-                busy = refreshBusy,
-            )
+            // The layout switch and the refresh belong to the storage view; the queue has neither
+            // a layout nor a folder to re-read, so the bar carries the drawer toggle alone there.
+            if (!queueMode) {
+                IconButton(onClick = onToggleGrid, enabled = gridEnabled) {
+                    Icon(
+                        // The glyph names the layout the screen is in, through the one mapping all
+                        // three surfaces share — the camera used to draw the opposite one here, so
+                        // a grid looked like a list in its own bar.
+                        imageVector = layout.layoutKeyIcon,
+                        contentDescription = stringResource(id = R.string.camera_cd_layout_mode),
+                    )
+                }
+
+                SpinningSyncIcon(
+                    onRefresh = onRefresh,
+                    contentDescription = stringResource(id = R.string.camera_cd_refresh),
+                    enabled = refreshEnabled,
+                    busy = refreshBusy,
+                )
+            }
         }
     }
 }
