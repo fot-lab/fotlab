@@ -232,7 +232,7 @@ internal fun CameraScreenFunBar(
         // The leading cluster swaps on selection action mode — exactly like library and gallery:
         // drawer + layout + sync while idle, close + count while selecting. The mode lives in the
         // state machine, so the bar cannot drift from the list: both agree on when the mode is on.
-        val inSelectLeading = !queueMode && selectionModeActive
+        val inSelectLeading = selectionModeActive || queueSelectionActive
         if (inSelectLeading) {
             IconButton(onClick = onExitSelection) {
                 Icon(
@@ -319,7 +319,7 @@ internal fun CameraDrawer(
             onClick = { onSelectView(CameraViewMode.SETTINGS); onClose() },
         )
         DrawerNavItem(
-            icon = Icons.Filled.MoreVert,
+            icon = Icons.AutoMirrored.Filled.Queue,
             label = stringResource(id = R.string.camera_tab_queue),
             contentDescription = stringResource(id = R.string.camera_cd_tab_queue),
             selected = viewMode == CameraViewMode.QUEUE,

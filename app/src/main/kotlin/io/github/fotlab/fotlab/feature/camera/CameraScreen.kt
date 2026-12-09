@@ -518,6 +518,11 @@ fun CameraScreen() {
         ListingBackStep(enabled = drawerState.isOpen) {
             scope.launch { drawerState.close() }
         },
+        // Queue multi-selection is independent of the listing phase — its own step so the
+        // back key exits the selection the same way Close on the fun bar does.
+        ListingBackStep(enabled = queueSelection.isNotEmpty()) {
+            queueSelection = emptySet()
+        },
         ListingBackStep(enabled = phase === Select) {
             listingState.exitSelection()
         },
@@ -641,7 +646,7 @@ fun CameraScreen() {
                     // Selection action mode: drives the leading cluster swap (menu → close, layout
                     // key → count, sync hidden) so the bar matches library and gallery exactly.
                     selectionModeActive = phase === Select,
-                    selectionCount = selection.size,
+                    selectionCount = if (viewMode == CameraViewMode.QUEUE) queueSelection.size else selection.size,
                     // The layout switch shows the current layout: list, or 1–4 columns, cycleable
                     // exactly like library and gallery, with the same glyph rule.
                     layout = layout,
@@ -722,7 +727,13 @@ fun CameraScreen() {
                         folderLauncher.launch(intent)
                     },
                     onUpload = { uploadLauncher.launch(arrayOf("*/*")) },
-                    onExitSelection = { listingState.exitSelection() },
+                    onExitSelection = {
+                        if (viewMode == CameraViewMode.QUEUE) {
+                            queueSelection = emptySet()
+                        } else {
+                            listingState.exitSelection()
+                        }
+                    },
                     onCancelSelected = { cancelSelectedQueueItems() },
                     onRetrySelected = { retrySelectedQueueItems() },
                     onDeleteSelected = { deleteSelectedQueueItems() },
