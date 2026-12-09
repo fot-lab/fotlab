@@ -90,6 +90,22 @@ final class TiffThumbnailReader {
     private static final int TAG_SONY_THUMB_OFFSET = 0x0088;
     private static final int TAG_SONY_THUMB_LENGTH = 0x0089;
 
+    /**
+     * Where one file family keeps its TIFF header.
+     *
+     * <p>This is the <em>only</em> thing a container has to answer: ARW returns 0,
+     * JPEG walks its marker chain and returns the APP1 segment's TIFF offset.
+     * Everything downstream is shared.
+     */
+    interface BaseLocator {
+        /**
+         * @return absolute file offset of the TIFF header, or a negative value when
+         *         this file has no TIFF structure of the expected shape
+         */
+        long locate(RandomAccessFile raf, long fileLen, ServerLog log, String name)
+                throws IOException;
+    }
+
     private final RandomAccessFile raf;
     private final Container c;
     private final ServerLog log;
