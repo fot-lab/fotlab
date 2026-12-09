@@ -35,6 +35,15 @@ public final class BridgeState {
     private final String ip;
     /** Session id of the open PTP session — 0 when CLOSED. */
     private final int sessionId;
+    /**
+     * Connection Number that currently owns the open PTP session (PTP/IP §1.6.2 —
+     * one TCP command channel = one connection = one session). Zero means no
+     * connection has an open session. Used to distinguish "same-connection
+     * reopen" (SESSION_ALREADY_OPEN, idempotent) from "different-connection
+     * contend" (DEVICE_BUSY — the standard-specified response when the responder
+     * limits concurrent sessions, §1.6.3).
+     */
+    private final int sessionConnectionNumber;
     /** Transaction id of the in-flight streaming transaction — -1 when idle. */
     private final int activeTid;
     /** Monotonic revision — observers use it to drop stale snapshots. */
@@ -42,8 +51,8 @@ public final class BridgeState {
 
     private BridgeState(ServicePhase service, WifiPhase wifi, PtpPhase ptp,
                         PtpSessionPhase ptpSession, MdnsPhase mdns, ApoPhase apo,
-                        String ssid, String ip, int sessionId, int activeTid,
-                        long revision) {
+                        String ssid, String ip, int sessionId, int sessionConnectionNumber,
+                        int activeTid, long revision) {
         this.service = service;
         this.wifi = wifi;
         this.ptp = ptp;
@@ -53,6 +62,7 @@ public final class BridgeState {
         this.ssid = ssid;
         this.ip = ip;
         this.sessionId = sessionId;
+        this.sessionConnectionNumber = sessionConnectionNumber;
         this.activeTid = activeTid;
         this.revision = revision;
     }
@@ -61,7 +71,7 @@ public final class BridgeState {
     public static BridgeState initial() {
         return new BridgeState(ServicePhase.NEW, WifiPhase.OFF, PtpPhase.STOPPED,
                 PtpSessionPhase.CLOSED, MdnsPhase.STOPPED, ApoPhase.NORMAL,
-                null, null, 0, -1, 0L);
+                null, null, 0, 0, -1, 0L);
     }
 
     public ServicePhase service() { return service; }
@@ -73,33 +83,41 @@ public final class BridgeState {
     public String ssid()          { return ssid; }
     public String ip()            { return ip; }
     public int sessionId()        { return sessionId; }
+    public int sessionConnectionNumber() { return sessionConnectionNumber; }
     public int activeTid()        { return activeTid; }
     public long revision()        { return revision; }
 
     /** Returns a new snapshot with the supplied values and revision + 1. */
     public BridgeState with(ServicePhase service, WifiPhase wifi, PtpPhase ptp,
                             PtpSessionPhase ptpSession, MdnsPhase mdns, ApoPhase apo,
-                            String ssid, String ip, int sessionId, int activeTid) {
+                            String ssid, String ip, int sessionId, int sessionConnectionNumber,
+                            int activeTid) {
         return new BridgeState(service, wifi, ptp, ptpSession, mdns, apo,
-                ssid, ip, sessionId, activeTid, revision + 1);
+                ssid, ip, sessionId, sessionConnectionNumber, activeTid, revision + 1);
     }
 
-    public BridgeState withService(ServicePhase v) { return with(v, wifi, ptp, ptpSession, mdns, apo, ssid, ip, sessionId, activeTid); }
-    public BridgeState withWifi(WifiPhase v)       { return with(service, v, ptp, ptpSession, mdns, apo, ssid, ip, sessionId, activeTid); }
-    public BridgeState withPtp(PtpPhase v)         { return with(service, wifi, v, ptpSession, mdns, apo, ssid, ip, sessionId, activeTid); }
-    public BridgeState withMdns(MdnsPhase v)       { return with(service, wifi, ptp, ptpSession, v, apo, ssid, ip, sessionId, activeTid); }
-    public BridgeState withApo(ApoPhase v)         { return with(service, wifi, ptp, ptpSession, mdns, v, ssid, ip, sessionId, activeTid); }
-    public BridgeState withNetwork(String s, String i) { return with(service, wifi, ptp, ptpSession, mdns, apo, s, i, sessionId, activeTid); }
+    public BridgeState withService(ServicePhase v) { return with(v, wifi, ptp, ptpSession, mdns, apo, ssid, ip, sessionId, sessionConnectionNumber, activeTid); }
+    public BridgeState withWifi(WifiPhase v)       { return with(service, v, ptp, ptpSession, mdns, apo, ssid, ip, sessionId, sessionConnectionNumber, activeTid); }
+    public BridgeState withPtp(PtpPhase v)         { return with(service, wifi, v, ptpSession, mdns, apo, ssid, ip, sessionId, sessionConnectionNumber, activeTid); }
+    public BridgeState withMdns(MdnsPhase v)       { return with(service, wifi, ptp, ptpSession, v, apo, ssid, ip, sessionId, sessionConnectionNumber, activeTid); }
+    public BridgeState withApo(ApoPhase v)         { return with(service, wifi, ptp, ptpSession, mdns, v, ssid, ip, sessionId, sessionConnectionNumber, activeTid); }
+    public BridgeState withNetwork(String s, String i) { return with(service, wifi, ptp, ptpSession, mdns, apo, s, i, sessionId, sessionConnectionNumber, activeTid); }
 
-    /** Session axis transition — opening sets the id, closing zeroes it. */
-    public BridgeState withSession(PtpSessionPhase phase, int id) {
+    /**
+     * Session axis transition — opening sets the id AND the owning Connection
+     * Number (PTP/IP §1.6.2), closing zeroes both.
+     */
+    public BridgeState withSession(PtpSessionPhase phase, int id, int connectionNumber) {
+        boolean open = phase == PtpSessionPhase.OPEN;
         return with(service, wifi, ptp, phase, mdns, apo, ssid, ip,
-                phase == PtpSessionPhase.OPEN ? id : 0, activeTid);
+                open ? id : 0,
+                open ? connectionNumber : 0,
+                open ? activeTid : -1);
     }
 
     /** Transaction axis — -1 means idle. */
     public BridgeState withActiveTid(int tid) {
-        return with(service, wifi, ptp, ptpSession, mdns, apo, ssid, ip, sessionId, tid);
+        return with(service, wifi, ptp, ptpSession, mdns, apo, ssid, ip, sessionId, sessionConnectionNumber, tid);
     }
 
     /** True when no subsystem may be running any more. */

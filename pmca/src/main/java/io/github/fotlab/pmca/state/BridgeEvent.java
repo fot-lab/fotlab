@@ -45,29 +45,34 @@ public final class BridgeEvent {
     private final String ip;
     /** UINT32 payload — sessionId for PTP_SESSION_OPENED, tid for TXN_BEGIN/END. */
     private final int value;
+    /** Connection Number carried by PTP_SESSION_OPENED — zero otherwise. */
+    private final int connectionNumber;
 
-    private BridgeEvent(Kind kind, String ssid, String ip, int value) {
+    private BridgeEvent(Kind kind, String ssid, String ip, int value, int connectionNumber) {
         this.kind = kind;
         this.ssid = ssid;
         this.ip = ip;
         this.value = value;
+        this.connectionNumber = connectionNumber;
     }
 
-    public static BridgeEvent of(Kind kind) { return new BridgeEvent(kind, null, null, 0); }
-    public static BridgeEvent groupOk(String ssid, String ip) { return new BridgeEvent(Kind.WIFI_GROUP_OK, ssid, ip, 0); }
-    public static BridgeEvent staIp(String ssid, String ip) { return new BridgeEvent(Kind.WIFI_STA_IP, ssid, ip, 0); }
-    public static BridgeEvent sessionOpened(int sessionId) { return new BridgeEvent(Kind.PTP_SESSION_OPENED, null, null, sessionId); }
-    public static BridgeEvent txnBegin(int tid) { return new BridgeEvent(Kind.PTP_TXN_BEGIN, null, null, tid); }
-    public static BridgeEvent txnEnd(int tid) { return new BridgeEvent(Kind.PTP_TXN_END, null, null, tid); }
+    public static BridgeEvent of(Kind kind) { return new BridgeEvent(kind, null, null, 0, 0); }
+    public static BridgeEvent groupOk(String ssid, String ip) { return new BridgeEvent(Kind.WIFI_GROUP_OK, ssid, ip, 0, 0); }
+    public static BridgeEvent staIp(String ssid, String ip) { return new BridgeEvent(Kind.WIFI_STA_IP, ssid, ip, 0, 0); }
+    public static BridgeEvent sessionOpened(int sessionId, int connectionNumber) { return new BridgeEvent(Kind.PTP_SESSION_OPENED, null, null, sessionId, connectionNumber); }
+    public static BridgeEvent txnBegin(int tid) { return new BridgeEvent(Kind.PTP_TXN_BEGIN, null, null, tid, 0); }
+    public static BridgeEvent txnEnd(int tid) { return new BridgeEvent(Kind.PTP_TXN_END, null, null, tid, 0); }
 
     public Kind kind() { return kind; }
     public String ssid() { return ssid; }
     public String ip() { return ip; }
     public int value() { return value; }
+    public int connectionNumber() { return connectionNumber; }
 
     @Override public String toString() {
         return "Event[" + kind + (ssid != null ? " ssid=" + ssid : "")
                 + (ip != null ? " ip=" + ip : "")
-                + (value != 0 ? " value=" + value : "") + "]";
+                + (value != 0 ? " value=" + value : "")
+                + (connectionNumber != 0 ? " conn=" + connectionNumber : "") + "]";
     }
 }

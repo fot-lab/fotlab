@@ -441,7 +441,7 @@ public class PtpIpServer implements Resource {
             int number = connectionCounter.incrementAndGet();
             connectionNumber = number;
 
-            handler = new PtpCommandHandler(provider, catalog, writer, log, store());
+            handler = new PtpCommandHandler(connectionNumber, provider, catalog, writer, log, store());
             // Register BEFORE the ack goes out: the initiator opens the event
             // connection the instant it reads the ack, and that connection looks
             // this number up.

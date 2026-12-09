@@ -39,6 +39,13 @@ public class PtpCommandHandler {
     private final ThumbnailProvider thumbs;
     /** Single source of truth — session/transaction phases live HERE, not in fields. */
     private final StateStore store;
+    /**
+     * PTP/IP Connection Number assigned to THIS TCP command channel during the
+     * Init handshake (PTP/IP §1.6.2). Used to answer OpenSession correctly:
+     * same-Connection-Number retry → SESSION_ALREADY_OPEN (idempotent);
+     * different-Connection-Number while a session is held → DEVICE_BUSY (§1.6.3).
+     */
+    private final int connectionNumber;
 
     /**
      * We re-scan DCIM on every OpenSession — cheap on Sony PMCA devices
@@ -47,16 +54,17 @@ public class PtpCommandHandler {
      */
     private boolean scanOnOpen = true;
 
-    public PtpCommandHandler(DcimProvider provider, PtpObjectCatalog catalog, PacketWriter writer) {
-        this(provider, catalog, writer, null);
+    public PtpCommandHandler(int connectionNumber, DcimProvider provider, PtpObjectCatalog catalog, PacketWriter writer) {
+        this(connectionNumber, provider, catalog, writer, null);
     }
 
-    public PtpCommandHandler(DcimProvider provider, PtpObjectCatalog catalog, PacketWriter writer, ServerLog log) {
-        this(provider, catalog, writer, log, StateStore.getInstance());
+    public PtpCommandHandler(int connectionNumber, DcimProvider provider, PtpObjectCatalog catalog, PacketWriter writer, ServerLog log) {
+        this(connectionNumber, provider, catalog, writer, log, StateStore.getInstance());
     }
 
-    public PtpCommandHandler(DcimProvider provider, PtpObjectCatalog catalog, PacketWriter writer,
+    public PtpCommandHandler(int connectionNumber, DcimProvider provider, PtpObjectCatalog catalog, PacketWriter writer,
                              ServerLog log, StateStore store) {
+        this.connectionNumber = connectionNumber;
         this.provider = provider;
         this.catalog = catalog;
         this.writer = writer;
@@ -202,15 +210,20 @@ public class PtpCommandHandler {
      * Called by {@link io.github.fotlab.pmca.iptp.PtpIpServer} when THIS
      * connection ends. A camera that drops TCP without CloseSession must not
      * leave the global session slot OPEN — otherwise reconnects would starve
-     * on SESSION_ALREADY_OPEN forever. Only the owner releases it.
+     * on SESSION_ALREADY_OPEN forever. Only the owner releases it, confirmed
+     * by BOTH sessionId AND Connection Number (§1.6.2 — Connection Number is
+     * the PTP/IP ownership axis).
      */
     public void releaseSessionIfOwner() {
         int owned = ownedSessionId;
         if (owned == 0) return;
         ownedSessionId = 0;
         BridgeState snap = store.snapshot();
-        if (snap.ptpSession() == BridgeState.PtpSessionPhase.OPEN && snap.sessionId() == owned) {
-            lInfo("connection ended — releasing session " + Integer.toHexString(owned));
+        if (snap.ptpSession() == BridgeState.PtpSessionPhase.OPEN
+                && snap.sessionId() == owned
+                && snap.sessionConnectionNumber() == connectionNumber) {
+            lInfo("connection #" + connectionNumber + " ended — releasing session "
+                    + Integer.toHexString(owned));
             store.dispatch(BridgeEvent.of(BridgeEvent.Kind.PTP_SESSION_CLOSED));
         }
     }
@@ -240,10 +253,36 @@ public class PtpCommandHandler {
     // ========================================================================
 
     private void handleOpenSession(int tid, long[] params) {
-        if (store.snapshot().ptpSession() == BridgeState.PtpSessionPhase.OPEN) {
-            lWarn("OpenSession while session " + Integer.toHexString(store.snapshot().sessionId())
-                    + " already open");
-            writeResponse(PtpStd.SESSION_ALREADY_OPEN, tid);
+        BridgeState current = store.snapshot();
+        if (current.ptpSession() == BridgeState.PtpSessionPhase.OPEN) {
+            // §1.6.2 — one TCP command channel = one Connection Number =
+            // one session. We have two distinct cases (standard §1.6.3):
+            //   1. SAME Connection Number → SESSION_ALREADY_OPEN (PIMA 15740 §10.5.2)
+            //      The initiator re-issued OpenSession on the same link after
+            //      a timeout / crash / retry — idempotent, we keep the existing
+            //      session state and answer "already open".
+            //   2. DIFFERENT Connection Number → DEVICE_BUSY
+            //      A new TCP command channel arrived while we already hold a
+            //      session on another link. The standard explicitly allows the
+            //      responder to refuse with Device_Busy when it caps concurrent
+            //      sessions (§1.6.3 "responder device may limit its supported
+            //      concurrent PTP sessions"). The initiator should release the
+            //      PTP connection and retry later.
+            if (current.sessionConnectionNumber() == connectionNumber) {
+                lWarn("OpenSession on same connection #" + connectionNumber
+                        + " — sessionId=" + Integer.toHexString(current.sessionId())
+                        + " already open, answering SESSION_ALREADY_OPEN (idempotent)");
+            } else {
+                lWarn("OpenSession on connection #" + connectionNumber
+                        + " while sessionId=" + Integer.toHexString(current.sessionId())
+                        + " is held by connection #" + current.sessionConnectionNumber()
+                        + " — answering DEVICE_BUSY");
+            }
+            writeResponse(
+                    current.sessionConnectionNumber() == connectionNumber
+                            ? PtpStd.SESSION_ALREADY_OPEN
+                            : PtpStd.DEVICE_BUSY,
+                    tid);
             return;
         }
         int hint = (params.length > 0) ? (int) params[0] : 0;
@@ -252,7 +291,7 @@ public class PtpCommandHandler {
         // standard forbids) gets a locally allocated id as a last resort.
         int sessionId = hint != 0 ? hint : (int) (System.currentTimeMillis() & 0x7FFFFFFFL);
         pendingCancelTid = -1;
-        BridgeState after = store.dispatch(BridgeEvent.sessionOpened(sessionId));
+        BridgeState after = store.dispatch(BridgeEvent.sessionOpened(sessionId, connectionNumber));
         if (after.ptpSession() != BridgeState.PtpSessionPhase.OPEN) {
             lError("OpenSession rejected by state machine (phase="
                     + after.ptp() + ", svc=" + after.service() + ")");
@@ -264,13 +303,14 @@ public class PtpCommandHandler {
             long t0 = System.currentTimeMillis();
             try {
                 catalog.build();
-                lInfo("OpenSession catalog built in " + (System.currentTimeMillis() - t0) +
-                        "ms, " + catalog.size() + " entries, sessionId=" + sessionId);
+                lInfo("OpenSession conn#" + connectionNumber + " sessionId=" + sessionId
+                        + " catalog built in " + (System.currentTimeMillis() - t0) +
+                        "ms, " + catalog.size() + " entries");
             } catch (Throwable t) {
                 lError("OpenSession catalog build failed: " + t.getMessage());
             }
         } else {
-            lInfo("OpenSession sessionId=" + sessionId +
+            lInfo("OpenSession conn#" + connectionNumber + " sessionId=" + sessionId +
                     " (DCIM available=" + provider.isAvailable() + ")");
         }
         // PIMA 15740 §10.5.2 — the OpenSession RESPONSE carries no parameters:
@@ -279,11 +319,22 @@ public class PtpCommandHandler {
     }
 
     private void handleCloseSession(int tid, long[] params) {
-        if (store.snapshot().ptpSession() != BridgeState.PtpSessionPhase.OPEN) {
+        BridgeState current = store.snapshot();
+        if (current.ptpSession() != BridgeState.PtpSessionPhase.OPEN) {
             writeResponse(PtpStd.SESSION_NOT_OPEN, tid);
             return;
         }
-        lInfo("CloseSession sessionId=" + store.snapshot().sessionId());
+        // A different connection (one that never successfully opened a session)
+        // should not close ours — from its perspective the session is not open.
+        if (current.sessionConnectionNumber() != connectionNumber) {
+            lWarn("CloseSession on connection #" + connectionNumber
+                    + " that does not own the open session (owned by conn#"
+                    + current.sessionConnectionNumber() + ") — SESSION_NOT_OPEN");
+            writeResponse(PtpStd.SESSION_NOT_OPEN, tid);
+            return;
+        }
+        lInfo("CloseSession conn#" + connectionNumber
+                + " sessionId=" + Integer.toHexString(current.sessionId()));
         ownedSessionId = 0;
         store.dispatch(BridgeEvent.of(BridgeEvent.Kind.PTP_SESSION_CLOSED));
         writeResponse(PtpStd.OK, tid);

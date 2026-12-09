@@ -33,7 +33,7 @@ public final class Reducer {
                                 BridgeState.PtpSessionPhase.CLOSED,
                                 BridgeState.MdnsPhase.STOPPED,
                                 BridgeState.ApoPhase.NORMAL,
-                                null, null, 0, -1),
+                                null, null, 0, 0, -1),
                         Effect.of(Effect.Kind.UI_RENDER));
 
             case SERVICE_START:
@@ -132,25 +132,34 @@ public final class Reducer {
                 if (s.ptp() == BridgeState.PtpPhase.STOPPED) return Transition.unchanged(s);
                 // Listener gone ⇒ any session died with it.
                 return Transition.to(s.withPtp(BridgeState.PtpPhase.STOPPED)
-                        .withSession(BridgeState.PtpSessionPhase.CLOSED, 0)
+                        .withSession(BridgeState.PtpSessionPhase.CLOSED, 0, 0)
                         .withActiveTid(-1));
 
             case PTP_SESSION_OPENED:
                 // OpenSession is legal only on a running bridge with a
-                // listening server and no session yet. The caller (handler)
-                // answers SESSION_ALREADY_OPEN when this returns unchanged
-                // because a session already exists.
+                // listening server. Caller (PtpCommandHandler) decides the
+                // response code — Reducer just gates the state transition.
+                //
+                // §1.6.2 — one TCP command channel = one Connection Number =
+                // one session. When a session already exists the Reducer
+                // returns unchanged; the caller then distinguishes:
+                //   - same Connection Number → SESSION_ALREADY_OPEN (idempotent
+                //     retry on the same link — PIMA 15740 §10.5.2)
+                //   - different Connection Number → DEVICE_BUSY (standard
+                //     §1.6.3 — responder limits concurrent sessions and tells
+                //     the initiator to release the connection and retry later)
                 if (s.service() != BridgeState.ServicePhase.RUNNING) return Transition.unchanged(s);
                 if (s.ptp() != BridgeState.PtpPhase.LISTENING) return Transition.unchanged(s);
-                if (s.ptpSession() != BridgeState.PtpSessionPhase.CLOSED) return Transition.unchanged(s);
                 if (e.value() <= 0) return Transition.unchanged(s);
-                return Transition.to(s.withSession(BridgeState.PtpSessionPhase.OPEN, e.value()),
+                if (e.connectionNumber() <= 0) return Transition.unchanged(s);
+                if (s.ptpSession() != BridgeState.PtpSessionPhase.CLOSED) return Transition.unchanged(s);
+                return Transition.to(s.withSession(BridgeState.PtpSessionPhase.OPEN, e.value(), e.connectionNumber()),
                         Effect.of(Effect.Kind.UI_RENDER));
 
             case PTP_SESSION_CLOSED:
                 if (s.ptpSession() != BridgeState.PtpSessionPhase.OPEN) return Transition.unchanged(s);
                 // Closing a session implicitly ends any in-flight transaction.
-                return Transition.to(s.withSession(BridgeState.PtpSessionPhase.CLOSED, 0)
+                return Transition.to(s.withSession(BridgeState.PtpSessionPhase.CLOSED, 0, 0)
                         .withActiveTid(-1),
                         Effect.of(Effect.Kind.UI_RENDER));
 
@@ -200,7 +209,7 @@ public final class Reducer {
                 return Transition.to(
                         s.withService(BridgeState.ServicePhase.STOPPING)
                                 .withPtp(BridgeState.PtpPhase.STOPPING)
-                                .withSession(BridgeState.PtpSessionPhase.CLOSED, 0)
+                                .withSession(BridgeState.PtpSessionPhase.CLOSED, 0, 0)
                                 .withActiveTid(-1)
                                 .withMdns(BridgeState.MdnsPhase.STOPPING)
                                 .withWifi(BridgeState.WifiPhase.OFF)
@@ -220,7 +229,7 @@ public final class Reducer {
                         s.with(BridgeState.ServicePhase.DESTROYED, BridgeState.WifiPhase.OFF,
                                 BridgeState.PtpPhase.STOPPED, BridgeState.PtpSessionPhase.CLOSED,
                                 BridgeState.MdnsPhase.STOPPED, BridgeState.ApoPhase.NORMAL,
-                                null, null, 0, -1),
+                                null, null, 0, 0, -1),
                         Effect.of(Effect.Kind.UI_RENDER));
 
             default:
