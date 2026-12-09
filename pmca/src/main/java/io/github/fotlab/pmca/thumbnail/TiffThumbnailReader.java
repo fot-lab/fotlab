@@ -323,7 +323,7 @@ final class TiffThumbnailReader {
             byte[] bytes = readRel(fast.offset, fast.length);
             if (bytes != null && JpegSofParser.looksLikeJpeg(bytes)) {
                 return ThumbnailResult.ok(bytes, DCF_THUMB_WIDTH, DCF_THUMB_HEIGHT, true,
-                        ThumbnailResult.SOURCE_IFD, "IFD1-fast");
+                        ThumbnailResult.SOURCE_IFD1, "IFD1-fast");
             }
             // The payload moved or the file changed under us; the full ladder
             // re-validates every candidate from scratch, so just fall through.
@@ -452,7 +452,7 @@ final class TiffThumbnailReader {
 
         debug(name + ": IFD1 fast hit " + wh[0] + "x" + wh[1] + " len=" + length
                 + " — IFD0 entries and MakerNote not read");
-        return new Candidate(offset, (int) length, ThumbnailResult.SOURCE_IFD, "IFD1-fast");
+        return new Candidate(offset, (int) length, ThumbnailResult.SOURCE_IFD1, "IFD1-fast");
     }
 
     // ========================================================================

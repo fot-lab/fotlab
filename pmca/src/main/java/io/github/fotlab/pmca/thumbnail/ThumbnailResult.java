@@ -25,10 +25,14 @@ public final class ThumbnailResult {
     /** The file could not be read / is not a TIFF container. */
     public static final int IO_ERROR = 4;
 
-    /** Thumbnail pointer came from the standard 0x0201/0x0202 pair in IFD0/IFD1.
-     *  The containing TIFF structure is the file itself for ARW, and the Exif APP1
-     *  segment for JPEG. */
+    /** Thumbnail pointer came from the full ladder's IFD0/IFD1 scan. */
     public static final String SOURCE_IFD = "ifd";
+    /**
+     * Thumbnail came straight from the IFD1 DCF fast path — IFD0 entries and the
+     * MakerNote stage were never read. Distinct from {@link #SOURCE_IFD} so callers
+     * can log or short-circuit differently.
+     */
+    public static final String SOURCE_IFD1 = "ifd1";
     /** Thumbnail pointer came from Sony MakerNote 0xB028 / 0x0088+0x0089. */
     public static final String SOURCE_MAKERNOTE = "makernote";
 
@@ -41,7 +45,7 @@ public final class ThumbnailResult {
     public final int height;
     /** True when {@link #width}/{@link #height} were actually read from a SOF segment. */
     public final boolean dimsFromSof;
-    /** {@link #SOURCE_IFD} or {@link #SOURCE_MAKERNOTE}; null on failure. */
+    /** {@link #SOURCE_IFD}, {@link #SOURCE_IFD1} or {@link #SOURCE_MAKERNOTE}; null on failure. */
     public final String source;
     /** Human-readable location ("IFD0"/"IFD1"/"MakerNote/0xB028") or failure reason. */
     public final String detail;

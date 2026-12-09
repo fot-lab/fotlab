@@ -108,8 +108,13 @@ public final class ThumbnailProvider {
             return r;
         }
 
-        // Size threshold only decides the log level — the bytes are never touched.
-        if (!r.dimsFromSof) {
+        // Fast path (IFD1 DCF hit) has already done its own size check at the
+        // extractor level — skip the long-edge threshold entirely and log plainly.
+        // Ladder path keeps the long-edge decision below.
+        if (ThumbnailResult.SOURCE_IFD1.equals(r.source)) {
+            debug(name + ": thumbnail " + r.width + "x" + r.height + " (" + r.size() + "B, "
+                    + r.detail + ") fast hit — passthrough (" + dt + "ms)");
+        } else if (!r.dimsFromSof) {
             info(name + ": thumbnail " + r.size() + "B from " + r.detail
                     + ", SOF unparsed so long edge unknown — passthrough as-is (" + dt + "ms)");
         } else if (r.longEdge() > LONG_EDGE_INFO_THRESHOLD) {
