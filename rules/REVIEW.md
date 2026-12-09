@@ -96,6 +96,7 @@ The detail file name **must** equal its ID plus `.md`.
 | `ROLLBK` | Architecture Rollback Guard | Process rules that forbid silently degrading or removing first-party architecture to make CI green or to simplify a fix. Item count: see `ACTION-ROLLBK-000001` |
 | `QUEUED` | Camera Transfer Queue | First-party camera feature transfer semantics: download/upload batch queueing, link-loss behaviour, resume and persistence, cross-device identity, and user-facing queue management. Area prefix `CAMERA` |
 | `CONNCT` | Camera Connection Lifecycle | First-party camera feature connection lifecycle: PTP/IP socket keepalive, Android background throttling (Doze / `IMPORTANCE_CACHED`), reconnect/backoff scheduling, foreground-service pinning, and socket-layer TCP keepalive. Area prefix `CAMERA` |
+| `TRANSP` | Camera PTP/IP Wire Transport | First-party camera feature wire behaviour: transaction serialization and locking, packet framing and unexpected-packet handling, data-phase versus transaction boundaries, cancel semantics, and event-connection routing. Area prefix `CAMERA` |
 
 ## Status & Priority
 

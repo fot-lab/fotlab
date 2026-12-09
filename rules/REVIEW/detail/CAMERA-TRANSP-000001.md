@@ -1,0 +1,93 @@
+# PTP/IP command-channel serialization — every transaction is serialized end to end; interleaving is only possible between transactions, and that is accepted
+
+- ID: CAMERA-TRANSP-000001
+- Status: Observation
+- Priority: P2
+- Created: 2026-12-09
+- Owner: —
+- Related: `FOTLAB-SURVEY-000003`, `CAMERA-CONNCT-000002`, `CAMERA-OPCODE-000001`, `CAMERA-QUEUED-000004`
+
+## Background & Goal
+
+Triggered by the streaming-listing change in the camera grid (`608f3f9`): the grid now paints on `GetObjectHandles` and issues **one `GetObjectInfo` transaction per handle**, while visible cells additionally issue `GetThumb` transactions. The open questions were:
+
+1. Do those commands leave the client through one serialized path (mutex) or in parallel?
+2. Does PTP/IP require the client to serialize?
+3. May a command be injected *inside* a data phase, or only between transactions?
+4. Does TCP itself allow such an interleaving, and how does our reader treat an unexpected packet?
+
+Static reading only — no code was changed, `pmca/` was not touched. This item records the answer and the decision taken on it.
+
+## Finding
+
+### F1. Two layers of mutex serialize every PTP transaction 📄
+
+- `PtpSession` holds a `Mutex`; `execute()`, `deviceInfo()`, `open()` and `close()` all run inside `mutex.withLock {}`, and the transaction id is allocated **inside** the lock (`PtpSession.kt:85-99`, `:68-83`, `:114-129`, `:164-170`). Consequence: ids are strictly monotonic and always match wire order — no out-of-order tid can be produced locally.
+- `IpPtpTransport` holds a second `Mutex`; `transact()` holds it for the **entire** transaction — writing `COMMAND_REQUEST`, writing `START_DATA`/`DATA`, and reading all the way to the matching `COMMAND_RESPONSE` (`IpPtpTransport.kt:177-235`). `open()`/`close()` use the same lock (`:108-130`).
+
+So the client has four concurrent producers — the listing flow, one thumbnail coroutine per visible cell, the download coroutine, and the keepalive `GetDeviceInfo` — and all of them collapse into a single queue. `feature/camera` contains **no** `Semaphore`, `limitedParallelism` or `async`, i.e. nothing bounds or reorders that queue.
+
+### F2. Serialization granularity is one transaction, not one transfer 📄
+
+`DownloadAction.executePtp` loops `GetPartialObject` chunk by chunk, and **each chunk is its own transaction** taking the lock independently (`DownloadAction.kt:57-72`). The lock is therefore released between chunks, and the camera can legitimately observe:
+
+```text
+… End Data → Response(chunk n) | COMMAND_REQUEST(thumb) → … → Response | COMMAND_REQUEST(chunk n+1) → …
+```
+
+The same holds for the listing: each `GetObjectInfo` is a self-contained transaction, so a thumbnail request slots in between two of them. This is the client's **only** interleaving point, and it sits at a transaction boundary — never inside a data phase.
+
+### F3. The standard requires serialization inside a transaction and defines exactly one in-band interruption 📄 ❔
+
+Per `FOTLAB-SURVEY-000003` (a transcription of PIMA 15740:2000 and PTP/IP, **not** the primary PDF):
+
+- PIMA §9.3 — a transaction is an atomic invocation of one operation; within a session transactions are synchronous and blocking and **only one may run at a time**; structure is `Operation Request → [Data Phase] → Operation Response` (`FOTLAB-SURVEY-000003.md:70-81`).
+- PTP/IP — the command/data connection carries operation request, response and data; events use the separate event connection; the data-in sequence is `Start Data → Data×N → End Data → Operation Response` (`:343-435`).
+- The only packet defined to appear **during** a running transaction is `Cancel` (type 11, carrying the transaction id): the responder answers `Transaction Cancelled (0x201F)` and drains the remaining data packets (`:433`, `:440`).
+
+❔ Unverified: the exact MUST/SHOULD wording of CIPA DC-X005 on "no other operation request may be received during a data phase" — the survey is a secondary source. The reading above is therefore a conclusion from the transaction model, not a quotation.
+
+### F4. TCP frames by length prefix, so "interleaving" is a protocol-level question 📄
+
+`IpHandshake.readPacket` reads an 8-byte header and then `declared − 8` bytes (`IpHandshake.kt:261-269`), so any byte-aligned packet can be parsed out of a TCP stream. TCP permits an arbitrary write; the protocol decides its meaning. Two writers on one stream would corrupt framing — which is exactly why the event connection has `eventWriteMutex` (`IpPtpTransport.kt:58-65`).
+
+### F5. What our client does with an unexpected packet 📄
+
+| Read path | Unexpected packet | Effect |
+| --- | --- | --- |
+| `waitForResponse` (no data phase) | not `COMMAND_RESPONSE` → `continue`; mismatched transaction id → `continue` (`IpPtpTransport.kt:238-246`) | the foreign response is **dropped permanently**; its sender would time out |
+| `readCommandAckPayload` (data-in) | `START_DATA` skipped; `DATA`/`END_DATA` appended **without checking the transaction id**; `COMMAND_RESPONSE` with mismatched id → `continue`; everything else (`EVENT` 8, `PING` 13, `CANCEL` 11, `COMMAND_REQUEST` 6) dropped by `else -> continue` (`:255-281`) | see F6 |
+| `readDataSocket` (Fuji type-11 / 55742) | 8-byte length prefix + payload, then drain the command channel until the matching `COMMAND_RESPONSE`; other packets dropped; `IOException` breaks out with `responseCode = -1` (`:291-334`) | `-1` reaches `checkResponse`, which throws `PtpResponseException` — never mistaken for success |
+| event reader | `EVENT` → `MutableSharedFlow`, `PING` → reply `PONG`, `PONG` → complete the waiter, `else -> Unit` (`:346-376`) | 1 s read timeout is the poll interval, not a link failure |
+
+### F6. Residual risks recorded separately from the interleaving verdict 📄
+
+These are not part of the "may we interleave?" answer; they are adjacent findings met while reading the same code.
+
+1. **`DATA`/`END_DATA` payload is not matched against the transaction id.** A stray data phase would be concatenated into the current payload — silent corruption rather than an error. Low probability for browsing operations (small datasets), zero protection on a sloppy device.
+2. **`CANCEL` (type 11) is invisible to us, and we can never send one.** Both readers drop it via `else -> continue`, and `PtpContainer.ipCancel()` has **no call site anywhere in the repository** (`PtpContainer.kt:341-347`). A user "cancel transfer" cancels the coroutine only; the camera is never told, and the channel stays occupied until the transaction finishes or the socket times out. Same family as `CAMERA-QUEUED-000004` (service-level-only cancel).
+3. **Thumbnail transactions are unbounded and uncached.** Every visible cell launches its own coroutine, there is no concurrency cap and no repository-level thumbnail cache (bitmaps live in a `remember(handle)`), so scrolling enqueues tens of `GetThumb` transactions that compete with the streaming listing for the same lock — the practical cause of long-lived skeleton cells.
+4. **`ping()` correctly bypasses the session lock** (`PtpSession.kt:101-112`, `IpPtpTransport.kt:144-175`): it travels on the event connection and is the only packet that can reach the device while a long transfer owns the command channel. This is *not* command-channel interleaving and needs no change.
+
+## Impact / Conflict
+
+**Decision (user, 2026-12-09):** interleaving between transactions, with every transaction complete, is acceptable — no architecture change is requested for serialization.
+
+Consequences worth keeping on record:
+
+- Serialization is a property of the design, not an accident: the session lock plus the transport lock mean a future "high-priority command" feature must be built as **transaction-boundary scheduling** (a priority queue in front of `PtpSession.execute`) or over the event connection. Writing into an open data phase is not an option.
+- Mid-data-phase injection would additionally break a single-reader responder (the `pmca/` server loop cannot read a packet while streaming — recorded in `pmca/agents/review/LIFECYCLE-STATE-AUDIT.md` A2). Noted for context only; out of scope here.
+- No conflict with existing rules. Complements `CAMERA-CONNCT-000002` F4 (transport-level shared state), `CAMERA-OPCODE-000001` (bearer affinity per opcode) and `FOTLAB-SURVEY-000003` (protocol reference).
+
+## Recommendation
+
+- **Accept as-is for serialization** — no change to the mutex layering.
+- Optional, independent follow-ups, smallest first:
+  1. Match `DATA`/`END_DATA` against the transaction id and discard mismatches.
+  2. Either wire `ipCancel()` into the transfer-cancel path or delete the unused builder, so the client's cancel story is explicit rather than accidental.
+  3. Cap concurrent thumbnail transactions (`Semaphore`) and add a repository-level thumbnail cache — the largest remaining UX win after the streaming listing.
+  4. ❔ Real-device probe: on an ILCE body, send a `COMMAND_REQUEST` between two `GetPartialObject` transactions and observe whether it is ignored, queued or treated as a protocol error. Unverified until measured.
+
+## Change History
+
+- 2026-12-09 — Created. Records the command-channel serialization investigation that followed the streaming-listing change (`608f3f9`): two-layer mutex serialization, transaction-granularity interleaving, the PTP/IP transaction model behind it, our readers' handling of unexpected packets, and the decision to accept transaction-boundary interleaving. Four adjacent findings kept as follow-ups (data-phase id matching, `ipCancel` unused, unbounded thumbnail transactions, real-device probe).
