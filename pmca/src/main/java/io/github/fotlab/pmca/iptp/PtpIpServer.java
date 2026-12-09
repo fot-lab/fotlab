@@ -134,11 +134,12 @@ public class PtpIpServer implements Resource {
      * exactly one response: dropping a command after answering it is legal,
      * dropping a queued command unanswered is not.
      *
-     * <p>Behaviour is identical to "capacity N+10, refuse at N": with the
-     * refusal happening first, the queue can never hold more than N, so the
-     * headroom would never be used.
+     * <p>The value is deliberately small: it only absorbs a short burst from a
+     * peer that pipelines slightly faster than we drain, it is not a work
+     * buffer. The refusal happens before the enqueue, so the queue can never
+     * hold more than this — there is no unused headroom above the limit.
      */
-    private static final int MAX_PENDING_COMMANDS = 100;
+    private static final int MAX_PENDING_COMMANDS = 5;
 
     public PtpIpServer(DcimProvider provider, PtpObjectCatalog catalog) {
         this(provider, catalog, PTP_PORT, null);

@@ -479,11 +479,12 @@ switch (opcode) {
 | 条件 | 动作 |
 |------|------|
 | 队列有空间 | `offer()` 入队，交给 worker 串行执行 |
-| 队列已满（`MAX_PENDING_COMMANDS = 100`） | 就地回 `DEVICE_BUSY (0x2019)`，**然后丢掉这个刚收到的包**，不入队 |
+| 队列已满（`MAX_PENDING_COMMANDS = 5`） | 就地回 `DEVICE_BUSY (0x2019)`，**然后丢掉这个刚收到的包**，不入队 |
 | 命令短于 10 字节（拿不到 opcode/TID） | 无法构造响应 → 记日志并关闭连接（§2.3.6 报文违例） |
 
 判定依据：PTP 一个会话同一时刻只有一个事务（§1.6.4），规范客户端在途事务恒为 1；
-队列深度到 100 说明对端在流水线发包，属于违约，再缓存下去只是把违约变成内存增长。
+深度取 5 只用来吸收"对端排得比我们取得快"的短脉冲，不是工作缓冲区 —— 再深也只是把
+对端的违约变成我们的内存占用。
 `DEVICE_BUSY` 是标准响应码，用它拒绝对单个事务是完整的收尾 —— 关键区别：
 **先应答再丢弃**（合法），**丢弃已入队且未应答的命令**（不合法，会让某个 TransactionID 永远
 等不到响应）。所以闸门只拦"还没成为事务"的包，队列里已接受的命令一律执行完。
@@ -491,8 +492,8 @@ switch (opcode) {
 `0x2019` 的应答由 reader 线程直接写出（`PacketWriter` 同步，帧不会与 worker 交错），
 因此该响应可能先于更早入队事务的响应发出 —— PTP 按 TransactionID 匹配响应，这不算违规。
 
-`MAX_PENDING_COMMANDS` 是单一常量，拒绝先于入队，所以"容量 N+10、到 N 拒绝"在行为上
-与之等价，那 10 条余量永远不会被用到。
+`MAX_PENDING_COMMANDS` 是单一常量（当前 **5**），拒绝先于入队，所以"容量 N+10、到 N 拒绝"
+在行为上与之等价，那 10 条余量永远不会被用到。
 
 ---
 
@@ -531,7 +532,7 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 | `DataPhaseInfo == 2`（客户端要写数据） | 命令阶段直接回 `OPERATION_NOT_SUPPORTED (0x2005)`，不等 data phase；随后到达的 data 包按 §2.7.2.1 读掉丢弃 |
 | `DataPhaseInfo` 不是 1 也不是 2 | 报文不合规，回 `GENERAL_ERROR (0x2002)`（不猜语义，保持连接可用） |
 | COMMAND_REQUEST payload < 10 字节 | 无法确定 TransactionID，回不出响应 → 记日志并关闭连接 |
-| 命令队列已满（100 条待执行） | 就地回 `DEVICE_BUSY (0x2019)` 并丢弃该命令，不入队；不阻塞读线程，不打断已入队事务 |
+| 命令队列已满（5 条待执行） | 就地回 `DEVICE_BUSY (0x2019)` 并丢弃该命令，不入队；不阻塞读线程，不打断已入队事务 |
 | 命令通道收到 COMMAND_REQUEST / CANCEL / PROBE / data 之外的包类型 | 协议违例，关闭连接（§2.3 包类型是闭集） |
 | 事件通道收到 CANCEL / PROBE 之外的包类型 | 协议违例，关闭事件通道并连带关闭整条 PTP/IP 连接 |
 | 首个包不是 init 包 | 记录日志后关闭该 TCP 连接 |
@@ -629,4 +630,4 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 | 2026-12-08 | 全栈合规复查：新增 §15 对照表。§12 补"重复 Init Event Request 拒绝""通道联动断开""事件通道未定义包类型断开""Cancel 按 TID 生效"；§13 补 DataPhaseInfo 非法值、短包、未定义包类型、版本不匹配、offset 越界等处理；响应码表/操作码表/格式码表逐项对齐标准；OpenSession 响应去掉多余参数；GetPartialObject 支持 2 参数形式 |
 | 2026-12-08 | dataset 层订正：§7.1 DeviceInfo 改为 UINT32 数组计数 + 全部 counted string（VendorExtensionDesc 不再写死 64 字节）；§7.5 StorageInfo FilesystemType 改 0x0002 + counted string；§7.8 ObjectInfo 改为标准 52 字节固定段（UINT32 尺寸/位深、无 ObjectType）+ 4 个 counted string；§7.6 GetNumObjects 改用响应参数；§7.7 明确 handle 0 不出现在列表；§8 格式过滤改为严格比对（目录=0x3001）；§9 改为单 session 事实描述；§15 补 dataset 与 handle 语义条目 |
 | 2026-12-09 | 双通道生命周期订正（DC-X005 §2.2.3.2/§2.2.3.3/§2.3.3/§2.5）：①去掉命令通道的 120s 空闲读超时（空闲不是错误，且本机客户端把 probe 发在事件通道，命令通道整天无字节），改为"仅握手期 60s 期限、识别后 `setSoTimeout(0)`"；②`shutdown()` 改为对称联动，命令通道结束时连带关闭事件通道，两 runner 用 `paired` 互指并在关闭前解绑；③事件通道槽位改为暂定占用，Ack 写失败即回滚，避免该 Connection Number 永久拒绝重试。§10 表、§12、§15.1、变更记录同步 |
-| 2026-12-09 | 新增 §11.1 路由闸门：命令队列改为有界（`MAX_PENDING_COMMANDS = 100`），reader 用 `offer` 入队、永不阻塞（probe/CANCEL 就在这条线程上）；满时就地回 `DEVICE_BUSY (0x2019)` 并丢弃该包，不消耗事务状态。§13 错误表补该行。worker 停止改为 `STOP` 标记 + interrupt 双保险（队列满时标记可能挤不进去） |
+| 2026-12-09 | 新增 §11.1 路由闸门：命令队列改为有界（`MAX_PENDING_COMMANDS`，取 **5**），reader 用 `offer` 入队、永不阻塞（probe/CANCEL 就在这条线程上）；满时就地回 `DEVICE_BUSY (0x2019)` 并丢弃该包，不消耗事务状态。§13 错误表补该行。worker 停止改为 `STOP` 标记 + interrupt 双保险（队列满时标记可能挤不进去） |
