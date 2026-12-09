@@ -21,6 +21,7 @@ import io.github.fotlab.fotlab.feature.camera.protocol.SonyHttpSession
 import io.github.fotlab.fotlab.feature.camera.transport.SonyHttpTransport
 import io.github.fotlab.fotlab.feature.camera.transport.UsbPtpTransport
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -100,28 +101,41 @@ suspend fun connectPtp(
         )
     }
     session.onLinkDead = { error -> onLinkBroken(error.message ?: transport.label) }
-    val identity = session.open()
-    val path = resolvePtpPath(device, profile)
-    val routine = CameraRoutine.forPtp(
-        session = session,
-        path = path,
-        profile = profile,
-        ptpStdOnly = ptpStdOnly,
-    )
-    val eventJob = scope.launch {
-        session.events().collect { event ->
-            lastEvent.value = event
-            onEvent(event)
+    // A failed establishment owns the sockets it opened and must close them. A PTP/IP
+    // responder keeps one connection (and one session) — leaving either behind makes the
+    // next tap answer "already open", which reads to the user as "connect is broken and
+    // only works after several tries".
+    var eventJob: Job? = null
+    try {
+        val identity = session.open()
+        val path = resolvePtpPath(device, profile)
+        val routine = CameraRoutine.forPtp(
+            session = session,
+            path = path,
+            profile = profile,
+            ptpStdOnly = ptpStdOnly,
+        )
+        val reader = scope.launch {
+            session.events().collect { event ->
+                lastEvent.value = event
+                onEvent(event)
+            }
         }
+        eventJob = reader
+        val connection = ActiveConnection(
+            device = device,
+            routine = routine,
+            repository = CameraFileRepository(context, routine),
+            eventJob = reader,
+            ptpSession = session,
+        )
+        return connection to identity
+    } catch (error: Throwable) {
+        eventJob?.cancel()
+        // Sends CloseSession when the session got that far, then closes both sockets.
+        runCatching { session.close() }
+        throw error
     }
-    val connection = ActiveConnection(
-        device = device,
-        routine = routine,
-        repository = CameraFileRepository(context, routine),
-        eventJob = eventJob,
-        ptpSession = session,
-    )
-    return connection to identity
 }
 
 /** Open a Sony Camera Remote API beta HTTP JSON-RPC session. */
@@ -141,7 +155,14 @@ suspend fun connectHttpSony(
     // issues getSchemeList + getApplicationInfo which covers every layer of
     // the path: TCP refused → HTTP 404 → JSON-RPC error → success. If this
     // fails the fallback loop catches it and moves to the next candidate.
-    SonyHttpSession(transport).open()
+    try {
+        SonyHttpSession(transport).open()
+    } catch (error: Throwable) {
+        // A candidate that failed must not keep its HTTP client alive for the
+        // whole process lifetime.
+        runCatching { transport.close() }
+        throw error
+    }
 
     val path = TransportPath.HTTP_IP_SONY_NEX
     val routine = CameraRoutine.forHttp(
@@ -190,7 +211,12 @@ suspend fun connectDlnaContentDirectory(
 
     // TCP refused → HTTP 404 → SOAP error → DIDL-Lite parse failure all throw.
     // An empty directory is still a valid connection; only transport errors fail.
-    transport.resolveRootId()
+    try {
+        transport.resolveRootId()
+    } catch (error: Throwable) {
+        runCatching { transport.close() }
+        throw error
+    }
 
     val path = TransportPath.DLNA_IP_SONY_NEX
     val routine = CameraRoutine.forDlna(

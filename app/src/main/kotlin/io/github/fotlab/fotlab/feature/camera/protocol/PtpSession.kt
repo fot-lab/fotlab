@@ -9,6 +9,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
@@ -109,16 +110,62 @@ class PtpSession(
         link(declareFailure = false) { transport.open() }
         val deviceInfo = callLocked(PtpOpcode.GET_DEVICE_INFO, intArrayOf(), null, true, false)
         identity = DeviceInfoDecoder.decode(deviceInfo.data)
-        val opened = callLocked(
-            PtpOpcode.OPEN_SESSION,
-            intArrayOf(sessionId),
-            null,
-            false,
-            false,
-        )
-        checkResponse(PtpOpcode.OPEN_SESSION, opened.responseCode)
+        openSessionLocked()
         sessionOpen = true
         identity
+    }
+
+    /**
+     * Open the session, with the one recovery PTP defines for the answer "already open".
+     *
+     * `SessionAlreadyOpen (0x201E)` is not a verdict to hand to the user: it says the
+     * responder still believes a session is open for this initiator — another attempt's
+     * connection that never reached CloseSession, or an earlier run of this app whose
+     * socket died without one. A PTP/IP responder has a single connection slot, so the
+     * only way forward is CloseSession and ask again; without it the user has to tap
+     * "connect" repeatedly until the responder's session times out, which is exactly how
+     * this looked from the outside.
+     *
+     * `DeviceBusy (0x2019)` takes the same ladder because a responder that is still
+     * finishing its own teardown answers with it.
+     *
+     * Bounded by [MAX_OPEN_SESSION_ATTEMPTS]: past that the refusal goes out unchanged,
+     * code and parameters intact, so the UI can still say which refusal it was.
+     */
+    private suspend fun openSessionLocked() {
+        var attempt = 0
+        while (true) {
+            attempt++
+            val opened = callLocked(
+                PtpOpcode.OPEN_SESSION,
+                intArrayOf(sessionId),
+                null,
+                false,
+                false,
+                allowErrorResponse = true,
+            )
+            val code = opened.responseCode
+            if (code == PtpOpcode.Response.OK) return
+            val recoverable = code == PtpOpcode.Response.SESSION_ALREADY_OPEN ||
+                code == PtpOpcode.Response.DEVICE_BUSY
+            if (recoverable && attempt < MAX_OPEN_SESSION_ATTEMPTS) {
+                // The responder holds a session; releasing it is the only move available.
+                // A refusal here is not fatal — the OpenSession retry below is the real test.
+                closeSessionQuietly()
+                delay(OPEN_SESSION_RETRY_DELAY_MS)
+                continue
+            }
+            checkResponse(PtpOpcode.OPEN_SESSION, code, opened.params)
+        }
+    }
+
+    /** Close the responder-side session, ignoring every outcome. */
+    private suspend fun closeSessionQuietly() {
+        runCatching {
+            val tid = nextTransactionId()
+            link(declareFailure = false) { transport.transact(tid, PtpOpcode.CLOSE_SESSION) }
+        }
+        Unit
     }
 
     suspend fun execute(
@@ -193,10 +240,11 @@ class PtpSession(
         expectDataIn: Boolean,
         ensureSession: Boolean,
         declareFailure: Boolean = true,
+        allowErrorResponse: Boolean = false,
     ): PtpTransactionResult {
         if (ensureSession && !sessionOpen) {
             val opened = callLocked(PtpOpcode.OPEN_SESSION, intArrayOf(sessionId), null, false, false)
-            checkResponse(PtpOpcode.OPEN_SESSION, opened.responseCode)
+            checkResponse(PtpOpcode.OPEN_SESSION, opened.responseCode, opened.params)
             sessionOpen = true
         }
         val tid = nextTransactionId()
@@ -206,13 +254,13 @@ class PtpSession(
         // Any response — OK or PTP error code — proves the peer is alive; a broken
         // link throws out of [link] before we reach this line.
         touch()
-        checkResponse(code, result.responseCode)
+        if (!allowErrorResponse) checkResponse(code, result.responseCode, result.params)
         return result
     }
 
-    private fun checkResponse(code: Int, response: Int) {
+    private fun checkResponse(code: Int, response: Int, params: List<Long> = emptyList()) {
         if (response != PtpOpcode.Response.OK) {
-            throw PtpResponseException(code, response)
+            throw PtpResponseException(code, response, params)
         }
     }
 
@@ -252,6 +300,14 @@ class PtpSession(
         )
         if (declareFailure) declareLinkDead(wrapped)
         throw wrapped
+    }
+
+    private companion object {
+        /** OpenSession attempts a "session already open" answer earns, first one included. */
+        const val MAX_OPEN_SESSION_ATTEMPTS: Int = 3
+
+        /** Pause after CloseSession before asking again — the responder needs it to settle. */
+        const val OPEN_SESSION_RETRY_DELAY_MS: Long = 300L
     }
 }
 
