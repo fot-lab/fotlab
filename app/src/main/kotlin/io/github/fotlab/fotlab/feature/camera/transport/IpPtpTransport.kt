@@ -17,7 +17,6 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -68,12 +67,16 @@ class IpPtpTransport(
     private val pendingPong = AtomicReference<CompletableDeferred<Unit>?>(null)
 
     /**
-     * Whether the camera answered our probe request at least once.
+     * Whether this link still speaks the PTP/IP probe.
      *
-     * Not every camera implements the PTP/IP probe. One unanswered request is
-     * enough to conclude that this device does not speak it, and from then on
-     * the probe is left alone — a device that stays silent must never be
-     * mistaken for a device that is broken.
+     * CIPA DC-X005 §2.3.13 obliges the responder to answer a probe request
+     * immediately, including while a transfer is running. A responder that
+     * stays silent is therefore out of conformance *at that moment* — which is
+     * all this flag records. It is scoped to the link that saw the silence and
+     * is reset as soon as a new link opens, so a silent camera is never
+     * remembered as "does not speak the probe": the next connection tries
+     * again, and a firmware update, a reboot or a busier moment cannot leave a
+     * permanent verdict behind.
      */
     private val probeSupported = AtomicBoolean(true)
 
@@ -82,26 +85,18 @@ class IpPtpTransport(
      *
      * Older firmwares answer a packet type they do not know by closing the
      * connection. When that happens right after our probe went out, the
-     * honest reading is "this camera does not speak the probe" — not "the
-     * camera is gone". The link-broken report is suppressed once in that case
-     * and the probe is switched off for the session, so an incompatible
-     * camera degrades to the plain PTP-level keepalive instead of looping
-     * through reconnect after reconnect.
+     * honest reading for *this link* is "the probe is not welcome here" — not
+     * "the camera is gone". The link-broken report is suppressed once in that
+     * case and the probe is switched off for this link only, so an
+     * incompatible camera degrades to the plain PTP-level keepalive instead of
+     * looping through reconnect after reconnect. The verdict is deliberately
+     * not carried over to the next link: that one probes again.
+     *
+     * The attribution itself is an inference, not a measured device property —
+     * a link that really died at that instant is caught by the PTP-level probe
+     * that follows, which is why suppressing the report here is safe.
      */
     @Volatile private var probeInFlight: Boolean = false
-
-    companion object {
-        /**
-         * Hosts whose camera never answered a probe request.
-         *
-         * The verdict outlives the session: a camera that closed the event
-         * connection on our probe would otherwise make every new session try
-         * again — and every attempt would end the same way, turning a harmless
-         * incompatibility into a reconnect loop.
-         */
-        private val probeUnsupportedHosts: MutableSet<String> =
-            Collections.synchronizedSet(mutableSetOf<String>())
-    }
 
     override fun events(): Flow<CameraEvent> = events.asSharedFlow()
 
@@ -110,6 +105,9 @@ class IpPtpTransport(
             if (links != null) return@withLock
             val opened = IpHandshake.open(host, port, profile)
             links = opened
+            // A new link always probes again: a silence seen by the previous
+            // link says nothing about this one.
+            probeSupported.set(true)
             startEventReader(opened.event)
         }
         Unit
@@ -132,19 +130,21 @@ class IpPtpTransport(
     /**
      * PTP/IP session-level probe (CIPA DC-X005 type 13/14).
      *
-     * The request goes out on the event connection, which is the only channel
-     * that is guaranteed to be free while the command connection is busy with
-     * a transfer. The response is read by the event reader, which hands it to
+     * The request goes out on the event connection. CIPA DC-X005 §2.3.13
+     * requires the responder to answer a probe immediately, *including while a
+     * transfer is running* — so the probe must not be queued behind the
+     * transaction that owns the command connection, and it never takes the
+     * session lock. The response is read by the event reader, which hands it to
      * the waiter registered here.
      *
-     * Returns `false` when the camera does not implement the probe or when the
-     * answer did not arrive in time. A `false` result is never a verdict on
-     * the link — the caller decides what to do with it.
+     * Returns `false` when this link did not answer in time (or has no event
+     * connection). That is a statement about the current link only: it disables
+     * the probe until the next link is opened, and it is never a verdict on the
+     * device. The caller decides what, if anything, to do with it.
      */
     override suspend fun ping(timeoutMs: Long): Boolean {
         val event = links?.event ?: return false
         if (!probeSupported.get()) return false
-        if (probeUnsupportedHosts.contains(host)) return false
         val waiter = CompletableDeferred<Unit>()
         pendingPong.set(waiter)
         probeInFlight = true
@@ -158,11 +158,11 @@ class IpPtpTransport(
                 waiter.await()
             } != null
             if (!answered) {
-                // The device stayed silent. Either it does not implement the
-                // probe or it is not reachable any more — the PTP-level probe
-                // tells the two apart, so the probe only switches itself off.
+                // The device stayed silent. Either the probe is not welcome on
+                // this link or the device is not reachable any more — the
+                // PTP-level probe tells the two apart, so the probe only
+                // switches itself off, and only for this link.
                 probeSupported.set(false)
-                probeUnsupportedHosts.add(host)
             }
             answered
         } catch (error: IOException) {
@@ -395,11 +395,11 @@ class IpPtpTransport(
         if (linkBroken) return
         if (probeInFlight) {
             // The connection died while our own probe request was on the wire.
-            // Attribute it to the probe — this camera does not speak it — and
-            // keep the link: the PTP-level probe decides whether the link is
-            // really gone.
+            // Attribute it to the probe for this link — the probe is switched
+            // off here, the link is kept, and the PTP-level probe that follows
+            // decides whether the link is really gone. The verdict does not
+            // survive into the next link.
             probeSupported.set(false)
-            probeUnsupportedHosts.add(host)
             probeInFlight = false
             return
         }

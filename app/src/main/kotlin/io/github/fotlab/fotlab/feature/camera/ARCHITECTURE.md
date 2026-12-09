@@ -260,9 +260,12 @@ differs only in the fields it actually changes.
     timing the session out while nothing is being transferred.
   Neither probe judges the link on a single failure. A device that answers with a PTP error
   code has demonstrably spoken, so that is not a failure at all; an I/O failure has to repeat
-  three times before the link is declared dead. A camera that does not implement the session
-  probe simply stays silent: one unanswered request switches the probe off for that host and
-  the session falls back to the PTP-level probe.
+  three times before the link is declared dead. A camera that does not answer the session
+  probe simply stays silent: one unanswered request switches the probe off **for that link
+  only** and the session falls back to the PTP-level probe. The silence is never remembered
+  across connections — CIPA DC-X005 §2.3.13 obliges the responder to answer a probe
+  immediately even during a transfer, so a silence says something about this moment, not
+  about the device.
 - **One failure, one teardown.** Every "the link died" signal — the transport's event reader
   hitting a closed socket, the keepalive giving up, a file operation hitting a dead link —
   is funnelled through `CameraCore.reportLinkFailure`. The signal carries the token of the
