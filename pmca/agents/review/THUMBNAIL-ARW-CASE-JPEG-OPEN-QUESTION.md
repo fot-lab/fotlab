@@ -256,7 +256,7 @@ B6 预估的"最小增量"因此没有变成第二套实现：段解析是新增
 - 结构层面：Exif §4.5.4 / §4.5.8 + exiftool `Exif.pm:1152-1157` 互证"JPG 的 1st IFD 与 ARW 的 IFD1 同一机制、同一组 tag"（B2.1）。
 - 规范层面：存在性 optional、尺寸 160×120 为 DCF 强制 / PTP preferred（B2.2）。
 - 代码层面：机制抽取后 ARW 路径的读序列不变（base=0 时 `base + rel` 退化为原绝对偏移），编译与打包由 CI 判定。
-- 编译/打包：CI run **48222412257** 三 job 全 success（`pmca APK (ilce7m1)` / `pmca SPK` / `PMCA RC Release`），提交 `3d262b3`。首次提交 `8ee41a2` 在 run 48222190848 上因 `BaseLocator` 接口只在文档里存在、代码里漏写声明而编译失败，补声明后转绿 —— 记录的教训是：把接口当"设计图"写进 Javadoc 而忘了写成 `interface`，CI 只会在编译期才说话。
+- 编译/打包：CI run **48222412257** 三 job 全 success（`pmca APK (ilce7m1)` / `pmca SPK` / `PMCA RC Release`），提交 `3d262b3`；后续「JPG 关闭 MakerNote 段」提交 `29f029e` 的 run **48228610757** 亦三 job 全 success。首次提交 `8ee41a2` 在 run 48222190848 上因 `BaseLocator` 接口只在文档里存在、代码里漏写声明而编译失败，补声明后转绿 —— 记录的教训是：把接口当"设计图"写进 Javadoc 而忘了写成 `interface`，CI 只会在编译期才说话。
 
 **未验证（不得当作已成立）**
 
