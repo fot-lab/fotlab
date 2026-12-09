@@ -789,17 +789,17 @@ fun CameraScreen() {
                 // read count on the right. Reusing this line keeps the chrome from growing a
                 // second row that appears and disappears within seconds; the sync glyph is what
                 // says "still working", this is only the number.
-                val transferLabel = progress?.let { value ->
-                    when (value.state) {
-                        TransferState.RUNNING -> stringResource(
-                            id = R.string.camera_transfer_progress,
-                            value.objectName,
-                            (value.fraction * 100).toInt(),
-                        )
-                        TransferState.COMPLETED -> stringResource(id = R.string.camera_transfer_completed)
-                        TransferState.FAILED -> stringResource(id = R.string.camera_transfer_failed)
-                        TransferState.CANCELLED -> stringResource(id = R.string.camera_transfer_cancelled)
-                    }
+                //
+                // The object name is the only part allowed to ellipsize. It is the part that
+                // can be arbitrarily long, while the percentage is the reason the line exists —
+                // truncating "12.jpg · 96%" into "12.jpg · 9…" would drop exactly the number
+                // the user is watching.
+                val transfer = progress
+                val transferStateLabel = when (transfer?.state) {
+                    TransferState.COMPLETED -> stringResource(id = R.string.camera_transfer_completed)
+                    TransferState.FAILED -> stringResource(id = R.string.camera_transfer_failed)
+                    TransferState.CANCELLED -> stringResource(id = R.string.camera_transfer_cancelled)
+                    else -> null
                 }
                 val listingLabel = when {
                     !listing -> null
@@ -810,18 +810,46 @@ fun CameraScreen() {
                         objects.size,
                     )
                 }
-                if (transferLabel != null || listingLabel != null) {
+                if (transfer != null || listingLabel != null) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = transferLabel.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        Row(
                             modifier = Modifier.weight(1f),
-                        )
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            when {
+                                transfer == null -> Unit
+                                transfer != null && transfer.state == TransferState.RUNNING -> {
+                                    Text(
+                                        text = transfer.objectName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        // fill = false: a short name keeps the percentage beside
+                                        // it instead of pushing it to the far end of the row.
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            R.string.camera_transfer_percent,
+                                            (transfer.fraction * 100).toInt(),
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(start = 4.dp),
+                                    )
+                                }
+                                transferStateLabel != null -> Text(
+                                    text = transferStateLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                         if (listingLabel != null) {
                             Text(
                                 text = listingLabel,
