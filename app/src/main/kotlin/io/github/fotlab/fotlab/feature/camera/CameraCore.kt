@@ -191,7 +191,7 @@ object CameraCore {
                     val current = active ?: return@launch
                     val connected = current.device as? CameraDevice.Usb ?: return@launch
                     if (connected.device.deviceId == device.deviceId) {
-                        _retryState.value = CameraRetryState.Exhausted(connected)
+                        _retryState.value = CameraRetryState.Exhausted(connected, attempts = 0)
                         disconnect(userInitiated = false)
                     }
                 }
@@ -463,8 +463,8 @@ object CameraCore {
                     keepaliveJob = null
                 }
                 override fun onStartReconnect(device: CameraDevice) { startReconnectOn(device) }
-                override fun onRetryExhausted(device: CameraDevice) {
-                    _retryState.value = CameraRetryState.Exhausted(device)
+                override fun onRetryExhausted(device: CameraDevice, attempts: Int) {
+                    _retryState.value = CameraRetryState.Exhausted(device, attempts)
                 }
                 override fun onDaemonStop() { appContext?.let { CameraConnectionDaemon.stop(it) } }
             },
@@ -483,6 +483,8 @@ object CameraCore {
             isStillConnected = { active != null },
             isStillIdle = { _state.value is CameraConnectionState.Idle },
             onDaemonStop = { appContext?.let { CameraConnectionDaemon.stop(it) } },
+            maxAttempts = _settings.value.maxReconnectAttempts,
+            baseDelayMs = _settings.value.reconnectBaseDelayMs,
         )
     }
 

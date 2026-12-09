@@ -99,7 +99,7 @@ interface HandleLinkBrokenCallbacks {
     fun onStartReconnect(device: CameraDevice)
 
     /** Mark retry state as Exhausted when the link was USB (nothing can recover it). */
-    fun onRetryExhausted(device: CameraDevice)
+    fun onRetryExhausted(device: CameraDevice, attempts: Int)
 
     /** Stop the daemon — the link is truly gone. */
     fun onDaemonStop()
@@ -142,7 +142,7 @@ fun handleLinkBroken(
         if (device.link == CameraLink.IP) {
             callbacks.onStartReconnect(device)
         } else {
-            callbacks.onRetryExhausted(device)
+            callbacks.onRetryExhausted(device, attempts = 0)
             callbacks.onDaemonStop()
         }
     }
@@ -260,9 +260,16 @@ private suspend fun probeSession(session: PtpSession): Throwable? {
  * not have to reach back into CameraCore's private fields:
  *
  * - [connectBlock] — run the real connection attempt; returns Unit on success
- * - [retryState] — call to write the current retry state (Retrying / Exhausted / Idle)
+ * - [retryState] — call to write the current retry state (Waiting / Attempting / Exhausted)
  * - [isStillConnected] — check whether the host already gave up or picked a new device
+ * - [isStillIdle] — check whether the host is back to Idle state
  * - [onDaemonStop] — called when the recovery is truly over
+ * - [maxAttempts] — total number of attempts before giving up (1-based count)
+ * - [baseDelayMs] — initial backoff in milliseconds; doubled after each failure
+ *
+ * During the backoff the loop reports [CameraRetryState.Waiting] once per second so
+ * the UI can animate a live countdown. Right before calling [connectBlock] it reports
+ * [CameraRetryState.Attempting] so the UI can switch to "trying now" wording.
  *
  * Returns the Job so the host can cancel it (e.g. user disconnected mid-retry).
  */
@@ -274,27 +281,41 @@ fun startReconnect(
     isStillConnected: () -> Boolean,
     isStillIdle: () -> Boolean,
     onDaemonStop: () -> Unit,
+    maxAttempts: Int,
+    baseDelayMs: Long,
 ): Job {
-    retryState(CameraRetryState.Retrying(0, MAX_RECONNECT_ATTEMPTS))
     return scope.launch {
+        var currentDelay = baseDelayMs
         var attempt = 0
-        var currentDelay = RECONNECT_BASE_DELAY_MS
-        while (attempt < MAX_RECONNECT_ATTEMPTS && this.isActive) {
+        while (attempt < maxAttempts && this.isActive) {
             attempt++
-            retryState(CameraRetryState.Retrying(attempt, MAX_RECONNECT_ATTEMPTS))
-            delay(currentDelay)
-            // User may have explicitly disconnected or switched device while
-            // we were backing off; bail out cleanly if so.
+
+            // Countdown ticking loop: report Waiting once per second so the UI
+            // can show a live "X seconds until next attempt" display.
+            var remainingMs = currentDelay
+            while (remainingMs > 0 && this.isActive) {
+                val remainingSeconds = ((remainingMs + 999) / 1000L).toInt().coerceAtLeast(1)
+                retryState(CameraRetryState.Waiting(attempt, maxAttempts, remainingSeconds))
+                val tick = minOf(remainingMs, 1000L)
+                delay(tick)
+                remainingMs -= tick
+                if (isStillConnected()) return@launch
+                if (isStillIdle()) return@launch
+                if (!this.isActive) return@launch
+            }
+
+            if (!this.isActive) return@launch
             if (isStillConnected()) return@launch
             if (isStillIdle()) return@launch
-            if (!this.isActive) return@launch
+
+            retryState(CameraRetryState.Attempting(attempt, maxAttempts))
             runCatching { connectBlock() }
                 .onSuccess { return@launch }
                 .onFailure { currentDelay *= 2 }
         }
         // The recovery is over: the rows that never ran are stamped `failed`,
         // and the user decides whether to put them back.
-        retryState(CameraRetryState.Exhausted(device))
+        retryState(CameraRetryState.Exhausted(device, attempt))
         onDaemonStop()
     }
 }

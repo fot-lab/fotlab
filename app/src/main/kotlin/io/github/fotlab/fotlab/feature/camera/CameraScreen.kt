@@ -738,20 +738,35 @@ fun CameraScreen() {
                     .consumeWindowInsets(innerPadding)
                     .padding(horizontal = 16.dp),
             ) {
-                val status = when (connection) {
-                    is CameraConnectionState.Idle -> stringResource(id = R.string.camera_status_idle)
-                    is CameraConnectionState.Connecting -> stringResource(
-                        id = R.string.camera_status_connecting,
-                        connection.device.displayName,
+                val status = when (val retry = retryState) {
+                    is CameraRetryState.Waiting -> stringResource(
+                        id = R.string.camera_status_reconnect_waiting,
+                        retry.countdownSeconds,
                     )
-                    is CameraConnectionState.Connected -> stringResource(
-                        id = R.string.camera_status_connected,
-                        connection.device.displayName,
+                    is CameraRetryState.Attempting -> stringResource(
+                        id = R.string.camera_status_reconnect_attempting,
+                        retry.attempt,
+                        retry.maxAttempts,
                     )
-                    is CameraConnectionState.Failed -> stringResource(
-                        id = R.string.camera_status_failed,
-                        connection.device.displayName,
+                    is CameraRetryState.Exhausted -> stringResource(
+                        id = R.string.camera_status_reconnect_exhausted,
+                        retry.attempts,
                     )
+                    CameraRetryState.Idle -> when (connection) {
+                        is CameraConnectionState.Idle -> stringResource(id = R.string.camera_status_idle)
+                        is CameraConnectionState.Connecting -> stringResource(
+                            id = R.string.camera_status_connecting,
+                            connection.device.displayName,
+                        )
+                        is CameraConnectionState.Connected -> stringResource(
+                            id = R.string.camera_status_connected,
+                            connection.device.displayName,
+                        )
+                        is CameraConnectionState.Failed -> stringResource(
+                            id = R.string.camera_status_failed,
+                            connection.device.displayName,
+                        )
+                    }
                 }
 
                 // Connectivity row — always on screen, idle or connected, so the USB and Wi-Fi
@@ -1207,7 +1222,12 @@ fun CameraScreen() {
                     CameraViewMode.QUEUE -> {
                         // What the link is doing with the transfers that wait in the queue.
                         val linkLabel = when (val retry = retryState) {
-                            is CameraRetryState.Retrying -> stringResource(
+                            is CameraRetryState.Waiting -> stringResource(
+                                id = R.string.camera_queue_link_retrying,
+                                retry.attempt,
+                                retry.maxAttempts,
+                            )
+                            is CameraRetryState.Attempting -> stringResource(
                                 id = R.string.camera_queue_link_retrying,
                                 retry.attempt,
                                 retry.maxAttempts,

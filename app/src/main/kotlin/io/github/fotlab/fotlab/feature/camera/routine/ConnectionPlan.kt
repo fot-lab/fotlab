@@ -25,16 +25,34 @@ sealed class CameraConnectionState {
  * The transfer queue reads this. While the link is being recovered the queued transfers
  * wait; when the recovery is given up, the rows that never ran are stamped `failed` and the
  * user decides from there — including the decision to carry a batch over to another camera.
+ *
+ * The UI also reads this so it can show the user exactly what is happening: whether we are
+ * counting down to the next attempt or actually trying to reconnect right now.
  */
 sealed class CameraRetryState {
     /** No recovery is in flight. */
     object Idle : CameraRetryState()
 
-    /** A recovery attempt is running. */
-    data class Retrying(val attempt: Int, val maxAttempts: Int) : CameraRetryState()
+    /**
+     * Counting down to the next reconnect attempt.
+     *
+     * [attempt] is **1-based**: `1` means "first reconnect attempt about to happen",
+     * never `0`. [countdownSeconds] is rounded to whole seconds for display.
+     */
+    data class Waiting(
+        val attempt: Int,
+        val maxAttempts: Int,
+        val countdownSeconds: Int,
+    ) : CameraRetryState()
 
-    /** The recovery gave up: the link is not coming back on its own. */
-    data class Exhausted(val device: CameraDevice) : CameraRetryState()
+    /** A reconnect attempt is in progress right now. */
+    data class Attempting(val attempt: Int, val maxAttempts: Int) : CameraRetryState()
+
+    /**
+     * The recovery gave up: the link is not coming back on its own.
+     * [attempts] is how many reconnect attempts were actually made before giving up.
+     */
+    data class Exhausted(val device: CameraDevice, val attempts: Int) : CameraRetryState()
 }
 
 /** Internal record of whichever link is currently alive. */
