@@ -307,7 +307,7 @@
     <string name="camera_error_copied">错误信息已复制到剪贴板</string>
     <string name="camera_empty_devices">未找到相机。点击“刷新”，或按地址添加。</string>
     <string name="camera_empty_files">此存储中没有文件</string>
-    <string name="camera_listing_preparing">正在读取文件列表…</string>
+    <string name="camera_listing_preparing">读取中…</string>
     <string name="camera_listing_progress">已读取 %1$d / %2$d</string>
     <string name="camera_listing_pending">读取中…</string>
     <!-- screen: content descriptions -->

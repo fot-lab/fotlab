@@ -37,7 +37,8 @@ import kotlin.math.floor
  *
  * **The spin is a visible re-entrancy guard, not a progress report.** One full turn per second
  * reads as a spinner. A press while a spin is up is ignored rather than queued: a second refresh
- * would race the first for the same rows and make the stop time meaningless.
+ * would race the first for the same rows and make the stop time meaningless. That is also why
+ * `busy` blocks the press: work already in flight owns the button.
  *
  * **The one-minute ceiling bounds the animation, never the work.** The timeout only clears
  * `spinning`; it deliberately does not wrap `onRefresh` in `withTimeout`, which would cancel a
@@ -50,6 +51,7 @@ fun SpinningSyncIcon(
     onRefresh: suspend () -> Unit,
     contentDescription: String,
     enabled: Boolean = true,
+    busy: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var spinning by remember { mutableStateOf(false) }
@@ -57,11 +59,15 @@ fun SpinningSyncIcon(
     // and can only be muted by ignoring its value, which freezes the angle wherever it landed.
     val rotation = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    // `busy` lets the owner keep the glyph turning for work that outlives the call. A caller whose
+    // refresh starts a background stream and returns has nothing left to await, so without this the
+    // spin would stop the moment the request was issued.
+    val active = spinning || busy
 
-    // Keyed on `spinning`: setting the flag starts the loop; clearing it cancels the loop mid-turn
+    // Keyed on the combined flag: either source starts the loop; both clearing cancels it mid-turn
     // and hands over to the settle branch below.
-    LaunchedEffect(spinning) {
-        if (spinning) {
+    LaunchedEffect(active) {
+        if (active) {
             while (true) {
                 // Re-anchor every turn so a long refresh cannot accumulate float error.
                 rotation.snapTo(0f)
@@ -90,7 +96,7 @@ fun SpinningSyncIcon(
 
     IconButton(
         onClick = {
-            if (spinning || !enabled) return@IconButton
+            if (spinning || busy || !enabled) return@IconButton
             spinning = true
             scope.launch {
                 try {

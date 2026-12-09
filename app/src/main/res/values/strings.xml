@@ -337,8 +337,8 @@
     <string name="camera_error_copied">Error details copied to clipboard</string>
     <string name="camera_empty_devices">No cameras found. Tap Refresh, or add one by address.</string>
     <string name="camera_empty_files">No files on this storage</string>
-    <string name="camera_listing_preparing">Reading the object list…</string>
-    <string name="camera_listing_progress">Reading objects %1$d / %2$d</string>
+    <string name="camera_listing_preparing">Reading…</string>
+    <string name="camera_listing_progress">%1$d / %2$d read</string>
     <string name="camera_listing_pending">Loading…</string>
     <!-- screen: content descriptions -->
     <string name="camera_cd_more_options">More options</string>

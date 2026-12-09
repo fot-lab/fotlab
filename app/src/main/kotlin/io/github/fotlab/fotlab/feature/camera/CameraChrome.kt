@@ -88,6 +88,9 @@ internal fun CameraScreenFunBar(
     gridMode: Boolean,
     gridEnabled: Boolean,
     refreshEnabled: Boolean,
+    // Whether the refresh's work is still running outside the call — the camera's listing is a
+    // stream that outlives `onRefresh`, so the glyph has to follow the stream instead.
+    refreshBusy: Boolean,
     hasSelection: Boolean,
     deleteEnabled: Boolean,
     uploadEnabled: Boolean,
@@ -165,6 +168,7 @@ internal fun CameraScreenFunBar(
                     onRefresh = onRefresh,
                     contentDescription = stringResource(id = R.string.camera_cd_refresh),
                     enabled = refreshEnabled,
+                    busy = refreshBusy,
                 )
             }
 

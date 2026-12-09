@@ -64,7 +64,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedTextField
@@ -559,6 +558,9 @@ fun CameraScreen() {
                     // sync has a purpose in every non-queue mode: discover when idle,
                     // re-read the current folder while connected.
                     refreshEnabled = viewMode != CameraViewMode.QUEUE,
+                    // The listing outlives the refresh call: reloadObjects() starts the stream
+                    // and returns, so the sync glyph has to follow the stream, not the call.
+                    refreshBusy = listing,
                     hasSelection = hasSelection,
                     deleteEnabled = connected && hasSelection && storageView,
                     uploadEnabled = connected && storageView,
@@ -783,8 +785,12 @@ fun CameraScreen() {
                         )
                     }
                 }
-                progress?.let { value ->
-                    val label = when (value.state) {
+                // One status line, two live values: the transfer on the left, the listing's own
+                // read count on the right. Reusing this line keeps the chrome from growing a
+                // second row that appears and disappears within seconds; the sync glyph is what
+                // says "still working", this is only the number.
+                val transferLabel = progress?.let { value ->
+                    when (value.state) {
                         TransferState.RUNNING -> stringResource(
                             id = R.string.camera_transfer_progress,
                             value.objectName,
@@ -794,7 +800,37 @@ fun CameraScreen() {
                         TransferState.FAILED -> stringResource(id = R.string.camera_transfer_failed)
                         TransferState.CANCELLED -> stringResource(id = R.string.camera_transfer_cancelled)
                     }
-                    Text(text = label, style = MaterialTheme.typography.bodySmall)
+                }
+                val listingLabel = when {
+                    !listing -> null
+                    objects.isEmpty() -> stringResource(id = R.string.camera_listing_preparing)
+                    else -> stringResource(
+                        R.string.camera_listing_progress,
+                        objects.count { !it.pending },
+                        objects.size,
+                    )
+                }
+                if (transferLabel != null || listingLabel != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = transferLabel.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (listingLabel != null) {
+                            Text(
+                                text = listingLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                    }
                 }
 
                 when (viewMode) {
@@ -842,24 +878,6 @@ fun CameraScreen() {
                                             }
                                         },
                                         label = { Text(text = stringResource(id = filterLabel(entry))) },
-                                    )
-                                }
-                            }
-
-                            // The listing's own progress: how many rows have their object
-                            // info already. The grid below shows the rest as skeletons.
-                            if (listing) {
-                                val resolved = objects.count { !it.pending }
-                                Column(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                                    Text(
-                                        text = if (objects.isEmpty()) {
-                                            stringResource(id = R.string.camera_listing_preparing)
-                                        } else {
-                                            stringResource(R.string.camera_listing_progress, resolved, objects.size)
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.padding(top = 4.dp),
                                     )
                                 }
                             }
