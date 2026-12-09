@@ -255,7 +255,8 @@ B6 预估的"最小增量"因此没有变成第二套实现：段解析是新增
 
 - 结构层面：Exif §4.5.4 / §4.5.8 + exiftool `Exif.pm:1152-1157` 互证"JPG 的 1st IFD 与 ARW 的 IFD1 同一机制、同一组 tag"（B2.1）。
 - 规范层面：存在性 optional、尺寸 160×120 为 DCF 强制 / PTP preferred（B2.2）。
-- 代码层面：机制抽取后 ARW 路径的读序列不变（base=0 时 `base + rel` 退化为原绝对偏移），编译与打包由 CI 判定（本次提交的 run 结果回填到本条）。
+- 代码层面：机制抽取后 ARW 路径的读序列不变（base=0 时 `base + rel` 退化为原绝对偏移），编译与打包由 CI 判定。
+- 编译/打包：CI run **48222412257** 三 job 全 success（`pmca APK (ilce7m1)` / `pmca SPK` / `PMCA RC Release`），提交 `3d262b3`。首次提交 `8ee41a2` 在 run 48222190848 上因 `BaseLocator` 接口只在文档里存在、代码里漏写声明而编译失败，补声明后转绿 —— 记录的教训是：把接口当"设计图"写进 Javadoc 而忘了写成 `interface`，CI 只会在编译期才说话。
 
 **未验证（不得当作已成立）**
 
@@ -286,3 +287,4 @@ B6 预估的"最小增量"因此没有变成第二套实现：段解析是新增
 
 - 2026-12-08: 初版。Part A 归档 ARW IFD1 独立快路（`refactor(pmca): make the IFD1 fast path independent of the ladder`，CI 48049964939 三 job 全绿）为已实践案例，含"IFD0 帧可留/内容可挪"的结构判断与"快路命中不等于阶梯裁剪"的边界声明、"真机收益未验证"的诚实标注。Part B 归档 JPG IFD1 取证：结构上同构同 tag（Exif §4.5.4/§4.5.8 + exiftool 实现互证）、存在性 Exif 定为 optional、尺寸 DCF 固定 160×120 而 PTP 仅作 preferred；列三个候选方向 Q1–Q3 与五项待办，均未做决定、未改代码。
 - 2026-12-09: **Part B 结案，选 Q2 并落地**。新增 B7（决策依据、落地形态、验证状态、已知风险）；Part A 的第 0 层路由图改为两种容器并列；B5 标注为取证时状态；T4 结案，新增 T6（回填 JPG 侧的 P01/P34）。实现上新增 `TiffThumbnailReader`（机制，偏移相对 TIFF base）与 `JpegThumbnailExtractor`（SOI→APPn→Exif APP1→base），`ArwThumbnailExtractor` 收成 base=0 的薄适配层，`ThumbnailProvider` 的 `getThumbnail()`/`facts()` 共用同一个 `classify()`，`ThumbnailResult.UNSUPPORTED_JPEG` 删除。**未验证**：仍无 Sony 实拍 JPG 样本，APP1 存在性/尺寸/字节序与客户端行为均未实测。
+- 2026-12-09: 回填 CI 结果（run 48222412257 三 job 全 success；run 48222190848 因漏写 `BaseLocator` 接口声明失败，`3d262b3` 修复）。
