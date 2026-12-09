@@ -206,15 +206,14 @@ fun CameraScreen() {
     // Wi-Fi connectivity for the idle-state connectivity row.
     var wifiStatus by remember { mutableStateOf(readWifiStatus(context)) }
 
-    // The SSID is location-sensitive on Android 10+. Ask for the permission as soon as a
-    // connected Wi-Fi shows up without a name, so the SSID appears without the user having
-    // to discover the tap target; once refused, the tap on the row can ask again.
+    // The SSID is location-sensitive on Android 10+. Only the tap on the Wi-Fi status row
+    // asks for it — the screen never prompts on its own, so entering the camera screen or
+    // plugging in a camera cannot raise a permission dialog unprompted.
     val wifiNamePermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {
         wifiStatus = readWifiStatus(context)
     }
-    var askedWifiNamePermission by remember { mutableStateOf(false) }
 
     // Coming back from the system settings the user may have just granted the permission or
     // switched location services on, both of which the broadcasts below do not announce.
@@ -467,23 +466,6 @@ fun CameraScreen() {
             awaitCancellation()
         } finally {
             context.unregisterReceiver(receiver)
-        }
-    }
-
-    // Ask for the SSID-bearing permission once per screen, as soon as a connected Wi-Fi shows
-    // up without a name — the row is on screen for the whole session, connected or not.
-    LaunchedEffect(
-        wifiStatus.connected,
-        wifiStatus.ssid,
-        wifiStatus.needsLocationPermission,
-    ) {
-        if (!askedWifiNamePermission &&
-            wifiStatus.connected &&
-            wifiStatus.ssid == null &&
-            wifiStatus.needsLocationPermission
-        ) {
-            askedWifiNamePermission = true
-            wifiNamePermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION)
         }
     }
 
