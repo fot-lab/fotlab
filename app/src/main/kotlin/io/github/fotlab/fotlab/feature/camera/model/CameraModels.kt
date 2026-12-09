@@ -203,12 +203,39 @@ object CameraEventCode {
     const val CAPTURE_COMPLETE: Int = 0x400D
 }
 
-/** Thrown when a PTP response code is anything other than OK. */
+/**
+ * Thrown when a PTP response code is anything other than OK.
+ *
+ * The code is kept as a number **and** named through [PtpResponses], so nothing above this
+ * layer ever has to collapse two different refusals into one "it failed": the symbol says
+ * which refusal it was, [kind] says how to react, and [retryable] answers the one question a
+ * caller usually has. Error surfaces print the symbol and the standard's meaning, not a bare
+ * hex value.
+ */
 class PtpResponseException(
     val operation: Int,
     val responseCode: Int,
     val responseParams: List<Long> = emptyList(),
-) : IOException("PTP operation 0x${operation.toString(16)} failed with response 0x${responseCode.toString(16)}")
+    cause: Throwable? = null,
+) : IOException(
+    buildString {
+        append("PTP operation 0x").append(operation.toString(16).uppercase())
+        append(" failed: ").append(PtpResponses.of(responseCode))
+        if (responseParams.isNotEmpty()) {
+            append(" (params ").append(responseParams.joinToString(", ") { "0x${it.toString(16)}" }).append(")")
+        }
+    },
+    cause,
+) {
+    /** The descriptor of [responseCode] — symbol, standard meaning and kind. */
+    val response: PtpResponseInfo get() = PtpResponses.of(responseCode)
+
+    /** `InvalidObjectHandle` and friends — what the device actually said. */
+    val responseName: String get() = response.symbol
+
+    /** True when asking again later may succeed without anything else changing. */
+    val retryable: Boolean get() = response.retryable
+}
 
 /**
  * Raised when the link itself breaks: a closed socket, a vanished USB endpoint, a

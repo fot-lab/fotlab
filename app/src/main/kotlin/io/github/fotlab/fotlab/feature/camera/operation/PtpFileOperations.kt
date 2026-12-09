@@ -7,6 +7,7 @@ import io.github.fotlab.fotlab.feature.camera.model.PtpMediaFilter
 import io.github.fotlab.fotlab.feature.camera.model.PtpObject
 import io.github.fotlab.fotlab.feature.camera.model.PtpObjectInfo
 import io.github.fotlab.fotlab.feature.camera.model.PtpResponseException
+import io.github.fotlab.fotlab.feature.camera.model.PtpResponseKind
 import io.github.fotlab.fotlab.feature.camera.model.PtpStorage
 import io.github.fotlab.fotlab.feature.camera.model.toPtpInt
 import io.github.fotlab.fotlab.feature.camera.profile.CameraFamily
@@ -180,7 +181,11 @@ class PtpFileOperations(
                 }
             }
         }
-        throw lastError ?: PtpResponseException(vendorOpcode, PtpOpcode.Response.GENERAL_ERROR)
+        // The device's own refusal goes out unchanged; the fabricated 0x2002 that used to
+        // stand in for it claimed something the device never said.
+        throw lastError ?: IllegalStateException(
+            "PTP operation 0x${vendorOpcode.toString(16)}: no attempt was made",
+        )
     }
 
     /** Retry one opcode up to MAX_BUSY_RETRIES times. */
@@ -193,10 +198,8 @@ class PtpFileOperations(
                 return RetryResult.Ok(session.execute(code, params, expectDataIn = true))
             } catch (error: PtpResponseException) {
                 lastError = error
-                val transient = error.responseCode == PtpOpcode.Response.DEVICE_BUSY ||
-                    error.responseCode == PtpOpcode.Response.STORE_NOT_AVAILABLE
-                val unsupported = error.responseCode == PtpOpcode.Response.OPERATION_NOT_SUPPORTED ||
-                    error.responseCode == PtpOpcode.Response.PARAMETER_NOT_SUPPORTED
+                val transient = error.response.kind == PtpResponseKind.TRANSIENT
+                val unsupported = error.response.kind == PtpResponseKind.UNSUPPORTED
                 when {
                     unsupported -> return RetryResult.NotSupported(error)
                     transient -> {
@@ -240,9 +243,7 @@ class PtpFileOperations(
         return try {
             session.execute(standardOpcode, params, dataOut, expectDataIn)
         } catch (error: PtpResponseException) {
-            val unsupported = error.responseCode == PtpOpcode.Response.OPERATION_NOT_SUPPORTED ||
-                error.responseCode == PtpOpcode.Response.PARAMETER_NOT_SUPPORTED
-            if (unsupported) {
+            if (error.response.kind == PtpResponseKind.UNSUPPORTED) {
                 session.execute(vendorOpcode, params, dataOut, expectDataIn)
             } else {
                 throw error

@@ -163,23 +163,24 @@ class CameraTransferService : Service() {
             true
         } catch (error: Throwable) {
             when (error) {
-                // The device answered and refused: this row will never succeed, so it is
-                // stamped with a terminal state rather than retried forever.
+                // The device answered and refused. Whether that ends the row depends on
+                // *which* refusal: "busy", "store not available", "incomplete transfer" and
+                // "cancelled" are all answerable by asking again later, so the row stays
+                // unfinished and the batch stops here. A permanent refusal (no room, read
+                // only, no such object) can never succeed and is stamped failed.
                 is PtpResponseException -> {
-                    CameraCore.markQueueItemFinished(item.id, CameraQueueStates.FAILED)
-                    true
+                    publishFailure(item, error)
+                    if (error.retryable) {
+                        false
+                    } else {
+                        CameraCore.markQueueItemFinished(item.id, CameraQueueStates.FAILED)
+                        true
+                    }
                 }
                 // The link is gone. The row stays unfinished, so the queue keeps it and the
                 // next camera picks it up again.
                 else -> {
-                    publish(
-                        TransferProgress(
-                            kind = TransferKind.DOWNLOAD,
-                            objectName = item.fileName,
-                            state = TransferState.FAILED,
-                            failure = error,
-                        ),
-                    )
+                    publishFailure(item, error)
                     false
                 }
             }
@@ -207,7 +208,11 @@ class CameraTransferService : Service() {
     private fun publishFailure(item: CameraQueueItem, error: Throwable) {
         publish(
             TransferProgress(
-                kind = TransferKind.DOWNLOAD,
+                kind = if (item.direction == CameraTransferDirection.PHONE_TO_CAMERA) {
+                    TransferKind.UPLOAD
+                } else {
+                    TransferKind.DOWNLOAD
+                },
                 objectName = item.fileName,
                 state = TransferState.FAILED,
                 failure = error,
@@ -253,7 +258,12 @@ class CameraTransferService : Service() {
         val text = when {
             progress == null -> getString(R.string.camera_transfer_preparing)
             progress.state == TransferState.COMPLETED -> getString(R.string.camera_transfer_completed)
-            progress.state == TransferState.FAILED -> getString(R.string.camera_transfer_failed)
+            // A refusal is not "a failure" in the abstract: the notification names the code
+            // so the user (and a bug report) can tell "the card is full" from "the file is
+            // gone" without pulling a log.
+            progress.state == TransferState.FAILED -> progress.failureReason()
+                ?.let { "${getString(R.string.camera_transfer_failed)}: $it" }
+                ?: getString(R.string.camera_transfer_failed)
             progress.state == TransferState.CANCELLED -> getString(R.string.camera_transfer_cancelled)
             else -> getString(
                 R.string.camera_transfer_progress,
@@ -274,6 +284,18 @@ class CameraTransferService : Service() {
     private fun finish() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    /**
+     * A one-line reason for a failed transfer.
+     *
+     * A PTP refusal is rendered from the response table — `0x200C StoreFull — …` — so the code
+     * survives all the way to the notification instead of being flattened into "failed".
+     */
+    private fun TransferProgress.failureReason(): String? = when (val error = failure) {
+        null -> null
+        is PtpResponseException -> error.response.toString()
+        else -> error.message ?: error.javaClass.simpleName
     }
 
     companion object {

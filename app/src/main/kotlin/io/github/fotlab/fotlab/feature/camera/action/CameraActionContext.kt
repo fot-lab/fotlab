@@ -3,6 +3,7 @@ package io.github.fotlab.fotlab.feature.camera.action
 import io.github.fotlab.fotlab.feature.camera.model.CameraLinkException
 import io.github.fotlab.fotlab.feature.camera.model.PtpObjectInfo
 import io.github.fotlab.fotlab.feature.camera.model.PtpResponseException
+import io.github.fotlab.fotlab.feature.camera.model.PtpResponseKind
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpSession
 import io.github.fotlab.fotlab.feature.camera.protocol.PtpTransactionResult
 import io.github.fotlab.fotlab.feature.camera.profile.CameraProfile
@@ -214,23 +215,21 @@ object PtpExecutor {
 
         var lastError: PtpResponseException? = null
         for ((index, code) in candidates.withIndex()) {
-            val notLast = index < candidates.size - 1
             val result = withBusyRetryCancellable(session, code, params, dataOut, expectDataIn)
             when (result) {
                 is RetryResult.Ok -> return result.result
-                is RetryResult.TransientBusy -> {
-                    if (index > 0) break
-                    lastError = result.lastError
-                }
-                is RetryResult.NotSupported -> {
-                    if (notLast) { /* fall through */ }
-                    else lastError = result.lastError
-                }
+                // Busy says nothing about whether the *other* candidate would work, and
+                // asking it while the device is still busy only adds noise.
+                is RetryResult.TransientBusy -> if (index > 0) break
+                // Not supported: try the next candidate. On the last one the refusal is
+                // thrown below with its own code intact.
+                is RetryResult.NotSupported -> lastError = result.lastError
             }
         }
-        throw lastError ?: PtpResponseException(
-            operation = vendor ?: standard ?: -1,
-            responseCode = PtpStd.Response.GENERAL_ERROR,
+        // The device's own refusal goes out unchanged. The 0x2002 that used to stand in
+        // for it here claimed something the device never said.
+        throw lastError ?: IllegalStateException(
+            "PTP operation 0x${(vendor ?: standard ?: -1).toString(16)}: no attempt was made",
         )
     }
 
@@ -267,9 +266,9 @@ object PtpExecutor {
             return try {
                 session.execute(code, params, dataOut, expectDataIn)
             } catch (error: PtpResponseException) {
-                val unsupported = error.responseCode == PtpStd.Response.OPERATION_NOT_SUPPORTED ||
-                    error.responseCode == PtpStd.Response.PARAMETER_NOT_SUPPORTED
-                if (unsupported && code != candidates.last()) continue
+                // Only "this device does not implement it" justifies the vendor fallback;
+                // every other refusal keeps its own code and goes straight out.
+                if (error.response.kind == PtpResponseKind.UNSUPPORTED && code != candidates.last()) continue
                 throw error
             }
         }
@@ -296,9 +295,9 @@ object PtpExecutor {
             try {
                 return session.execute(code, params, dataOut, expectDataIn)
             } catch (error: PtpResponseException) {
-                val transient = error.responseCode == PtpStd.Response.DEVICE_BUSY ||
-                    error.responseCode == PtpStd.Response.STORE_NOT_AVAILABLE
-                if (!transient) throw error
+                // The classification lives in the response table, not here: a code that
+                // means "ask again later" is retried, anything else is the device's answer.
+                if (error.response.kind != PtpResponseKind.TRANSIENT) throw error
                 busyCount++
                 if (busyCount >= MAX_BUSY_RETRIES) throw error
                 delay(BUSY_RETRY_BASE_MS * busyCount)
@@ -320,10 +319,8 @@ object PtpExecutor {
                 return RetryResult.Ok(session.execute(code, params, dataOut, expectDataIn))
             } catch (error: PtpResponseException) {
                 lastError = error
-                val transient = error.responseCode == PtpStd.Response.DEVICE_BUSY ||
-                    error.responseCode == PtpStd.Response.STORE_NOT_AVAILABLE
-                val unsupported = error.responseCode == PtpStd.Response.OPERATION_NOT_SUPPORTED ||
-                    error.responseCode == PtpStd.Response.PARAMETER_NOT_SUPPORTED
+                val transient = error.response.kind == PtpResponseKind.TRANSIENT
+                val unsupported = error.response.kind == PtpResponseKind.UNSUPPORTED
                 when {
                     unsupported -> return RetryResult.NotSupported(error)
                     transient -> {
