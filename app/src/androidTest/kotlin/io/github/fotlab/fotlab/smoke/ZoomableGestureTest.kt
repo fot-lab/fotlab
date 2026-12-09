@@ -32,7 +32,7 @@ import io.github.fotlab.fotlab.data.common.FsNodeObject
 import io.github.fotlab.fotlab.feature.library.LibraryCore
 import io.github.fotlab.fotlab.feature.library.LibraryRoot
 import io.github.fotlab.fotlab.feature.library.LibraryScreen
-import io.github.fotlab.fotlab.feature.library.LibraryViewerScreen
+import io.github.fotlab.fotlab.filebrowser.FileViewerScreen
 import io.github.fotlab.fotlab.ui.theme.AppTheme
 import io.github.fotlab.fotlab.ui.ZoomableAsyncImage
 import io.github.fotlab.fotlab.ui.ZoomState
@@ -62,7 +62,7 @@ import org.junit.runner.RunWith
  *     hand-rolled centroid jumps; here `calculateCentroid` can return `Offset.Unspecified`,
  *     which `ZoomState.transform` must fall back from.
  *  3. **Clamping** — a wide two-finger spread must clamp inside `[minScale, maxScale]`.
- *  4. **The REAL viewer** — [LibraryViewerScreen] itself (HorizontalPager +
+ *  4. **The REAL viewer** — [FileViewerScreen] itself (HorizontalPager +
  *     ZoomableAsyncImage with `keepParentDraggable`), paged with drags, the literal user
  *     journey that crashes on the device.
  *  5. **Tap thumbnail → viewer opens** — the crash window BEFORE the viewer comes up:
@@ -383,7 +383,7 @@ class ZoomableGestureTest {
     // -------------------------------------------------- 4: the real viewer journey
 
     /**
-     * The literal user journey that crashes on the device: [LibraryViewerScreen] opens on the
+     * The literal user journey that crashes on the device: [FileViewerScreen] opens on the
      * tapped image (HorizontalPager + ZoomableAsyncImage with `keepParentDraggable`),
      * then pages back and forth with one-finger drags. Each drag is injected on the CURRENT
      * page's image (centered and visible); paging itself must hand the gesture to the pager
@@ -394,12 +394,15 @@ class ZoomableGestureTest {
         val closeDesc = context.getString(R.string.library_viewer_cd_close)
         LibraryCore.setViewerSession(nodes(), 0)
         hostContent {
-            LibraryViewerScreen(
+            FileViewerScreen(
                 onDismiss = {},
                 onOpenInStudio = { _, _ -> },
+                viewerSession = LibraryCore.viewerSession,
+                viewerShowInfo = LibraryCore.viewerShowInfo,
+                onSetViewerShowInfo = { LibraryCore.setViewerShowInfo(it) },
             )
         }
-        step("dialog", "LibraryViewerScreen composed over 3 nodes without throwing")
+        step("dialog", "FileViewerScreen composed over 3 nodes without throwing")
         composeRule.onNodeWithContentDescription(closeDesc).assertExists()
 
         // Forward: fling from the page we are on, then the next page becomes centered.
@@ -433,7 +436,7 @@ class ZoomableGestureTest {
 
     /**
      * The reported crash window BEFORE the viewer comes up: tapping a Library thumbnail must
-     * write the viewer session and open the viewer destination ([LibraryViewerScreen]) without
+     * write the viewer session and open the viewer destination ([FileViewerScreen]) without
      * dying. This drives the REAL [LibraryScreen] — grid cell `onNodeClick`, session hand-off,
      * viewer composition — with a real click, inside the app process (MainApplication prepared the
      * core, so the import below hits the same Room/DataStore path the device uses). Any
@@ -460,9 +463,12 @@ class ZoomableGestureTest {
                 if (viewerOpen) {
                     // The nav destination the real shell pushes; the tap already wrote the
                     // viewer session through the core.
-                    LibraryViewerScreen(
+                    FileViewerScreen(
                         onDismiss = { viewerOpen = false },
                         onOpenInStudio = { _, _ -> },
+                        viewerSession = LibraryCore.viewerSession,
+                        viewerShowInfo = LibraryCore.viewerShowInfo,
+                        onSetViewerShowInfo = { LibraryCore.setViewerShowInfo(it) },
                     )
                 } else {
                     LibraryScreen(onNavigateToStudio = {}, onOpenViewer = { viewerOpen = true })
@@ -487,7 +493,7 @@ class ZoomableGestureTest {
         }
         composeRule.onNodeWithContentDescription(closeDesc).assertExists()
         composeRule.onNodeWithContentDescription(pngName).assertExists()
-        step("dialog", "LibraryViewerScreen opened from the tap with the tapped image loaded")
+        step("dialog", "FileViewerScreen opened from the tap with the tapped image loaded")
 
         // One gesture on the live dialog for good measure.
         composeRule.onNodeWithContentDescription(pngName)

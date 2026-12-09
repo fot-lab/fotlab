@@ -66,14 +66,19 @@ app/src/main/
 │   │   └── <feature>/            ← one package per destination: its graph and route
 │   ├── data/                     ← shared Room infrastructure only
 │   │   └── (converters, migration helpers, in-memory test rule)
+│   ├── filebrowser/              ← shared file-listing surface (camera / library / gallery)
+│   │   ├── ListingLayout.kt      ← the list + 1/2/3/4 layout cycle
+│   │   ├── ListingPane.kt        ← the pane every listing renders through
+│   │   └── ...                   ← phases, cursor, thumbnails, prefetch, recycle bin
 │   └── feature/                  ← one package per independent screen
 │       └── library/
 │           ├── LibraryScreen.kt  ← UI: owns its fun bar + drawer (UIXDES-000001/000002)
 │           └── LibraryCore.kt    ← lower layer: repository / data access for the library tree
 ```
 
-- The root package is `io.github.fotlab.fotlab`; the layer packages `ui`, `navigation`, `data` and
-  `feature` are its direct children. `feature` is a sibling of `ui`, `navigation` and `data`.
+- The root package is `io.github.fotlab.fotlab`; the layer packages `ui`, `navigation`, `data`,
+  `filebrowser` and `feature` are its direct children. `feature` is a sibling of `ui`, `navigation`,
+  `data` and `filebrowser`.
 - `ui/` — the shell only: the frame, the persistent nav bar (pinned to the top of the window), the
   theme, and shared primitives. No per-screen UI lives here.
 - `navigation/` — the destination set (routes, labels, icons), the root `NavHost`, and one
@@ -82,6 +87,13 @@ app/src/main/
 - `data/` — Room infrastructure shared by every feature: converters, migration helpers and the
   in-memory test rule. Feature-owned entities, DAOs and repositories live in their own feature
   package, never here (`FOTLAB-DATABS-000001` R3).
+- `filebrowser/` — the shared file-listing surface that `feature/camera`, `feature/library` and
+  `feature/gallery` render through: the layout cycle, the phase / selection state (including the
+  selection store), the row model, the cursor and scroll restore, the thumbnail slot and the MIME
+  glyph, neighbour prefetch, the fun bar, the recycle bin, the media viewer and the shared dialogs
+  and icons that more than one feature opens. It is a sibling of `feature`, not a feature: nothing
+  screen-specific lives here, and what differs per destination is passed in (which core supplies the
+  data, which strings, which session).
 - `feature/` — one `feature/<name>/` package per independent screen. Each package contains the
   screen UI (`<Name>Screen.kt`) and its lower layer (`<Name>Core.kt`). Feature packages are named
   after the destination, lower case, one word where possible (`library`, `render`, `import`).
@@ -100,7 +112,14 @@ app/src/main/
 - Inside `feature/<name>/`: `<Name>Screen` depends on `<Name>Core`; `<Name>Core` must not depend on
   `<Name>Screen`. The core may depend on `data` (shared infrastructure) and, when needed, on the
   first-party native-integration layer, but never on `ui` or `navigation`.
-- No package-level dependency cycle among `ui`, `navigation`, `data` and `feature`.
+- `filebrowser/` may depend on `data`, `media` and `ui` (stateless shared widgets), and must not
+  depend on `navigation` or on any `feature/<name>/` — the dependency runs features → `filebrowser`,
+  never back.
+- No package-level dependency cycle among `ui`, `navigation`, `data`, `filebrowser` and `feature` in
+  the direction above. Edges *between* two `feature/<name>/` packages are behaviour edges and are
+  governed by the cross-feature register in `FOTLAB-STRUCT-000002` R2: they are allowed when declared
+  there, and the one mutual pair (`feature/library ↔ feature/studio`) is a documented exception rather
+  than a cycle to break.
 
 ### R4 — Adding a destination
 
@@ -202,3 +221,15 @@ No Gradle file and no manifest is touched.
   laid out by a nested module-level `Scaffold` (see `FOTLAB-UIXDES-000002` R3). Updated G5/G6, the
   R2 package tree, R2 prose, AC8 and the Related line; ownership and dependency rules are
   unchanged. Historical entries above retain the "top app bar" wording of their date.
+- 2026-12-09 — Added the `filebrowser` package (human request, after the shared listing refactor):
+  a sibling of `feature`, holding what camera / library / gallery must render identically — layout
+  cycle, phase and selection state, row model, cursor and scroll restore, thumbnail slot, neighbour
+  prefetch, recycle bin. R2's tree and prose gained the node plus the feature examples that use it,
+  and R3 states its edges explicitly (may depend on `data` / `media` / `ui`; never on `navigation` or
+  any `feature/<name>`). The cycle prohibition now names it alongside the other layers.
+- 2026-12-09 — Same day, after the remaining shared pieces moved in: `filebrowser/` now also holds the
+  media viewer (`FileViewerScreen`), the rename dialog, the sync icon and the selection store, so R2's
+  description of the package grew accordingly (the old parenthetical "which viewer" is gone — the
+  viewer is shared, and what a feature passes in is *which session*). R3's cycle clause now defers
+  `feature ↔ feature` edges to the cross-feature register in `FOTLAB-STRUCT-000002` R2 instead of
+  implying features never touch each other.

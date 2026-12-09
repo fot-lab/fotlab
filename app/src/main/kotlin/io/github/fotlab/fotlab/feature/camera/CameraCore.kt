@@ -44,10 +44,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 /**
@@ -77,6 +79,16 @@ object CameraCore {
     @Volatile private var appContext: Context? = null
     @Volatile private var discovery: CameraDiscovery? = null
     @Volatile private var preference: CameraPreference? = null
+
+    /**
+     * The camera's listing state (phase / layout / selection) and its own browsing window.
+     *
+     * One instance, owned here, created before the first screen composes so the phase is already
+     * [CameraPhase.Offline] and the layout already the restored value. The screen reads it and calls
+     * into it; it never keeps a second copy of selection or layout, which is what kept the fun bar
+     * and the list able to disagree.
+     */
+    val listing = CameraListingState()
 
     /** The live settings; the defaults apply until the user stores something. */
     private val _settings = MutableStateFlow(CameraSettings())
@@ -163,6 +175,11 @@ object CameraCore {
         val prefs = CameraPreference(applicationContext)
         preference = prefs
         queue = CameraQueueManager(applicationContext)
+        // Layout lives in its own store, like library and gallery: restored once at start, written
+        // back whenever the user cycles it (`ListingState.onLayoutPersisted`).
+        val layoutPrefs = CameraLayoutPreference(applicationContext, scope)
+        listing.onLayoutPersisted = { layout -> scope.launch { layoutPrefs.setLayout(layout) } }
+        runBlocking { listing.restoreLayout(layoutPrefs.layout.first()) }
         usbWatcher = watchUsbHotPlug(
             context = applicationContext,
             engine = engine,
@@ -507,6 +524,17 @@ object CameraCore {
     }
 
     suspend fun thumbnail(handle: Long) = runFileOperation { repository -> repository.thumbnail(handle) }
+
+    /**
+     * Advance the layout (list → 1 → 2 → 3 → 4 columns) and persist it.
+     *
+     * The write goes through [CameraListingState.onLayoutPersisted], which `prepare` installed, so
+     * the same call works for any surface using the shared state — the camera does not keep its own
+     * copy of the preference.
+     */
+    fun cycleLayoutMode() {
+        listing.cycleLayout()
+    }
 
     /**
      * The file name of an object on the device, or `null` when the device does not know the

@@ -34,9 +34,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import io.github.fotlab.fotlab.MainActivity
 import io.github.fotlab.fotlab.R
 import io.github.fotlab.fotlab.feature.library.LibraryCore
+import io.github.fotlab.fotlab.filebrowser.FileViewerScreen
 import io.github.fotlab.fotlab.feature.library.LibraryRoot
 import io.github.fotlab.fotlab.feature.library.LibraryScreen
-import io.github.fotlab.fotlab.feature.library.LibraryViewerScreen
 import io.github.fotlab.fotlab.feature.studio.StudioDevelopPreference
 import io.github.fotlab.fotlab.feature.studio.StudioEngine
 import io.github.fotlab.fotlab.feature.studio.StudioRenderResult
@@ -91,7 +91,7 @@ import org.junit.runner.RunWith
  *     [LibraryCore.importUris] — the same call the picker's callback makes, and the only place
  *     the virtual `uri_storage` mapping is created (no file is ever copied or moved);
  *  3. the real [LibraryScreen] grid is tapped on the imported thumbnail, which opens
- *     `LibraryViewerScreen` exactly as on a device;
+ *     `FileViewerScreen` exactly as on a device;
  *  4. the viewer's "Open in Studio" button is pressed, which is what hands the node to
  *     [StudioEngine.setCurrentNode];
  *  5. the resulting [StudioRenderResult] names the pipeline: `Ready(Uri)` is the Coil branch,
@@ -276,12 +276,15 @@ class RawRoutingTest {
                         )
                     }
                     composable("viewer") {
-                        LibraryViewerScreen(
+                        FileViewerScreen(
                             onDismiss = { navController.popBackStack() },
                             onOpenInStudio = { node, _ ->
                                 node.uriStorage?.let { StudioEngine.setCurrentNode(it) }
                                 navController.navigate("studio")
                             },
+                            viewerSession = LibraryCore.viewerSession,
+                            viewerShowInfo = LibraryCore.viewerShowInfo,
+                            onSetViewerShowInfo = { LibraryCore.setViewerShowInfo(it) },
                         )
                     }
                     composable("studio") {
@@ -303,7 +306,7 @@ class RawRoutingTest {
         composeRule.waitUntil(30_000) {
             composeRule.onAllNodesWithContentDescription(closeDesc).fetchSemanticsNodes().isNotEmpty()
         }
-        step("viewer", "LibraryViewerScreen opened from the tap")
+        step("viewer", "FileViewerScreen opened from the tap")
 
         // ---- 4) the viewer's "Open in Studio" button ----
         val studioDesc = context.getString(R.string.library_viewer_cd_open_in_studio)

@@ -1,4 +1,4 @@
-package io.github.fotlab.fotlab.feature.library
+package io.github.fotlab.fotlab.filebrowser
 
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -56,9 +56,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.exifinterface.media.ExifInterface
 import coil3.request.ImageRequest
 import io.github.fotlab.fotlab.R
+import io.github.fotlab.fotlab.data.common.FsNodeObject
 import io.github.fotlab.fotlab.media.ExifOrientation
 import io.github.fotlab.fotlab.media.ExifTransform
-import io.github.fotlab.fotlab.data.common.FsNodeObject
 import io.github.fotlab.fotlab.ui.ZoomableAsyncImage
 import io.github.fotlab.fotlab.ui.rememberZoomState
 import kotlinx.coroutines.Dispatchers
@@ -71,15 +71,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 /**
- * Full-screen viewer for library media, opened as its own navigation destination (the route
- * `library/viewer`) the moment a tile is tapped (`FOTLAB-UIXDES`, viewer-as-screen).
+ * Full-screen viewer for the media of a listing, opened as its own navigation destination the
+ * moment a tile is tapped (`FOTLAB-UIXDES`, viewer-as-screen).
  *
- * It mirrors [io.github.fotlab.fotlab.feature.studio.StudioScreen]: a module-level Material3
- * `Scaffold` nested in the shell's root `Scaffold`, with its own fun bar in the `bottomBar` slot.
- * Because the viewer is now a real destination — not a `Dialog` window — the navigation-bar inset
- * is delivered normally and the fun bar consumes it with `windowInsetsPadding(WindowInsets.navigationBars)`,
- * so the bar always lands on the bottom edge of the region the display actually shows (the old
- * `Dialog` could not see that inset and clipped the bar off the bottom).
+ * It mirrors the Studio screen: a module-level Material3 `Scaffold` nested in the shell's root
+ * `Scaffold`, with its own fun bar in the `bottomBar` slot. Because the viewer is a real
+ * destination — not a `Dialog` window — the navigation-bar inset is delivered normally and the fun
+ * bar consumes it with `windowInsetsPadding(WindowInsets.navigationBars)`, so the bar always lands
+ * on the bottom edge of the region the display actually shows (the old `Dialog` could not see that
+ * inset and clipped the bar off the bottom).
  *
  * Behaviour: a single tap opens the viewer on the tapped item; the viewer shows the media large with
  * a detail panel (EXIF for images, video metadata for clips) above the fun bar; a two-finger pinch
@@ -87,32 +87,23 @@ import kotlin.math.roundToInt
  * and videos together in the folder's current sort order (`FsNodeRelationDao` orders children by
  * `time_created`). The fun bar's X pops the destination, and "open in Studio" switches to Studio.
  *
- * The viewer receives the already-sorted media list + tapped index through a [ViewerSession]
- * flow, written by the grid the moment a tile is tapped, so it pages exactly the order the user
- * sees. The flow is injected by the host graph (defaults to [LibraryCore.viewerSession]) so the
- * same composable serves both the Library and the Gallery destinations — each feature writes
- * its own session and the viewer reads the one it was opened from.
+ * **Why it lives in `filebrowser`.** The library and the gallery show the same viewer over their own
+ * listings — same pager, same zoom, same prefetch policy, same detail panel. While it lived in
+ * `feature.library`, the gallery's graph imported a library screen; that is presentation duplication,
+ * not behaviour that crosses features, so the shared surface is where it belongs
+ * (`FOTLAB-STRUCT-000002` R2). What stays per-feature is *which session* the viewer reads: nothing
+ * here defaults to a feature's core, so [viewerSession], [viewerShowInfo] and [onSetViewerShowInfo]
+ * are required parameters and each host graph injects its own feature's sources. The same composable
+ * therefore serves both destinations, and neither feature can accidentally read the other's session.
  */
-
-/**
- * The in-flight viewer hand-off: the media list (in the folder's current sort order) plus the
- * tapped start index. Shared single definition used by both [LibraryCore] and
- * `io.github.fotlab.fotlab.feature.gallery.GalleryCore` — two identical nested copies let the
- * Gallery write a session its viewer could never read (the viewer only consumed the Library
- * flow), so the type now lives with the viewer that consumes it.
- */
-data class ViewerSession(val items: List<FsNodeObject>, val startIndex: Int)
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun LibraryViewerScreen(
+fun FileViewerScreen(
     onDismiss: () -> Unit,
     onOpenInStudio: (FsNodeObject, ExifTransform) -> Unit,
-    // Session / preference sources, injectable so Gallery can reuse this viewer against its own
-    // core. Defaults keep every existing Library call site (graphs + smoke tests) unchanged.
-    viewerSession: StateFlow<ViewerSession?> = LibraryCore.viewerSession,
-    viewerShowInfo: Flow<Boolean> = LibraryCore.viewerShowInfo,
-    onSetViewerShowInfo: suspend (Boolean) -> Unit = { LibraryCore.setViewerShowInfo(it) },
+    viewerSession: StateFlow<ViewerSession?>,
+    viewerShowInfo: Flow<Boolean>,
+    onSetViewerShowInfo: suspend (Boolean) -> Unit,
 ) {
     val session by viewerSession.collectAsState(initial = null)
     // The session is written the moment before this destination is pushed. `collectAsState` shows
@@ -123,7 +114,11 @@ fun LibraryViewerScreen(
     }
     val started = session ?: return
     val items = started.items
-    val startIndex = started.startIndex
+    // Open on the tapped node, found by id: if it is gone (deleted, or a stale hand-off), fall back
+    // to the first item rather than to whatever now sits at the old index.
+    val startIndex = remember(items, started.startId) {
+        items.indexOfFirst { it.fsNodeId != null && it.fsNodeId == started.startId }.coerceAtLeast(0)
+    }
 
     if (items.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss() }
@@ -146,6 +141,22 @@ fun LibraryViewerScreen(
     // orientation shown here. It is identity for Coil-oriented formats (JPEG/WebP/HEIC/HEIF),
     // which Studio leaves to Coil — applying it twice would rotate those images twice.
     val currentTransform = rememberExifTransform(items[pagerState.currentPage])
+
+    // Warm the two neighbouring pages through Coil, using the same policy the camera's viewer uses
+    // (`filebrowser.NeighbourPrefetchEffect`): only the page on screen is composed, only its
+    // neighbours are fetched, and a page already in Coil's caches is not asked for again. Without
+    // this a swipe had to start a decode from cold, which is exactly the stutter the camera avoided
+    // with its own thumbnail prefetch.
+    val prefetchNode = rememberNodeImagePrefetch()
+    NeighbourPrefetchEffect(
+        currentIndex = pagerState.currentPage,
+        count = items.size,
+        // The page on screen is already being fetched by its own composed `AsyncImage`; only the
+        // neighbours are ours to warm. Asking for it again would only duplicate an in-flight
+        // request.
+        isReady = { index -> index == pagerState.currentPage },
+        prefetch = { index -> items.getOrNull(index)?.let { prefetchNode(it) } },
+    )
 
     Scaffold(
         // The viewer owns the navigation-bar inset (the shell zeroed its own contentWindowInsets),
@@ -175,6 +186,10 @@ fun LibraryViewerScreen(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize(),
                 userScrollEnabled = !zoomState.isZoomed && !zoomState.isTransforming,
+                // Pages are composed one at a time; the neighbours are warmed by the prefetch above
+                // rather than pre-composed (a pre-composed page would also hold its full-size
+                // bitmap in memory).
+                beyondViewportPageCount = 0,
                 key = { items.getOrNull(it)?.fsNodeId ?: it },
             ) { page ->
                 val node = items[page]

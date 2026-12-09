@@ -11,6 +11,10 @@ import io.github.fotlab.fotlab.data.common.FsNodeRepository
 import io.github.fotlab.fotlab.data.common.MimeCollection
 import io.github.fotlab.fotlab.data.common.MimeFolderDeleted
 import io.github.fotlab.fotlab.data.common.RootConfig
+import io.github.fotlab.fotlab.filebrowser.ListingLayout
+import io.github.fotlab.fotlab.filebrowser.ListingSelection
+import io.github.fotlab.fotlab.filebrowser.ListingWindow
+import io.github.fotlab.fotlab.filebrowser.ViewerSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -64,9 +68,9 @@ object LibraryRoot {
  *
  * Builds and owns the library's Room database (the two-table `fs_node` schema of
  * `FOTLAB-DATABS-000002`) and exposes it through the shared [FsNodeRepository] with
- * [LibraryRoot.config]. This object also owns the single [ListSelectionOfLibrary] instance,
+ * [LibraryRoot.config]. This object also owns the single [ListingSelection] instance,
  * which is therefore process-scoped (`FOTLAB-UIXDES-000004` R3), and the current
- * [LibraryLayoutMode], a process-scoped observable that is persisted to a `DataStore`
+ * [ListingLayout], a process-scoped observable that is persisted to a `DataStore`
  * preference (`FOTLAB-UIXDES-000004` R9). The UI (`LibraryScreen`) depends on this class;
  * this class never depends on `ui` or `navigation` (R3).
  */
@@ -77,7 +81,7 @@ object LibraryCore {
      * through here; never persisted and never restored from saved state
      * (`FOTLAB-UIXDES-000004` R3/C6).
      */
-    val selection: ListSelectionOfLibrary = ListSelectionOfLibrary()
+    val selection: ListingSelection = ListingSelection()
 
     /**
      * Whether the library is in the selection action mode. Unlike the bare selection set, this
@@ -107,8 +111,16 @@ object LibraryCore {
      * [cycleLayoutMode]; the chosen mode is persisted to a `DataStore` and restored on start
      * (`FOTLAB-UIXDES-000004` R9).
      */
-    private val layoutModeState = MutableStateFlow(LibraryLayoutMode.DEFAULT)
-    val layoutMode: StateFlow<LibraryLayoutMode> = layoutModeState.asStateFlow()
+    private val layoutModeState = MutableStateFlow(ListingLayout.DEFAULT)
+    val layoutMode: StateFlow<ListingLayout> = layoutModeState.asStateFlow()
+
+    /**
+     * The browsing window of this screen: first visible row + viewer page, expressed in ids.
+     *
+     * One per screen, owned here and never shared — a single shared window would let one screen's
+     * "exit viewer" scroll another to a wrong place. The pane converts it to an index internally.
+     */
+    val window: ListingWindow = ListingWindow()
 
     /**
      * The directory the Library is currently showing in its normal (non-recycle) view, shared so
@@ -143,7 +155,7 @@ object LibraryCore {
         // that already has one (every start after the first) pays a single ignored insert.
         runBlocking(Dispatchers.IO) { repository?.ensureRoot() }
         // Restore the persisted mode once at start; default is Grid 3 (R9).
-        layoutModeState.value = runBlocking(Dispatchers.IO) { layoutPreference.mode.first() }
+        layoutModeState.value = runBlocking(Dispatchers.IO) { layoutPreference.layout.first() }
     }
 
     private fun repo(): FsNodeRepository =
@@ -214,9 +226,9 @@ object LibraryCore {
 
     /** Cycle to the next display mode and persist it (`FOTLAB-UIXDES-000004` R9). */
     suspend fun cycleLayoutMode() {
-        val next = LibraryLayoutMode.cycle(layoutModeState.value)
+        val next = layoutModeState.value.next()
         layoutModeState.value = next
-        ioScope.launch { layoutPreference.setMode(next) }
+        ioScope.launch { layoutPreference.setLayout(next) }
     }
 
     /**
@@ -229,17 +241,20 @@ object LibraryCore {
     suspend fun setViewerShowInfo(show: Boolean) = layoutPreference.setShowViewerInfo(show)
 
     /**
-     * The in-flight viewer session: the media list (in the folder's current sort order) plus the
-     * tapped start index. A grid writes it the moment a tile is tapped, then navigates to the
+     * The in-flight viewer session: the media list (in the folder's current sort order) plus **the
+     * tapped node's id**. A listing writes it the moment a row is tapped, then navigates to the
      * viewer destination, which reads it back — the hand-off channel that replaces the dialog's
      * constructor parameters (`FOTLAB-UIXDES`, viewer-as-screen). Process-scoped like [selection].
-     * The payload type is the shared top-level [ViewerSession] (defined beside
-     * [io.github.fotlab.fotlab.feature.library.LibraryViewerScreen]); GalleryCore uses the same
-     * type so both features hand off through one contract.
+     * The payload type is the shared [ViewerSession] from `filebrowser`, which GalleryCore uses too,
+     * so both features hand off through one contract without either importing the other.
      */
     private val viewerSessionState = MutableStateFlow<ViewerSession?>(null)
     val viewerSession: StateFlow<ViewerSession?> = viewerSessionState.asStateFlow()
-    fun setViewerSession(items: List<FsNodeObject>, startIndex: Int) { viewerSessionState.value = ViewerSession(items, startIndex) }
+
+    /** [startId] is the tapped node's `fsNodeId` — an id, not an index, so a re-sort cannot re-point it. */
+    fun setViewerSession(items: List<FsNodeObject>, startId: Long?) {
+        viewerSessionState.value = ViewerSession(items, startId)
+    }
 
     /**
      * Reconcile the virtual tree with the real world (`FOTLAB-UIXDES-000004` R10): soft-delete

@@ -1,24 +1,25 @@
-package io.github.fotlab.fotlab.feature.library
+package io.github.fotlab.fotlab.filebrowser
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * The selection that drives the library fun bar (`FOTLAB-UIXDES-000004` R2/R3).
+ * The selection that drives a listing fun bar (`FOTLAB-UIXDES-000004` R2/R3).
  *
- * **Process-scoped**: the single instance is owned by [LibraryCore] and lives exactly
- * as long as the process. It is never persisted and never written to saved instance
- * state, so every process starts with an empty selection and nothing is restored
- * behind the app's back (R3, C6).
+ * **Process-scoped**: each screen owns exactly one instance for as long as the process lives. It is
+ * never persisted and never written to saved instance state, so every process starts with an empty
+ * selection and nothing is restored behind the app's back (R3, C6).
  *
- * It holds **node identities** (`fs_node_id`), never node copies, so a node whose
- * properties change while selected stays the same selection (C7).
+ * It holds **node identities** (`fs_node_id`), never node copies, so a node whose properties change
+ * while selected stays the same selection (C7).
  *
- * The full name is deliberate: another feature may drive its own fun bar from its own
- * selection list, and a short generic name would collide (R2).
+ * It lives in `filebrowser` because the library and the gallery each keep their own instance of the
+ * same store — before the move the gallery imported it from `feature.library` and its type name said
+ * so. "One instance per screen" is the contract, so the class stays constructible per feature; only
+ * the definition is shared.
  */
-class ListSelectionOfLibrary internal constructor() {
+class ListingSelection internal constructor() {
 
     private val mutableIds = MutableStateFlow<Set<Long>>(emptySet())
 

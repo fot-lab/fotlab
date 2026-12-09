@@ -66,11 +66,19 @@ import io.github.fotlab.fotlab.R
 import io.github.fotlab.fotlab.data.common.FsNodeObject
 import io.github.fotlab.fotlab.data.common.MimeFolderDeleted
 import io.github.fotlab.fotlab.data.common.isCollection
-import io.github.fotlab.fotlab.feature.library.LibraryRenameDialog
-import io.github.fotlab.fotlab.feature.library.LibraryScreenFunBarHeight
-import io.github.fotlab.fotlab.feature.library.NodeList
-import io.github.fotlab.fotlab.feature.library.SweepSyncIcon
-import io.github.fotlab.fotlab.feature.library.isMedia
+import io.github.fotlab.fotlab.filebrowser.ListingSyncIcon
+import io.github.fotlab.fotlab.filebrowser.RenameNodeDialog
+import io.github.fotlab.fotlab.filebrowser.ListingAction
+import io.github.fotlab.fotlab.filebrowser.ListingFunBar
+import io.github.fotlab.fotlab.filebrowser.ListingFunBarHeight
+import io.github.fotlab.fotlab.filebrowser.ListingFunBarModel
+import io.github.fotlab.fotlab.filebrowser.ListingLayout
+import io.github.fotlab.fotlab.filebrowser.ListingMenuAction
+import io.github.fotlab.fotlab.filebrowser.ListingPane
+import io.github.fotlab.fotlab.filebrowser.ListingSelectionCount
+import io.github.fotlab.fotlab.filebrowser.NodeThumbnail
+import io.github.fotlab.fotlab.filebrowser.isMedia
+import io.github.fotlab.fotlab.filebrowser.toListingItem
 import kotlinx.coroutines.launch
 
 /** Drawer width: 80% of the module region. */
@@ -173,42 +181,45 @@ fun GalleryScreen(
             ) {
                 when (viewMode) {
                     GalleryViewMode.Gallery -> {
-                        NodeList(
-                            nodes = children,
-                            selectedIds = selectedIds,
-                            layoutMode = layoutMode,
-                            selectionActive = selectionModeActive,
-                            onNodeClick = { node ->
-                                node.fsNodeId?.let { id ->
-                                    when {
-                                        node.isCollection() -> node.fsNodeId?.let { currentDirectoryId = it }
-                                        isMedia(node.typeMime) -> {
-                                            val media = children.filter { isMedia(it.typeMime) }
-                                            val start = media.indexOfFirst { it.fsNodeId == id }.coerceAtLeast(0)
-                                            GalleryCore.setViewerSession(media, start)
-                                            onOpenViewer()
-                                        }
-                                        else -> GalleryCore.selection.toggle(id)
+                        // Same shared pane as the library: lazy, identity-driven, list mode asks for
+                        // no image at all. Rows are built once per directory change from the DAO
+                        // order, which is this screen's sequence.
+                        val listingItems = remember(children) { children.map { it.toListingItem() } }
+                        val listingIds = remember(listingItems) { listingItems.map { it.id }.toLongArray() }
+                        val emptyText = stringResource(id = R.string.gallery_empty_directory)
+                        ListingPane(
+                            ids = listingIds,
+                            itemAt = { index, _ -> listingItems.getOrNull(index) },
+                            layout = layoutMode,
+                            selected = selectedIds,
+                            selecting = selectionModeActive,
+                            onActivate = { item ->
+                                val node = item.payload
+                                when {
+                                    node.isCollection() ->
+                                        node.fsNodeId?.let { currentDirectoryId = it }
+                                    isMedia(node.typeMime) -> {
+                                        val media = children.filter { isMedia(it.typeMime) }
+                                        // The hand-off carries the node's id, not its index.
+                                        GalleryCore.setViewerSession(media, item.id)
+                                        onOpenViewer()
                                     }
+                                    else -> GalleryCore.selection.toggle(item.id)
                                 }
                             },
-                            onLongPress = { node ->
-                                node.fsNodeId?.let { id -> GalleryCore.enterSelectionMode(id) }
+                            onToggle = { item -> GalleryCore.selection.toggle(item.id) },
+                            onLongPress = { item ->
+                                item.payload.fsNodeId?.let { GalleryCore.enterSelectionMode(it) }
                             },
-                            onToggleSelect = { node ->
-                                node.fsNodeId?.let { id ->
-                                    GalleryCore.selection.toggle(id)
-                                }
+                            thumbSlot = { item, thumbModifier ->
+                                NodeThumbnail(node = item.payload, modifier = thumbModifier)
                             },
+                            window = GalleryCore.window,
                             modifier = Modifier.fillMaxSize(),
+                            emptySlot = {
+                                Text(text = emptyText, modifier = Modifier.padding(16.dp))
+                            },
                         )
-
-                        if (children.isEmpty()) {
-                            Text(
-                                text = stringResource(id = R.string.gallery_empty_directory),
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
                     }
                     GalleryViewMode.RecycleBin -> {
                         GalleryRecycleScreen(
@@ -260,7 +271,7 @@ fun GalleryScreen(
     }
 
     if (renameTarget != null) {
-        LibraryRenameDialog(
+        RenameNodeDialog(
             initialName = renameTarget!!.nameDisplay,
             onDismiss = { renameTarget = null },
             onConfirm = { newName ->
@@ -312,7 +323,7 @@ private fun GalleryDrawer(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
-                .height(LibraryScreenFunBarHeight),
+                .height(ListingFunBarHeight),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(
@@ -380,135 +391,91 @@ private fun GalleryScreenFunBar(
     onRename: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var overflowOpen by remember { mutableStateOf(false) }
     val selection = GalleryCore.selection
 
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        androidx.compose.foundation.layout.Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
-                .height(LibraryScreenFunBarHeight),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!selectionModeActive) {
-                androidx.compose.foundation.layout.Row {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(
-                            imageVector = Icons.Filled.Menu,
-                            contentDescription = stringResource(id = R.string.common_drawer_open),
-                        )
-                    }
-                    IconButton(onClick = onCycleLayout) {
-                        Icon(
-                            imageVector = Icons.Filled.GridView,
-                            contentDescription = stringResource(id = R.string.library_cd_layout_mode),
-                        )
-                    }
-                    SweepSyncIcon(onSweep = onRefresh)
+    // Same shared bar as the library and the camera; only this screen's assembly differs. Idle:
+    // new collection. Selecting: export + delete. The overflow keeps the select-all / invert /
+    // select-none trio in both modes.
+    val model = ListingFunBarModel(
+        actions = if (!selectionModeActive) {
+            listOf(
+                ListingAction(
+                    id = "new_collection",
+                    icon = Icons.Filled.CreateNewFolder,
+                    contentDescription = stringResource(id = R.string.common_action_new_folder),
+                    onClick = onCreateCollection,
+                ),
+            )
+        } else {
+            listOf(
+                ListingAction(
+                    id = "export",
+                    icon = Icons.Filled.IosShare,
+                    contentDescription = stringResource(id = R.string.common_action_export),
+                    onClick = onExport,
+                ),
+                ListingAction(
+                    id = "delete",
+                    icon = Icons.Filled.Delete,
+                    contentDescription = stringResource(id = R.string.common_action_delete_selection),
+                    onClick = onDelete,
+                ),
+            )
+        },
+        overflow = listOf(
+            ListingMenuAction(
+                id = "select_all",
+                label = stringResource(id = R.string.common_selection_select_all),
+                icon = Icons.Filled.SelectAll,
+                onClick = { selection.selectAll(candidateIds) },
+            ),
+            ListingMenuAction(
+                id = "invert",
+                label = stringResource(id = R.string.common_selection_invert),
+                icon = Icons.Filled.FlipToBack,
+                onClick = { selection.invert(candidateIds) },
+            ),
+            ListingMenuAction(
+                id = "select_none",
+                label = stringResource(id = R.string.common_selection_select_none),
+                icon = Icons.Filled.Deselect,
+                onClick = { selection.clear() },
+            ),
+        ),
+        overflowContentDescription = stringResource(id = R.string.common_action_more_options),
+    )
+
+    ListingFunBar(model = model, modifier = modifier) {
+        if (!selectionModeActive) {
+            IconButton(onClick = onOpenDrawer) {
+                Icon(
+                    imageVector = Icons.Filled.Menu,
+                    contentDescription = stringResource(id = R.string.common_drawer_open),
+                )
+            }
+            IconButton(onClick = onCycleLayout) {
+                Icon(
+                    imageVector = Icons.Filled.GridView,
+                    contentDescription = stringResource(id = R.string.library_cd_layout_mode),
+                )
+            }
+            ListingSyncIcon(onSweep = onRefresh)
+        } else {
+            IconButton(onClick = onExitSelection) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(id = R.string.library_cd_clear_selection),
+                )
+            }
+            if (selectionSize == 1) {
+                IconButton(onClick = onRename) {
+                    Icon(
+                        imageVector = Icons.Filled.DriveFileRenameOutline,
+                        contentDescription = stringResource(id = R.string.library_cd_rename),
+                    )
                 }
             } else {
-                androidx.compose.foundation.layout.Row {
-                    IconButton(onClick = onExitSelection) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = stringResource(id = R.string.library_cd_clear_selection),
-                        )
-                    }
-                    if (selectionSize == 1) {
-                        IconButton(onClick = onRename) {
-                            Icon(
-                                imageVector = Icons.Filled.DriveFileRenameOutline,
-                                contentDescription = stringResource(id = R.string.library_cd_rename),
-                            )
-                        }
-                    } else {
-                        androidx.compose.foundation.layout.Box(
-                            modifier = Modifier
-                                .height(48.dp)
-                                .padding(horizontal = 16.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = selectionSize.toString(),
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-
-            androidx.compose.foundation.layout.Spacer(modifier = Modifier.weight(1f))
-
-            if (!selectionModeActive) {
-                IconButton(onClick = onCreateCollection) {
-                    Icon(
-                        imageVector = Icons.Filled.CreateNewFolder,
-                        contentDescription = stringResource(id = R.string.common_action_new_folder),
-                    )
-                }
-            } else {
-                IconButton(onClick = onExport) {
-                    Icon(
-                        imageVector = Icons.Filled.IosShare,
-                        contentDescription = stringResource(id = R.string.common_action_export),
-                    )
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = stringResource(id = R.string.common_action_delete_selection),
-                    )
-                }
-            }
-
-            androidx.compose.foundation.layout.Box {
-                IconButton(onClick = { overflowOpen = true }) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = stringResource(id = R.string.common_action_more_options),
-                    )
-                }
-                DropdownMenu(
-                    expanded = overflowOpen,
-                    onDismissRequest = { overflowOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(id = R.string.common_selection_select_all)) },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Filled.SelectAll, contentDescription = null)
-                        },
-                        onClick = {
-                            overflowOpen = false
-                            selection.selectAll(candidateIds)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(id = R.string.common_selection_invert)) },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Filled.FlipToBack, contentDescription = null)
-                        },
-                        onClick = {
-                            overflowOpen = false
-                            selection.invert(candidateIds)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(id = R.string.common_selection_select_none)) },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Filled.Deselect, contentDescription = null)
-                        },
-                        onClick = {
-                            overflowOpen = false
-                            selection.clear()
-                        },
-                    )
-                }
+                ListingSelectionCount(selectionSize)
             }
         }
     }

@@ -20,7 +20,6 @@ import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -105,6 +104,12 @@ import io.github.fotlab.fotlab.feature.camera.model.TransferProgress
 import io.github.fotlab.fotlab.feature.camera.model.TransferState
 import io.github.fotlab.fotlab.feature.camera.routine.CameraConnectionState
 import io.github.fotlab.fotlab.feature.camera.routine.CameraRetryState
+import io.github.fotlab.fotlab.filebrowser.Cursor
+import io.github.fotlab.fotlab.filebrowser.ListingBackChain
+import io.github.fotlab.fotlab.filebrowser.ListingBackStep
+import io.github.fotlab.fotlab.filebrowser.ListingPane
+import io.github.fotlab.fotlab.filebrowser.ScrollTarget
+import io.github.fotlab.fotlab.filebrowser.Select
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -187,14 +192,24 @@ fun CameraScreen() {
     var listingJob by remember { mutableStateOf<Job?>(null) }
     // Identifies the newest stream; a superseded stream must not clear its successor's flag.
     var listingToken by remember { mutableStateOf<Any?>(null) }
-    var selection by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    // Selection, layout and phase are **not** held here: they live in the camera's own listing state,
+// one flat machine (Offline / Browse / Select / Queue) with exactly one copy of each. The screen
+// reads them and calls into the state, so the bar and the list cannot disagree — the two copies
+// this replaces are what let them drift.
+    val listingState = CameraCore.listing
+    val phase by listingState.phase.collectAsState()
+    val selection by listingState.selected.collectAsState()
+    val layout by listingState.layout.collectAsState()
+
     var busy by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showErrorDialog by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<TransferProgress?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
-    var gridMode by remember { mutableStateOf(false) }
     var newFolderName by remember { mutableStateOf<String?>(null) }
+    // While non-null, the thumbnail viewer is open on this object's handle. A handle rather than an
+    // index: paging stays correct whatever order the listing is in.
+    var viewerStartId by remember { mutableStateOf<Long?>(null) }
     // Which view the drawer's tabs selected: the camera's storages or the transfer queue.
     var viewMode by remember { mutableStateOf(CameraViewMode.STORAGE) }
     // The transfers whose identity is already in the queue, awaiting the user's decision.
@@ -245,7 +260,7 @@ fun CameraScreen() {
         val parent = path.lastOrNull()?.handle ?: PTP_PARENT_ROOT
         val activeFilter = filter
         listingJob?.cancel()
-        selection = emptySet()
+        listingState.dropSelection()
         objects = emptyList()
         listing = true
         val token = Any()
@@ -271,7 +286,9 @@ fun CameraScreen() {
         val storage = selectedStorage?.takeIf { id -> loaded.any { it.id == id } }
             ?: loaded.firstOrNull()?.id
         selectedStorage = storage
-        selection = emptySet()
+        listingState.dropSelection()
+        // A different storage is a different sequence; a stale cursor must not fire against it.
+        listingState.window.reset()
         if (storage != null) {
             reloadObjects()
         } else {
@@ -290,6 +307,40 @@ fun CameraScreen() {
             errorMessage = error.message ?: error.toString()
         }
         busy = false
+    }
+
+    /**
+     * Descends into [folder].
+     *
+     * One act, shared by the row's tap: push the path, leave the selection state (a selection
+     * belongs to the folder it was made in), drop the browsing window (a new sequence), re-read.
+     */
+    fun enterFolder(folder: PtpObject) {
+        path = path + CameraFolder(folder.handle, folder.name)
+        listingState.toBrowse()
+        listingState.window.reset()
+        scope.launch {
+            busy = true
+            runCatching { reloadObjects() }.onFailure { error ->
+                errorMessage = error.message ?: error.toString()
+            }
+            busy = false
+        }
+    }
+
+    /** Pops one level, with the same state rules as [enterFolder]. */
+    fun leaveFolder() {
+        if (path.isEmpty()) return
+        path = path.dropLast(1)
+        listingState.toBrowse()
+        listingState.window.reset()
+        scope.launch {
+            busy = true
+            runCatching { reloadObjects() }.onFailure { error ->
+                errorMessage = error.message ?: error.toString()
+            }
+            busy = false
+        }
     }
 
     /**
@@ -390,7 +441,7 @@ fun CameraScreen() {
                 )
             }
             scope.launch { enqueueTransfers(drafts) }
-            selection = emptySet()
+            listingState.dropSelection()
         }
     }
 
@@ -468,16 +519,30 @@ fun CameraScreen() {
         }
     }
 
-    BackHandler(enabled = drawerState.isOpen || path.isNotEmpty()) {
-        scope.launch {
-            when {
-                drawerState.isOpen -> drawerState.close()
-                else -> {
-                    path = path.dropLast(1)
-                    reloadObjects()
-                }
-            }
-        }
+    // One chain, first applicable step wins, and nothing registered when no step applies —
+    // the same shape library and gallery use, so back never means two different things.
+    ListingBackChain(
+        // The viewer is a dialog with its own dismiss; the list must not pop a folder behind it.
+        ListingBackStep(enabled = drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        },
+        ListingBackStep(enabled = phase === Select) {
+            listingState.exitSelection()
+        },
+        // Out of the queue back to the listing, before leaving the camera module itself.
+        ListingBackStep(enabled = viewMode == CameraViewMode.QUEUE) {
+            viewMode = CameraViewMode.STORAGE
+            listingState.leaveQueue(connection is CameraConnectionState.Connected)
+        },
+        ListingBackStep(enabled = path.isNotEmpty()) {
+            leaveFolder()
+        },
+    )
+
+    // The link's fate is the phase's first input: a lost link is Offline (which clears the
+    // selection), a regained one returns to Browse.
+    LaunchedEffect(connection is CameraConnectionState.Connected) {
+        listingState.onConnection(connection is CameraConnectionState.Connected)
     }
 
     LaunchedEffect(connection) {
@@ -494,7 +559,7 @@ fun CameraScreen() {
             selectedStorage = null
             path = emptyList()
             objects = emptyList()
-            selection = emptySet()
+            listingState.dropSelection()
             progress = null
         }
     }
@@ -541,7 +606,16 @@ fun CameraScreen() {
         drawerContent = {
             CameraDrawer(
                 viewMode = viewMode,
-                onSelectView = { selected -> viewMode = selected },
+                onSelectView = { selected ->
+                    viewMode = selected
+                    // The drawer's tab is what moves the state machine: the queue is its own
+                    // phase, and coming back lands on browsing (or offline, if the link went).
+                    if (selected == CameraViewMode.QUEUE) {
+                        listingState.toQueue()
+                    } else {
+                        listingState.leaveQueue(connected)
+                    }
+                },
                 onClose = { scope.launch { drawerState.close() } },
             )
         },
@@ -553,7 +627,9 @@ fun CameraScreen() {
                     drawerOpen = drawerState.isOpen,
                     queueMode = viewMode == CameraViewMode.QUEUE,
                     queueSelectionActive = queueSelection.isNotEmpty(),
-                    gridMode = gridMode,
+                    // The layout switch shows the current layout instead of a boolean: list, or
+                    // 1–4 columns, cycleable exactly like library and gallery.
+                    gridMode = layout.isGrid,
                     gridEnabled = connected && storageView,
                     // sync has a purpose in every non-queue mode: discover when idle,
                     // re-read the current folder while connected.
@@ -571,7 +647,7 @@ fun CameraScreen() {
                             if (drawerState.isOpen) drawerState.close() else drawerState.open()
                         }
                     },
-                    onToggleGrid = { gridMode = !gridMode },
+                    onToggleGrid = { CameraCore.cycleLayoutMode() },
                     onRefresh = {
                         if (connection is CameraConnectionState.Connected) {
                             refreshCurrentFolder()
@@ -590,7 +666,7 @@ fun CameraScreen() {
                         if (viewMode == CameraViewMode.QUEUE) {
                             queueSelection = allQueueItemIds().toSet()
                         } else {
-                            selection = selection + selectableHandles
+                            listingState.selectAll(selectableHandles)
                         }
                     },
                     onInvert = {
@@ -601,16 +677,16 @@ fun CameraScreen() {
                                 .filterNotNull()
                                 .toSet()
                         } else {
-                            val before = selection
-                            selection = (selectableHandles.filterNot { it in before } +
-                                before.filterNot { it in selectableHandles }).toSet()
+                            listingState.invert(selectableHandles)
                         }
                     },
                     onSelectNone = {
                         if (viewMode == CameraViewMode.QUEUE) {
                             queueSelection = emptySet()
                         } else {
-                            selection = emptySet()
+                            // Empties the selection but stays in Select: the mode ends on X or
+                            // back, never by the last item going away.
+                            listingState.clearSelection()
                         }
                     },
                     onCreateFolder = { newFolderName = "" },
@@ -940,71 +1016,75 @@ fun CameraScreen() {
                                 }
                             }
 
-                            if (gridMode) {
-                                ObjectGrid(
-                                    objects = objects,
-                                    listing = listing,
-                                    selection = selection,
-                                    onToggleSelection = { handle ->
-                                        selection = if (handle in selection) {
-                                            selection - handle
-                                        } else {
-                                            selection + handle
-                                        }
-                                    },
-                                    onOpenFolder = { item ->
-                                        path = path + CameraFolder(item.handle, item.name)
-                                        scope.launch {
-                                            busy = true
-                                            runCatching { reloadObjects() }
-                                                .onFailure { error ->
-                                                    errorMessage = error.message ?: error.toString()
-                                                }
-                                            busy = false
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxSize().padding(top = 8.dp),
-                                )
-                            } else {
-                                LazyColumn(modifier = Modifier.fillMaxSize().padding(top = 8.dp)) {
-                                    if (objects.isEmpty() && !listing) {
-                                        item {
-                                            Text(
-                                                text = stringResource(id = R.string.camera_empty_files),
-                                                style = MaterialTheme.typography.bodyMedium,
+                            // The one listing pane, shared with library and gallery: list (no images) or
+                            // 1–4 columns, lazy in both directions, long-press to select, and
+                            // position reported as ids through this screen's own window.
+                            val listingItems = remember(objects) { objects.map { it.toListingItem() } }
+                            val listingIds = remember(listingItems) {
+                                listingItems.map { it.id }.toLongArray()
+                            }
+                            val emptyText = stringResource(id = R.string.camera_empty_files)
+                            ListingPane(
+                                ids = listingIds,
+                                itemAt = { index, _ -> listingItems.getOrNull(index) },
+                                layout = layout,
+                                selected = selection,
+                                selecting = phase === Select,
+                                onActivate = { item ->
+                                    val obj = item.payload
+                                    when {
+                                        obj.pending -> Unit
+                                        // A folder is entered, never previewed.
+                                        obj.isFolder -> enterFolder(obj)
+                                        // A photo opens the viewer on its own thumbnail; the
+                                        // viewer pages over this same list.
+                                        else -> viewerStartId = obj.handle
+                                    }
+                                },
+                                onToggle = { item -> listingState.toggle(item.id) },
+                                onLongPress = { item -> listingState.onLongPress(item) },
+                                thumbSlot = { item, thumbModifier ->
+                                    val obj = item.payload
+                                    Box(modifier = thumbModifier) {
+                                        when {
+                                            obj.pending -> Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(6.dp)
+                                                    .background(
+                                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                                        shape = MaterialTheme.shapes.small,
+                                                    ),
+                                            )
+                                            obj.isFolder -> Icon(
+                                                imageVector = Icons.Filled.Folder,
+                                                contentDescription = null,
+                                                modifier = Modifier
+                                                    .align(Alignment.Center)
+                                                    .size(40.dp),
+                                            )
+                                            else -> ThumbnailImage(
+                                                handle = obj.handle,
+                                                hasThumbnail = obj.hasThumbnail,
+                                                modifier = Modifier.fillMaxSize(),
                                             )
                                         }
-                                    } else {
-                                        items(objects, key = { it.handle }) { item ->
-                                            if (item.isFolder) {
-                                                FolderRow(item.name) {
-                                                    path = path + CameraFolder(item.handle, item.name)
-                                                    scope.launch {
-                                                        busy = true
-                                                        runCatching { reloadObjects() }
-                                                            .onFailure { error ->
-                                                                errorMessage = error.message ?: error.toString()
-                                                            }
-                                                        busy = false
-                                                    }
-                                                }
-                                            } else {
-                                                ObjectRow(
-                                                    item = item,
-                                                    checked = item.handle in selection,
-                                                    onCheckedChange = { checked ->
-                                                        selection = if (checked) {
-                                                            selection + item.handle
-                                                        } else {
-                                                            selection - item.handle
-                                                        }
-                                                    },
-                                                )
-                                            }
-                                        }
                                     }
-                                }
-                            }
+                                },
+                                window = listingState.window,
+                                modifier = Modifier.fillMaxSize().padding(top = 8.dp),
+                                emptySlot = {
+                                    // While the listing is still running, an empty list means
+                                    // "nothing yet", not "nothing here": the progress row above
+                                    // already says what is happening.
+                                    if (!listing) {
+                                        Text(
+                                            text = emptyText,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                },
+                            )
                         } else {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
@@ -1261,6 +1341,24 @@ fun CameraScreen() {
         )
     }
 
+    // The thumbnail viewer (`FOTLAB-…` camera viewer): full screen over the list, paging the
+    // same media the list shows. It closes onto an id, and the list scrolls back to that id —
+    // the handover is one id, never an index.
+    viewerStartId?.let { startId ->
+        val media = remember(objects) {
+            objects.filter { !it.isFolder && !it.pending }
+        }
+        CameraThumbnailViewer(
+            media = media,
+            startId = startId,
+            onPageViewed = listingState.window::onPageViewed,
+            onDismiss = { lastViewedId ->
+                viewerStartId = null
+                listingState.window.requestScrollTo(ScrollTarget(Cursor(lastViewedId)))
+            },
+        )
+    }
+
     newFolderName?.let { draft ->
         AlertDialog(
             onDismissRequest = { newFolderName = null },
@@ -1341,149 +1439,6 @@ fun CameraScreen() {
     }
 }
 
-/** A folder row; tapping it descends one level. */
-@Composable
-private fun FolderRow(name: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(imageVector = Icons.Filled.Folder, contentDescription = null)
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = name,
-            style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-/** A media row with its selection box. */
-@Composable
-private fun ObjectRow(
-    item: PtpObject,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = !item.pending,
-        )
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (item.pending) {
-                    stringResource(id = R.string.camera_listing_pending)
-                } else {
-                    item.name
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = stringResource(id = R.string.camera_label_size, item.sizeBytes),
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-    }
-}
-
-/**
- * The thumbnail grid: the second presentation of the same object list.
- *
- * A cell shows the camera's own thumbnail where the device has one and a placeholder
- * otherwise; a folder cell opens the folder, a media cell toggles its selection box, which
- * is what the list presentation does with the same object.
- */
-@Composable
-private fun ObjectGrid(
-    objects: List<PtpObject>,
-    listing: Boolean,
-    selection: Set<Long>,
-    onToggleSelection: (Long) -> Unit,
-    onOpenFolder: (PtpObject) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (objects.isEmpty()) {
-        // While the listing is still running an empty grid means "nothing yet", not
-        // "nothing here": the progress row above already says what is happening.
-        if (!listing) {
-            Text(
-                text = stringResource(id = R.string.camera_empty_files),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
-        return
-    }
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 96.dp),
-        modifier = modifier,
-    ) {
-        gridItems(objects, key = { it.handle }) { item ->
-            Box {
-                Column(
-                    modifier = Modifier
-                        .padding(4.dp)
-                        .clickable(enabled = !item.pending) {
-                            if (item.isFolder) onOpenFolder(item) else onToggleSelection(item.handle)
-                        },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(1f),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        when {
-                            // A row whose object info is still in flight: a skeleton in the
-                            // cell's final place, so the grid never reflows when the name and
-                            // thumbnail arrive.
-                            item.pending -> Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(6.dp)
-                                    .background(
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        shape = MaterialTheme.shapes.small,
-                                    ),
-                            )
-                            item.isFolder -> Icon(
-                                imageVector = Icons.Filled.Folder,
-                                contentDescription = null,
-                                modifier = Modifier.size(40.dp),
-                            )
-                            else -> ThumbnailImage(handle = item.handle, hasThumbnail = item.hasThumbnail)
-                        }
-                    }
-                    Text(
-                        text = if (item.pending) "" else item.name,
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (!item.isFolder && !item.pending) {
-                    Checkbox(
-                        checked = item.handle in selection,
-                        onCheckedChange = { onToggleSelection(item.handle) },
-                        modifier = Modifier.align(Alignment.TopEnd),
-                    )
-                }
-            }
-        }
-    }
-}
-
 /**
  * One thumbnail, fetched from the camera on demand.
  *
@@ -1493,7 +1448,7 @@ private fun ObjectGrid(
  * handful of them on the UI thread is what makes a grid stutter.
  */
 @Composable
-private fun ThumbnailImage(handle: Long, hasThumbnail: Boolean) {
+private fun ThumbnailImage(handle: Long, hasThumbnail: Boolean, modifier: Modifier = Modifier) {
     var bitmap by remember(handle) { mutableStateOf<ImageBitmap?>(null) }
     // `hasThumbnail` is part of the key on purpose: a row starts out pending (no thumbnail
     // size known yet) and only learns it has one when its object info arrives. Keyed on the
@@ -1511,8 +1466,10 @@ private fun ThumbnailImage(handle: Long, hasThumbnail: Boolean) {
         Image(
             bitmap = current,
             contentDescription = null,
+            // Crop inside the tile: the cell is a fixed square and the thumbnail is 160×120, so
+            // cropping keeps the tile filled rather than letterboxed. (The viewer uses Fit.)
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
+            modifier = modifier.fillMaxSize(),
         )
     }
 }

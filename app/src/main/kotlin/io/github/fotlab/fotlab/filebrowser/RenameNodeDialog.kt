@@ -1,4 +1,4 @@
-package io.github.fotlab.fotlab.feature.library
+package io.github.fotlab.fotlab.filebrowser
 
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -14,13 +14,16 @@ import androidx.compose.ui.res.stringResource
 import io.github.fotlab.fotlab.R
 
 /**
- * Rename dialog for the single-selection edit action (`FOTLAB-UIXDES-000004`): prefilled with
- * the node's current name, and confirms only when the trimmed name is non-empty. The caller
- * performs the actual rename through [onConfirm]; this file owns no data logic.
+ * Rename dialog for the single-selection edit action (`FOTLAB-UIXDES-000004`): prefilled with the
+ * node's current name, and confirms only when the trimmed name is non-empty. The caller performs the
+ * actual rename through [onConfirm]; this file owns no data logic.
+ *
+ * It lives in `filebrowser` because both the library and the gallery open it — a gallery screen
+ * importing a library dialog would be a feature→feature edge (`FOTLAB-STRUCT-000002` R2).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryRenameDialog(
+fun RenameNodeDialog(
     initialName: String,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,

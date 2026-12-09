@@ -133,7 +133,11 @@ Goals:
 - The listing is **scoped to a folder**. The top level of a storage is shown first; entering a
   folder shows that folder's contents; going back returns to the parent. The current folder is
   always visible, so the user knows where they are.
-- Folders and media are distinguished: a folder is entered, a media object is selected.
+- Folders and media are distinguished by what a tap does: **a folder is entered, a media object is
+  opened** in the thumbnail viewer. A tap never toggles selection.
+- **Selection is entered by a long press**, which also selects the pressed media object
+  (`FOTLAB-UIXDES-000006` R2). While the mode is on, a tap toggles that object; leaving the mode
+  clears the selection. Folders are not selectable — they are navigated.
 - The listing can be **filtered** to all media, to photos, or to videos. The filter narrows what
   is shown; it never changes what the camera holds.
 - When a device ignores the folder argument and answers with its whole tree, the listing falls
@@ -223,6 +227,11 @@ Goals:
   that storage's objects; with exactly one storage, no switcher is shown.
 - AC6 — A folder in the listing can be entered, and the listing then shows that folder's contents;
   the back affordance returns to the parent and to the top level in turn.
+- AC23 — Tapping a media object opens the thumbnail viewer on it and does not change the selection;
+  swiping moves through the folder's media, the viewer composes one page at a time and warms only the
+  two neighbours, and closing it returns to the listing at the same place. Long-pressing a media
+  object enters selection mode with that object selected, and the viewer never opens from a long
+  press.
 - AC7 — The current folder's name is visible while a folder is open.
 - AC8 — Filtering to photos shows only photo objects, filtering to videos only video objects, and
   the unfiltered view shows both.
@@ -262,6 +271,9 @@ Goals:
 - `app/src/main/kotlin/io/github/fotlab/fotlab/feature/camera/` — the whole feature: screen, fun
   bar and drawer, the process facade, the file repository, and the protocol/discovery/transport
   layers below it
+- `app/src/main/kotlin/io/github/fotlab/fotlab/filebrowser/` — the shared listing surface the
+  destination renders through: layout cycle, phase / selection, row model, cursor, thumbnail slot and
+  neighbour prefetch
 - `app/src/main/kotlin/io/github/fotlab/fotlab/navigation/camera/` — the route and the graph entry
   point the shell assembles
 - `app/src/main/kotlin/io/github/fotlab/fotlab/navigation/TopLevelDestination.kt` — the destination
@@ -286,9 +298,11 @@ Goals:
 - Q4 — Should a **camera-side file deletion** also be offered, so a file can be removed from the
   camera once it is safely in the library? R2 covers deleting from the camera, but the workflow
   that pairs download and cleanup is not specified. **TBD.**
-- Q5 — Should the listing show **thumbnails** rather than names and sizes? The protocol carries
-  them, but a thumbnail grid changes the shape of the listing and the amount of data pulled over
-  the link. **TBD.**
+- Q5 — Should the listing show **thumbnails** rather than names and sizes? **Answered in the grid
+  modes.** The shared `filebrowser.ListingPane` renders a PTP thumbnail per media object in every
+  grid mode (1–4 columns) and deliberately renders **none** in list mode, which keeps a long
+  directory cheap to scroll. The thumbnail is the camera's own 160×120 image, fetched on demand and
+  cached for the session; a viewer that opens from a tap warms only the neighbouring objects.
 - Q6 — Should a **camera's own storage quota** (free space) be surfaced next to the storage
   switcher? The data is already read. **TBD.**
 - Q7 — Should the destination support **reconnecting automatically** after a transient drop, or
@@ -336,3 +350,10 @@ Goals:
   `disconnect()`, which used to cancel the reconnect job — the job that was running the
   attempt. The cancellation is now skipped for the job that is running, so a scheduled
   reconnect can actually complete instead of aborting itself on the first attempt.
+- 2026-12-09 — R2's listing paragraph rewritten to the settled tap semantics (human request): a tap
+  on a media object **opens the thumbnail viewer** instead of toggling a selection, a tap on a folder
+  enters it, and selection is entered only by a long press (`FOTLAB-UIXDES-000006` R2) — folders stay
+  unselectable. Added AC23 for the viewer round trip (one page composed at a time, two neighbours
+  warmed, close returns to the same place in the listing). The listing itself is now the shared
+  `filebrowser.ListingPane`, with the same list + 1/2/3/4 layout cycle, image-free list mode and
+  long-press selection as the library and gallery (`FOTLAB-UIXDES-000004` R9).

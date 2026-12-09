@@ -43,7 +43,8 @@ private val LocalScopedImageLoader: ProvidableCompositionLocal<ImageLoader?> =
  *
  * Applied at the navigation-graph level, so a destination and everything it opens (the media
  * viewer included) stay inside one scope even when the same screen serves two features — the
- * gallery viewer reuses `LibraryViewerScreen`, and must still read gallery-owned bitmaps.
+ * shared `filebrowser.FileViewerScreen` is opened by both the library and the gallery, and must
+ * still read the bitmaps of the scope that opened it.
  */
 @Composable
 fun ProvideImageCacheScope(

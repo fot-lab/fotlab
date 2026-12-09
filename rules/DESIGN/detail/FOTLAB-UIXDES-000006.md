@@ -34,7 +34,7 @@ Goals:
 
 - A screen with a list or a grid has two modes: **browse mode** (default) and **selection mode**.
 - The state is a pair: the current **mode**, and the **set of selected item identities**. Entering selection mode with an empty selection is allowed (for example right after 全不选); leaving selection mode always clears the selection.
-- The state belongs to the feature's lower layer, not to the composition — the same place the library already keeps `ListSelectionOfLibrary` (`FOTLAB-UIXDES-000004` R3). The screen reads it; it never mirrors or re-derives it.
+- The state belongs to the feature's lower layer, not to the composition — the same place the library already keeps its `filebrowser.ListingSelection` (`FOTLAB-UIXDES-000004` R2/R3). The screen reads it; it never mirrors or re-derives it.
 - The selection is never persisted (`FOTLAB-UIXDES-000004` R3/C5/C6).
 
 ### R2 — Long press enters selection mode

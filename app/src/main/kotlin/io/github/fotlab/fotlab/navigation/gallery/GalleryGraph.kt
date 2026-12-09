@@ -6,7 +6,7 @@ import androidx.navigation.compose.composable
 import io.github.fotlab.fotlab.data.common.FsNodeObject
 import io.github.fotlab.fotlab.feature.gallery.GalleryCore
 import io.github.fotlab.fotlab.feature.gallery.GalleryScreen
-import io.github.fotlab.fotlab.feature.library.LibraryViewerScreen
+import io.github.fotlab.fotlab.filebrowser.FileViewerScreen
 import io.github.fotlab.fotlab.feature.studio.StudioEngine
 import io.github.fotlab.fotlab.navigation.studio.StudioDestination
 import io.github.fotlab.fotlab.ui.ImageCacheScope
@@ -31,11 +31,11 @@ fun NavGraphBuilder.galleryGraph(navController: NavHostController) {
 
     composable(route = GalleryViewerDestination.ROUTE) {
         // The viewer's session source is injected: the gallery writes its taps into GalleryCore,
-        // so the reused viewer must read GalleryCore — its LibraryCore default would never see
-        // a gallery session and dismiss after the 1 s wait. It also stays in the gallery image
-        // scope, so opening a photo full-screen never evicts (or is evicted by) library thumbnails.
+        // so the shared viewer must read GalleryCore — there is no default session source any more,
+        // precisely so no feature can read another's. It also stays in the gallery image scope, so
+        // opening a photo full-screen never evicts (or is evicted by) library thumbnails.
         ProvideImageCacheScope(ImageCacheScope.Gallery) {
-            LibraryViewerScreen(
+            FileViewerScreen(
                 onDismiss = { navController.popBackStack() },
                 onOpenInStudio = { node, exifTransform ->
                     node.uriStorage?.let { StudioEngine.setCurrentNode(it, exifTransform) }

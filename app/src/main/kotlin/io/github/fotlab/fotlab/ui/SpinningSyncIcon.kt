@@ -23,7 +23,8 @@ import kotlin.math.floor
 
 /**
  * The shared sync / refresh button: the bounded busy-indicator animation used by every fun bar
- * that refreshes a listing (Library / Recycle Bin through `SweepSyncIcon`, Camera directly).
+ * that refreshes a listing (Library / Gallery / Recycle Bin through `filebrowser.ListingSyncIcon`,
+ * Camera through `CameraChrome` directly).
  *
  * Keeping the animation here means the direction, timing, ceiling and re-entrancy rule exist in
  * exactly one place; the two modules only supply their own content description and `enabled`

@@ -55,6 +55,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.fotlab.fotlab.R
+import io.github.fotlab.fotlab.filebrowser.ListingAction
+import io.github.fotlab.fotlab.filebrowser.ListingFunBar
+import io.github.fotlab.fotlab.filebrowser.ListingFunBarModel
+import io.github.fotlab.fotlab.filebrowser.ListingMenuAction
 import io.github.fotlab.fotlab.ui.SpinningSyncIcon
 
 /** Height shared by the camera fun bar and the drawer's in-place close row. */
@@ -117,190 +121,143 @@ internal fun CameraScreenFunBar(
     onResumeSelected: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var overflowOpen by remember { mutableStateOf(false) }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .height(CameraScreenFunBarHeight),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // The drawer toggle keeps the slot filled in both states: the three-line glyph opens
-            // the drawer, the close glyph closes it again.
-            IconButton(onClick = onToggleDrawer) {
-                Icon(
-                    imageVector = if (drawerOpen) Icons.Filled.Close else Icons.Filled.Menu,
+    // The bar itself is the shared `filebrowser.ListingFunBar`; what lives here is the camera's
+    // assembly of it from the current phase. The queue has its own face: no layout switch, no
+    // refresh (neither means anything there), and once rows are picked, cancel / retry / delete.
+    val model = ListingFunBarModel(
+        actions = when {
+            queueMode -> if (queueSelectionActive) {
+                listOf(
+                    ListingAction(
+                        id = "queue_cancel",
+                        icon = Icons.Filled.Cancel,
+                        contentDescription = stringResource(id = R.string.camera_queue_action_cancel),
+                        onClick = onCancelSelected,
+                    ),
+                    ListingAction(
+                        id = "queue_retry",
+                        icon = Icons.Filled.Refresh,
+                        contentDescription = stringResource(id = R.string.camera_queue_action_retry),
+                        onClick = onRetrySelected,
+                    ),
+                    ListingAction(
+                        id = "queue_delete",
+                        icon = Icons.Filled.Delete,
+                        contentDescription = stringResource(id = R.string.camera_queue_action_delete),
+                        onClick = onDeleteSelected,
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+            else -> listOf(
+                // Slot A: upload without a selection, download with one. The two are the two ends
+                // of one transfer, so they share the slot.
+                ListingAction(
+                    id = if (hasSelection) "download" else "upload",
+                    icon = if (hasSelection) Icons.Filled.Download else Icons.Filled.Upload,
                     contentDescription = stringResource(
-                        id = if (drawerOpen) {
-                            R.string.common_drawer_close
+                        id = if (hasSelection) R.string.camera_cd_download else R.string.camera_cd_upload,
+                    ),
+                    enabled = if (hasSelection) downloadEnabled else uploadEnabled,
+                    onClick = if (hasSelection) onDownload else onUpload,
+                ),
+                // Slot B: a new folder without a selection, delete with one.
+                ListingAction(
+                    id = if (hasSelection) "delete" else "new_folder",
+                    icon = if (hasSelection) Icons.Filled.Delete else Icons.Filled.CreateNewFolder,
+                    contentDescription = stringResource(
+                        id = if (hasSelection) R.string.camera_cd_delete else R.string.camera_cd_new_folder,
+                    ),
+                    enabled = if (hasSelection) deleteEnabled else createFolderEnabled,
+                    onClick = if (hasSelection) onDelete else onCreateFolder,
+                ),
+            )
+        },
+        // The queue's own two states: a selected row can be held back, and a held-back row can be put
+        // back into the queue. Read as values (not inside a `buildList` lambda) so the localised
+        // strings are resolved in composition.
+        val queueOverflow = if (queueMode) {
+            listOf(
+                ListingMenuAction(
+                    id = "queue_pause",
+                    label = stringResource(id = R.string.camera_queue_action_pause),
+                    icon = Icons.Filled.Pause,
+                    onClick = onPauseSelected,
+                ),
+                ListingMenuAction(
+                    id = "queue_resume",
+                    label = stringResource(id = R.string.camera_queue_action_resume),
+                    icon = Icons.Filled.PlayArrow,
+                    onClick = onResumeSelected,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+        overflow = listOf(
+            ListingMenuAction(
+                id = "select_all",
+                label = stringResource(id = R.string.common_selection_select_all),
+                icon = Icons.Filled.SelectAll,
+                onClick = onSelectAll,
+            ),
+            ListingMenuAction(
+                id = "invert",
+                label = stringResource(id = R.string.common_selection_invert),
+                icon = Icons.Filled.FlipToBack,
+                onClick = onInvert,
+            ),
+            ListingMenuAction(
+                id = "select_none",
+                label = stringResource(id = R.string.common_selection_select_none),
+                icon = Icons.Filled.Deselect,
+                onClick = onSelectNone,
+            ),
+        ) + queueOverflow,
+        overflowContentDescription = stringResource(id = R.string.camera_cd_more_options),
+    )
+
+    ListingFunBar(model = model, modifier = modifier) {
+        // The drawer toggle keeps the slot filled in both states: the three-line glyph opens the
+        // drawer, the close glyph closes it again.
+        IconButton(onClick = onToggleDrawer) {
+            Icon(
+                imageVector = if (drawerOpen) Icons.Filled.Close else Icons.Filled.Menu,
+                contentDescription = stringResource(
+                    id = if (drawerOpen) {
+                        R.string.common_drawer_close
+                    } else {
+                        R.string.common_drawer_open
+                    },
+                ),
+            )
+        }
+
+        // The layout switch and the refresh belong to the storage view; the queue has neither a
+        // layout nor a folder to re-read, so the bar carries the drawer toggle alone there.
+        if (!queueMode) {
+            IconButton(onClick = onToggleGrid, enabled = gridEnabled) {
+                Icon(
+                    // The glyph names the layout the button switches to, the way the library's
+                    // layout switch does.
+                    imageVector = if (gridMode) Icons.Filled.ViewList else Icons.Filled.GridView,
+                    contentDescription = stringResource(
+                        id = if (gridMode) {
+                            R.string.camera_cd_layout_list
                         } else {
-                            R.string.common_drawer_open
+                            R.string.camera_cd_layout_grid
                         },
                     ),
                 )
             }
 
-            // The layout switch and the refresh belong to the storage view; the queue has
-            // neither a layout nor a folder to re-read, so the bar carries the drawer
-            // toggle alone there.
-            if (!queueMode) {
-                IconButton(onClick = onToggleGrid, enabled = gridEnabled) {
-                    Icon(
-                        // The glyph names the layout the button switches to, the way the library's
-                        // layout switch does.
-                        imageVector = if (gridMode) Icons.Filled.ViewList else Icons.Filled.GridView,
-                        contentDescription = stringResource(
-                            id = if (gridMode) {
-                                R.string.camera_cd_layout_list
-                            } else {
-                                R.string.camera_cd_layout_grid
-                            },
-                        ),
-                    )
-                }
-
-                SpinningSyncIcon(
-                    onRefresh = onRefresh,
-                    contentDescription = stringResource(id = R.string.camera_cd_refresh),
-                    enabled = refreshEnabled,
-                    busy = refreshBusy,
-                )
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            if (queueMode) {
-                // The queue's selection: three actions on the rows the user picked. They are
-                // the queue's own actions and never touch the camera's storages.
-                if (queueSelectionActive) {
-                    IconButton(onClick = onCancelSelected) {
-                        Icon(
-                            imageVector = Icons.Filled.Cancel,
-                            contentDescription = stringResource(id = R.string.camera_queue_action_cancel),
-                        )
-                    }
-                    IconButton(onClick = onRetrySelected) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = stringResource(id = R.string.camera_queue_action_retry),
-                        )
-                    }
-                    IconButton(onClick = onDeleteSelected) {
-                        Icon(
-                            imageVector = Icons.Filled.Delete,
-                            contentDescription = stringResource(id = R.string.camera_queue_action_delete),
-                        )
-                    }
-                }
-            } else {
-                // Slot A: upload without a selection, download with one. The two are the two ends of
-                // one transfer, so they share the slot.
-                IconButton(
-                    onClick = if (hasSelection) onDownload else onUpload,
-                    enabled = if (hasSelection) downloadEnabled else uploadEnabled,
-                ) {
-                    Icon(
-                        imageVector = if (hasSelection) Icons.Filled.Download else Icons.Filled.Upload,
-                        contentDescription = stringResource(
-                            id = if (hasSelection) {
-                                R.string.camera_cd_download
-                            } else {
-                                R.string.camera_cd_upload
-                            },
-                        ),
-                    )
-                }
-
-                // Slot B: a new folder without a selection, delete with one.
-                IconButton(
-                    onClick = if (hasSelection) onDelete else onCreateFolder,
-                    enabled = if (hasSelection) deleteEnabled else createFolderEnabled,
-                ) {
-                    Icon(
-                        imageVector = if (hasSelection) Icons.Filled.Delete else Icons.Filled.CreateNewFolder,
-                        contentDescription = stringResource(
-                            id = if (hasSelection) {
-                                R.string.camera_cd_delete
-                            } else {
-                                R.string.camera_cd_new_folder
-                            },
-                        ),
-                    )
-                }
-            }
-
-            Box {
-                IconButton(onClick = { overflowOpen = true }) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = stringResource(id = R.string.camera_cd_more_options),
-                    )
-                }
-                DropdownMenu(
-                    expanded = overflowOpen,
-                    onDismissRequest = { overflowOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(id = R.string.common_selection_select_all)) },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Filled.SelectAll, contentDescription = null)
-                        },
-                        onClick = {
-                            overflowOpen = false
-                            onSelectAll()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(id = R.string.common_selection_invert)) },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Filled.FlipToBack, contentDescription = null)
-                        },
-                        onClick = {
-                            overflowOpen = false
-                            onInvert()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(id = R.string.common_selection_select_none)) },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Filled.Deselect, contentDescription = null)
-                        },
-                        onClick = {
-                            overflowOpen = false
-                            onSelectNone()
-                        },
-                    )
-                    // The queue's own two states: a selected row can be held back, and a
-                    // held-back row can be put back into the queue.
-                    if (queueMode) {
-                        DropdownMenuItem(
-                            text = { Text(text = stringResource(id = R.string.camera_queue_action_pause)) },
-                            leadingIcon = {
-                                Icon(imageVector = Icons.Filled.Pause, contentDescription = null)
-                            },
-                            onClick = {
-                                overflowOpen = false
-                                onPauseSelected()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(text = stringResource(id = R.string.camera_queue_action_resume)) },
-                            leadingIcon = {
-                                Icon(imageVector = Icons.Filled.PlayArrow, contentDescription = null)
-                            },
-                            onClick = {
-                                overflowOpen = false
-                                onResumeSelected()
-                            },
-                        )
-                    }
-                }
-            }
+            SpinningSyncIcon(
+                onRefresh = onRefresh,
+                contentDescription = stringResource(id = R.string.camera_cd_refresh),
+                enabled = refreshEnabled,
+                busy = refreshBusy,
+            )
         }
     }
 }

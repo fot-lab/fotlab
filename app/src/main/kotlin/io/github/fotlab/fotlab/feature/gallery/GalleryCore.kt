@@ -11,9 +11,10 @@ import io.github.fotlab.fotlab.data.common.FsNodeRepository
 import io.github.fotlab.fotlab.data.common.MimeCollection
 import io.github.fotlab.fotlab.data.common.MimeFolderDeleted
 import io.github.fotlab.fotlab.data.common.RootConfig
-import io.github.fotlab.fotlab.feature.library.LibraryLayoutMode
-import io.github.fotlab.fotlab.feature.library.ListSelectionOfLibrary
-import io.github.fotlab.fotlab.feature.library.ViewerSession
+import io.github.fotlab.fotlab.filebrowser.ListingLayout
+import io.github.fotlab.fotlab.filebrowser.ListingSelection
+import io.github.fotlab.fotlab.filebrowser.ListingWindow
+import io.github.fotlab.fotlab.filebrowser.ViewerSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -52,7 +53,7 @@ object GalleryRoot {
  */
 object GalleryCore {
 
-    val selection: ListSelectionOfLibrary = ListSelectionOfLibrary()
+    val selection: ListingSelection = ListingSelection()
 
     private val selectionModeState = MutableStateFlow(false)
     val selectionModeActive: StateFlow<Boolean> = selectionModeState.asStateFlow()
@@ -67,8 +68,11 @@ object GalleryCore {
         selectionModeState.value = false
     }
 
-    private val layoutModeState = MutableStateFlow(LibraryLayoutMode.DEFAULT)
-    val layoutMode: StateFlow<LibraryLayoutMode> = layoutModeState.asStateFlow()
+    private val layoutModeState = MutableStateFlow(ListingLayout.DEFAULT)
+    val layoutMode: StateFlow<ListingLayout> = layoutModeState.asStateFlow()
+
+    /** This screen's own browsing window: first visible row + viewer page, in ids (`filebrowser`). */
+    val window: ListingWindow = ListingWindow()
 
     private val currentDirectoryIdState = MutableStateFlow(GalleryRoot.ID)
     val currentDirectoryId: StateFlow<Long> = currentDirectoryIdState.asStateFlow()
@@ -91,7 +95,7 @@ object GalleryCore {
         repository = FsNodeRepository(database, GalleryRoot.config)
         layoutPreference = GalleryLayoutPreference(applicationContext)
         runBlocking(Dispatchers.IO) { repository?.ensureRoot() }
-        layoutModeState.value = runBlocking(Dispatchers.IO) { layoutPreference.mode.first() }
+        layoutModeState.value = runBlocking(Dispatchers.IO) { layoutPreference.layout.first() }
     }
 
     private fun repo(): FsNodeRepository =
@@ -145,21 +149,26 @@ object GalleryCore {
     suspend fun renameNode(id: Long, name: String) = repo().renameNode(id, name)
 
     suspend fun cycleLayoutMode() {
-        val next = LibraryLayoutMode.cycle(layoutModeState.value)
+        val next = layoutModeState.value.next()
         layoutModeState.value = next
-        ioScope.launch { layoutPreference.setMode(next) }
+        ioScope.launch { layoutPreference.setLayout(next) }
     }
 
     val viewerShowInfo: Flow<Boolean> get() = layoutPreference.showViewerInfo
 
     suspend fun setViewerShowInfo(show: Boolean) = layoutPreference.setShowViewerInfo(show)
 
-    // Shared hand-off payload (top-level ViewerSession beside LibraryViewerScreen) — the gallery
-    // previously had an identical nested copy while the reused viewer only read LibraryCore,
-    // so a gallery tap could never reach the viewer. The set/collect API is unchanged.
+    // Shared hand-off payload from `filebrowser` — the gallery previously had an identical nested
+    // copy while the reused viewer only read LibraryCore, so a gallery tap could never reach the
+    // viewer. The set/collect API is unchanged; the payload now carries the tapped node's id, not
+    // its index.
     private val viewerSessionState = MutableStateFlow<ViewerSession?>(null)
     val viewerSession: StateFlow<ViewerSession?> = viewerSessionState.asStateFlow()
-    fun setViewerSession(items: List<FsNodeObject>, startIndex: Int) { viewerSessionState.value = ViewerSession(items, startIndex) }
+
+    /** [startId] is the tapped node's `fsNodeId` — an id, not an index. */
+    fun setViewerSession(items: List<FsNodeObject>, startId: Long?) {
+        viewerSessionState.value = ViewerSession(items, startId)
+    }
 
     suspend fun refresh() {
         val repo = repo()

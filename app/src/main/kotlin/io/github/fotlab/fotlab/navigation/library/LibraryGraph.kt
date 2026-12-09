@@ -4,8 +4,9 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.composable
 import io.github.fotlab.fotlab.data.common.FsNodeObject
+import io.github.fotlab.fotlab.feature.library.LibraryCore
 import io.github.fotlab.fotlab.feature.library.LibraryScreen
-import io.github.fotlab.fotlab.feature.library.LibraryViewerScreen
+import io.github.fotlab.fotlab.filebrowser.FileViewerScreen
 import io.github.fotlab.fotlab.feature.studio.StudioEngine
 import io.github.fotlab.fotlab.navigation.studio.StudioDestination
 import io.github.fotlab.fotlab.ui.ImageCacheScope
@@ -51,7 +52,7 @@ fun NavGraphBuilder.libraryGraph(navController: NavHostController) {
 
     composable(route = ViewerDestination.ROUTE) {
         ProvideImageCacheScope(ImageCacheScope.Library) {
-            LibraryViewerScreen(
+            FileViewerScreen(
                 onDismiss = { navController.popBackStack() },
                 onOpenInStudio = { node, exifTransform ->
                     // Equivalent to: leave the viewer, switch to Studio (nav bar), and open the
@@ -67,6 +68,11 @@ fun NavGraphBuilder.libraryGraph(navController: NavHostController) {
                         restoreState = true
                     }
                 },
+                // The viewer lives in `filebrowser` and has no default session source, so the
+                // library injects its own: the taps are written into LibraryCore by the listing.
+                viewerSession = LibraryCore.viewerSession,
+                viewerShowInfo = LibraryCore.viewerShowInfo,
+                onSetViewerShowInfo = { LibraryCore.setViewerShowInfo(it) },
             )
         }
     }

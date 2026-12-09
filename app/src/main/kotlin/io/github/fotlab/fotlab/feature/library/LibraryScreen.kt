@@ -90,6 +90,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import io.github.fotlab.fotlab.R
 import io.github.fotlab.fotlab.feature.studio.StudioEngine
+import io.github.fotlab.fotlab.filebrowser.ListingAction
+import io.github.fotlab.fotlab.filebrowser.ListingFunBar
+import io.github.fotlab.fotlab.filebrowser.ListingFunBarModel
+import io.github.fotlab.fotlab.filebrowser.ListingLayout
+import io.github.fotlab.fotlab.filebrowser.ListingMenuAction
+import io.github.fotlab.fotlab.filebrowser.ListingPane
+import io.github.fotlab.fotlab.filebrowser.ListingSelectionCount
+import io.github.fotlab.fotlab.filebrowser.ListingSyncIcon
+import io.github.fotlab.fotlab.filebrowser.NodeThumbnail
+import io.github.fotlab.fotlab.filebrowser.RenameNodeDialog
+import io.github.fotlab.fotlab.filebrowser.isMedia
+import io.github.fotlab.fotlab.filebrowser.listingSubtitle
+import io.github.fotlab.fotlab.filebrowser.toListingItem
 import kotlinx.coroutines.launch
 import android.net.Uri
 import android.app.Activity
@@ -100,9 +113,6 @@ import io.github.fotlab.fotlab.data.common.FsNodeObject
 import io.github.fotlab.fotlab.data.common.MimeFolderDeleted
 import io.github.fotlab.fotlab.data.common.isCollection
 import io.github.fotlab.fotlab.media.MediaPreference
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /** Drawer width: 80% of the module region (`FOTLAB-UIXDES-000002` R3). */
 private const val DrawerWidthFraction = 0.8f
@@ -328,52 +338,51 @@ fun LibraryScreen(
             ) {
                 when (viewMode) {
                     LibraryViewMode.Library -> {
-                        NodeList(
-                            nodes = children,
-                            selectedIds = selectedIds,
-                            layoutMode = layoutMode,
-                            selectionActive = selectionModeActive,
-                            onNodeClick = { node ->
-                                node.fsNodeId?.let { id ->
-                                    when {
-                                        node.isCollection() -> node.fsNodeId?.let { currentDirectoryId = it }
-                                        isMedia(node.typeMime) -> {
-                                            // Open the full-screen viewer on the tapped media, paging
-                                            // through the folder's media in its current sort order. The
-                                            // session is handed over through the core, then the screen
-                                            // navigates to the viewer destination (viewer-as-screen).
-                                            val media = children.filter { isMedia(it.typeMime) }
-                                            val start = media.indexOfFirst { it.fsNodeId == id }.coerceAtLeast(0)
-                                            LibraryCore.setViewerSession(media, start)
-                                            onOpenViewer()
-                                        }
-                                        else -> LibraryCore.selection.toggle(id)
+                        // Shared pane (`filebrowser`): lazy, identity-driven, and list mode never asks
+                        // for an image. Rows are built once per directory change from the DAO order,
+                        // which is this screen's sequence — the pane itself only ever sees ids.
+                        val listingItems = remember(children) { children.map { it.toListingItem() } }
+                        val listingIds = remember(listingItems) { listingItems.map { it.id }.toLongArray() }
+                        val emptyText = stringResource(id = R.string.library_empty_directory)
+                        ListingPane(
+                            ids = listingIds,
+                            itemAt = { index, _ -> listingItems.getOrNull(index) },
+                            layout = layoutMode,
+                            selected = selectedIds,
+                            selecting = selectionModeActive,
+                            onActivate = { item ->
+                                val node = item.payload
+                                when {
+                                    node.isCollection() ->
+                                        node.fsNodeId?.let { currentDirectoryId = it }
+                                    isMedia(node.typeMime) -> {
+                                        // Open the viewer on the tapped media, paging through the
+                                        // folder's media in its current sort order. The session is
+                                        // handed over through the core, then the screen navigates to
+                                        // the viewer destination (viewer-as-screen). The hand-off
+                                        // carries the node's id, not its index.
+                                        val media = children.filter { isMedia(it.typeMime) }
+                                        LibraryCore.setViewerSession(media, item.id)
+                                        onOpenViewer()
                                     }
+                                    else -> LibraryCore.selection.toggle(item.id)
                                 }
                             },
-                            // Long press enters the selection action mode and selects the node as
-                            // its first pick (`FOTLAB-UIXDES-000004` selection action mode).
-                            onLongPress = { node ->
-                                node.fsNodeId?.let { id -> LibraryCore.enterSelectionMode(id) }
+                            onToggle = { item -> LibraryCore.selection.toggle(item.id) },
+                            // Long press enters the selection action mode and selects the node as its
+                            // first pick (`FOTLAB-UIXDES-000004` selection action mode). A collection is
+                            // selectable too: it can be deleted like any other node, and the delete
+                            // walks its subtree (`FOTLAB-DATABS-000002` R12; `FOTLAB-UIXDES-000004` Q4).
+                            onLongPress = { item -> item.payload.fsNodeId?.let { LibraryCore.enterSelectionMode(it) } },
+                            thumbSlot = { item, thumbModifier ->
+                                NodeThumbnail(node = item.payload, modifier = thumbModifier)
                             },
-                            // Plain tap while the action mode is active toggles the node; the
-                            // checkbox also routes here. A long press selects a collection too: it
-                            // can be deleted like any other node, and the delete walks its subtree
-                            // (`FOTLAB-DATABS-000002` R12; `FOTLAB-UIXDES-000004` Q4).
-                            onToggleSelect = { node ->
-                                node.fsNodeId?.let { id ->
-                                    LibraryCore.selection.toggle(id)
-                                }
-                            },
+                            window = LibraryCore.window,
                             modifier = Modifier.fillMaxSize(),
+                            emptySlot = {
+                                Text(text = emptyText, modifier = Modifier.padding(16.dp))
+                            },
                         )
-
-                        if (children.isEmpty()) {
-                            Text(
-                                text = stringResource(id = R.string.library_empty_directory),
-                                modifier = Modifier.padding(16.dp),
-                            )
-                        }
                     }
                     // Recycle Bin: removed nodes, grouped by their shared delete-batch timestamp.
                     LibraryViewMode.RecycleBin -> {
@@ -426,7 +435,7 @@ fun LibraryScreen(
     }
 
     if (renameTarget != null) {
-        LibraryRenameDialog(
+        RenameNodeDialog(
             initialName = renameTarget!!.nameDisplay,
             onDismiss = { renameTarget = null },
             onConfirm = { newName ->
@@ -568,446 +577,121 @@ private fun LibraryScreenFunBar(
     onOpenInStudio: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var overflowOpen by remember { mutableStateOf(false) }
     val selection = LibraryCore.selection
 
-    // The Library fun bar, currently pinned to the screen's bottom edge. The button order is
-    // unchanged: leading cluster (menu first → bottom-left), a flexible gap, then the actions
-    // and the overflow at the far right. Anchored at the bottom edge, every dropdown opens upward.
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .height(LibraryScreenFunBarHeight),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Leading cluster swaps on the selection action mode (`FOTLAB-UIXDES-000004`): with
-            // the mode off it is drawer + grid + sync; once the mode is on the drawer becomes a
-            // Close (exit the mode) and the grid slot becomes a rename pencil (single) or the bare
-            // count (multiple) — sync is hidden while selecting. The bar has no title, so the
-            // count is shown only here. The mode is independent of the selection count: it stays
-            // on after everything is deselected, so the Close is the only way out.
-            if (!selectionModeActive) {
-                Row {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(
-                            imageVector = Icons.Filled.Menu,
-                            contentDescription = stringResource(id = R.string.common_drawer_open),
-                        )
-                    }
-                    IconButton(onClick = onCycleLayout) {
-                        Icon(
-                            imageVector = Icons.Filled.GridView,
-                            contentDescription = stringResource(id = R.string.library_cd_layout_mode),
-                        )
-                    }
-                    // The refresh icon spins for the length of the reconcile it starts, and
-                    // stops on whichever comes first: the reconcile returning, or its one-minute
-                    // animation ceiling (`FOTLAB-UIXDES-000004` R10/R11).
-                    SweepSyncIcon(onSweep = onRefresh)
-                }
-            } else {
-                Row {
-                    IconButton(onClick = onExitSelection) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = stringResource(id = R.string.library_cd_clear_selection),
-                        )
-                    }
-                    // The grid slot: a rename pencil for a single selection, the bare
-                    // count for several — set in the title's own type scale.
-                    if (selectionSize == 1) {
-                        IconButton(onClick = onRename) {
-                            Icon(
-                                imageVector = Icons.Filled.DriveFileRenameOutline,
-                                contentDescription = stringResource(id = R.string.library_cd_rename),
-                            )
-                        }
-                        // Open the single selected node in Studio straight from the bar. This is the
-                        // quick path for files the viewer cannot preview: it routes them into
-                        // Studio's decoder the same way the viewer's "open in Studio" does
-                        // (`FOTLAB-UIXDES`, selection bar).
-                        IconButton(onClick = onOpenInStudio) {
-                            Icon(
-                                imageVector = Icons.Filled.AddPhotoAlternate,
-                                contentDescription = stringResource(id = R.string.library_viewer_cd_open_in_studio),
-                            )
-                        }
-                    } else {
-                        // The count lives in the same 48.dp vertical slot as the icon buttons so it
-                        // shares their centre line; the box centres the glyph and the text drops
-                        // Android's default `includeFontPadding`. That padding reserves descender
-                        // space below the baseline, and digits have no descenders, so leaving it on
-                        // pushes the numerals above the bar's centre by about half a character —
-                        // which is exactly the offset being fixed here.
-                        Box(
-                            modifier = Modifier
-                                .height(48.dp)
-                                .padding(horizontal = 16.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = selectionSize.toString(),
-                                // platformStyle used to be a Text() parameter; current Compose
-                                // carries it on TextStyle instead.
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            // Slot A then slot B, then the overflow icon (`FOTLAB-UIXDES-000004` R1). The slots
-            // swap on the selection action mode, not on the count: import + new collection when
-            // the mode is off, export + delete when it is on.
-            if (!selectionModeActive) {
-                IconButton(onClick = onImport) {
-                    Icon(
-                        // Import: the arrow coming from outside down into the tray — data enters
-                        // the app (`FOTLAB-UIXDES-000005` R2).
-                        imageVector = Icons.Filled.SaveAlt,
-                        contentDescription = stringResource(id = R.string.common_action_import),
-                    )
-                }
-                IconButton(onClick = onCreateCollection) {
-                    Icon(
-                        imageVector = Icons.Filled.CreateNewFolder,
-                        contentDescription = stringResource(id = R.string.common_action_new_folder),
-                    )
-                }
-            } else {
-                IconButton(onClick = onExport) {
-                    Icon(
-                        // Export: the arrow rising out of the box — data leaves the app
-                        // (`FOTLAB-UIXDES-000005` R2).
-                        imageVector = Icons.Filled.IosShare,
-                        contentDescription = stringResource(id = R.string.common_action_export),
-                    )
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = stringResource(id = R.string.common_action_delete_selection),
-                    )
-                }
-            }
-
-            Box {
-                IconButton(onClick = { overflowOpen = true }) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = stringResource(id = R.string.common_action_more_options),
-                    )
-                }
-                DropdownMenu(
-                    expanded = overflowOpen,
-                    onDismissRequest = { overflowOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(id = R.string.common_selection_select_all)) },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Filled.SelectAll, contentDescription = null)
-                        },
-                        onClick = {
-                            overflowOpen = false
-                            selection.selectAll(candidateIds)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(id = R.string.common_selection_invert)) },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Filled.FlipToBack, contentDescription = null)
-                        },
-                        onClick = {
-                            overflowOpen = false
-                            selection.invert(candidateIds)
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(id = R.string.common_selection_select_none)) },
-                        leadingIcon = {
-                            Icon(imageVector = Icons.Filled.Deselect, contentDescription = null)
-                        },
-                        onClick = {
-                            overflowOpen = false
-                            selection.clear()
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-private val nodeDateformat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-
-/** Secondary line under a node name: last-modified (falling back to created) as a short date. */
-private fun nodeSubtitle(node: FsNodeObject): String {
-    val t = node.timeModified ?: node.timeCreated
-    return nodeDateformat.format(Date(t))
-}
-
-/**
- * Single-line text that truncates the **middle** (`head…tail`) so both the start of the string
- * and its trailing suffix (file extension) stay fully visible (`FOTLAB-UIXDES-000004`). The
- * standard [TextOverflow.Ellipsis] only keeps the head and cuts the tail, which would hide the
- * extension; for file names we must keep the extension, so we measure and split manually.
- *
- * The displayed string is recomputed in [androidx.compose.foundation.text.onTextLayout] against
- * the real available width, so it tracks container resizes (grows back to the full name when it
- * fits, shrinks again when it does not).
- */
-@Composable
-private fun MiddleEllipsisText(
-    text: String,
-    modifier: Modifier = Modifier,
-    color: Color = Color.Unspecified,
-    style: TextStyle = LocalTextStyle.current,
-    ellipsis: String = "…",
-) {
-    val resolvedStyle = LocalTextStyle.current.merge(style)
-    val textMeasurer = rememberTextMeasurer()
-    var displayText by remember(text) { mutableStateOf(text) }
-
-    val measure: (String) -> Int = { str ->
-        textMeasurer.measure(
-            text = str,
-            style = resolvedStyle,
-            constraints = Constraints(maxWidth = Int.MAX_VALUE),
-        ).size.width
-    }
-
-    Text(
-        text = displayText,
-        modifier = modifier,
-        color = color,
-        style = resolvedStyle,
-        softWrap = false,
-        overflow = TextOverflow.Visible,
-        maxLines = 1,
-        onTextLayout = { layoutResult ->
-            val maxWidthPx = layoutResult.layoutInput.constraints.maxWidth
-            if (maxWidthPx == Constraints.Infinity) return@Text
-
-            if (!layoutResult.didOverflowWidth) {
-                // Current text fits; prefer the full name when it would now fit (resize).
-                if (displayText != text && measure(text) <= maxWidthPx) displayText = text
-                return@Text
-            }
-            val fitted = middleTruncated(text, maxWidthPx, ellipsis, measure)
-            if (fitted != displayText) displayText = fitted
+    // The bar itself — surface, height, navigation-bar inset, action slots, overflow menu — is the
+    // shared `filebrowser.ListingFunBar`; what stays here is this screen's assembly of it. The slots
+    // swap on the selection action mode, not on the count: import + new collection when the mode is
+    // off, export + delete when it is on (`FOTLAB-UIXDES-000004` R1). The overflow keeps the
+    // select-all / invert / select-none trio in both modes.
+    val model = ListingFunBarModel(
+        actions = if (!selectionModeActive) {
+            listOf(
+                ListingAction(
+                    id = "import",
+                    // Import: the arrow coming from outside down into the tray — data enters the
+                    // app (`FOTLAB-UIXDES-000005` R2).
+                    icon = Icons.Filled.SaveAlt,
+                    contentDescription = stringResource(id = R.string.common_action_import),
+                    onClick = onImport,
+                ),
+                ListingAction(
+                    id = "new_collection",
+                    icon = Icons.Filled.CreateNewFolder,
+                    contentDescription = stringResource(id = R.string.common_action_new_folder),
+                    onClick = onCreateCollection,
+                ),
+            )
+        } else {
+            listOf(
+                ListingAction(
+                    id = "export",
+                    // Export: the arrow rising out of the box — data leaves the app.
+                    icon = Icons.Filled.IosShare,
+                    contentDescription = stringResource(id = R.string.common_action_export),
+                    onClick = onExport,
+                ),
+                ListingAction(
+                    id = "delete",
+                    icon = Icons.Filled.Delete,
+                    contentDescription = stringResource(id = R.string.common_action_delete_selection),
+                    onClick = onDelete,
+                ),
+            )
         },
+        overflow = listOf(
+            ListingMenuAction(
+                id = "select_all",
+                label = stringResource(id = R.string.common_selection_select_all),
+                icon = Icons.Filled.SelectAll,
+                onClick = { selection.selectAll(candidateIds) },
+            ),
+            ListingMenuAction(
+                id = "invert",
+                label = stringResource(id = R.string.common_selection_invert),
+                icon = Icons.Filled.FlipToBack,
+                onClick = { selection.invert(candidateIds) },
+            ),
+            ListingMenuAction(
+                id = "select_none",
+                label = stringResource(id = R.string.common_selection_select_none),
+                icon = Icons.Filled.Deselect,
+                onClick = { selection.clear() },
+            ),
+        ),
+        overflowContentDescription = stringResource(id = R.string.common_action_more_options),
     )
-}
 
-/**
- * Produce a middle-truncated copy of [text] that fits [maxWidthPx]: the trailing suffix (file
- * extension, or a short tail when there is none) is always kept whole, and as much of the leading
- * head as fits is shown before the [ellipsis].
- */
-private fun middleTruncated(
-    text: String,
-    maxWidthPx: Int,
-    ellipsis: String,
-    measure: (String) -> Int,
-): String {
-    if (measure(text) <= maxWidthPx) return text
-    val ellipsisWidth = measure(ellipsis)
-    val (head, tail) = splitFileTail(text)
-    val tailWidth = measure(tail)
-    val availableForHead = (maxWidthPx - ellipsisWidth - tailWidth).coerceAtLeast(0)
-
-    // Binary-search the longest head that fits beside the ellipsis + tail.
-    var lo = 0
-    var hi = head.length
-    while (lo < hi) {
-        val mid = (lo + hi + 1) / 2
-        if (measure(head.take(mid)) <= availableForHead) lo = mid else hi = mid - 1
-    }
-    return if (lo == 0) {
-        // Head does not fit at all: fall back to the ellipsis plus as much tail as fits.
-        val fallback = ellipsis + tail
-        if (measure(fallback) <= maxWidthPx) fallback else ellipsis
-    } else {
-        head.take(lo) + ellipsis + tail
-    }
-}
-
-/** Split [text] into (head, tail) where tail is the file extension, or a short trailing chunk. */
-private fun splitFileTail(text: String): Pair<String, String> {
-    val dot = text.lastIndexOf('.')
-    return if (dot in 1 until text.length - 1) {
-        text.substring(0, dot) to text.substring(dot)
-    } else {
-        val tailLen = minOf(4, text.length)
-        text.dropLast(tailLen) to text.takeLast(tailLen)
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-internal fun NodeList(
-    nodes: List<FsNodeObject>,
-    selectedIds: Set<Long>,
-    layoutMode: LibraryLayoutMode,
-    selectionActive: Boolean,
-    onNodeClick: (FsNodeObject) -> Unit,
-    onToggleSelect: (FsNodeObject) -> Unit,
-    onLongPress: (FsNodeObject) -> Unit,
-    modifier: Modifier = Modifier,
-    /**
-     * Keys for "virtual" nodes that carry no real [FsNodeObject.fsNodeId] — e.g. the per-batch
-     * placeholder folders shown at the recycle-bin root. Such a node is treated as selected
-     * when its [FsNodeObject.timeCreated] (which stores the virtual key) appears in this set.
-     * Defaults to empty so callers that never create virtual folders are unaffected.
-     */
-    virtualSelectedKeys: Set<Long> = emptySet(),
-) {
-    // [selectionActive] is the selection action mode flag (owned by the core), not the bare
-    // selection count: a plain tap toggles while the mode is on, opens while it is off
-    // (`FOTLAB-UIXDES-000004`). The flag survives an empty selection.
-    val cell: @Composable (FsNodeObject) -> Unit = { node ->
-        NodeCell(
-            node = node,
-            selected = when {
-                node.fsNodeId != null -> node.fsNodeId in selectedIds
-                node.typeMime == MimeFolderDeleted -> node.timeCreated in virtualSelectedKeys
-                else -> false
-            },
-            isGrid = layoutMode.isGrid,
-            selectionActive = selectionActive,
-            onNodeClick = onNodeClick,
-            onToggleSelect = onToggleSelect,
-            onLongPress = onLongPress,
-        )
-    }
-    when (layoutMode) {
-        LibraryLayoutMode.DetailList -> LazyColumn(modifier = modifier) {
-            items(nodes, key = { it.fsNodeId ?: it.nameDisplay }) { cell(it) }
-        }
-        else -> LazyVerticalGrid(
-            columns = GridCells.Fixed(layoutMode.columns),
-            modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(8.dp),
-        ) {
-            items(nodes, key = { it.fsNodeId ?: it.nameDisplay }) { cell(it) }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
-@Composable
-internal fun NodeCell(
-    node: FsNodeObject,
-    selected: Boolean,
-    isGrid: Boolean,
-    selectionActive: Boolean,
-    onNodeClick: (FsNodeObject) -> Unit,
-    onToggleSelect: (FsNodeObject) -> Unit,
-    onLongPress: (FsNodeObject) -> Unit,
-) {
-    if (isGrid) {
-        // M3 has no official grid cell, so it stays hand-written but framed like a file manager:
-        // a square, rounded thumbnail tile inside a Card, the node name + a short date below, and
-        // a Checkbox shown during selection. Long-press enters the selection action mode (and
-        // selects this node); a plain tap toggles in selection mode, otherwise it opens
-        // (`FOTLAB-UIXDES-000004`).
-        Card(
-            modifier = Modifier.combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = { if (selectionActive) onToggleSelect(node) else onNodeClick(node) },
-                onLongClick = { onLongPress(node) },
-            ),
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = if (selected) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant
-                },
-            ),
-        ) {
-            Box(contentAlignment = Alignment.TopStart, modifier = Modifier.padding(8.dp)) {
-                NodeThumbnail(
-                    node = node,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                        .clip(RoundedCornerShape(8.dp)),
+    ListingFunBar(model = model, modifier = modifier) {
+        // Leading cluster swaps on the selection action mode: with the mode off it is drawer + grid
+        // + sync; once the mode is on the drawer becomes a Close (exit the mode) and the grid slot
+        // becomes a rename pencil plus open-in-Studio (single) or the bare count (several) — sync is
+        // hidden while selecting. The bar has no title, so the count is shown only here. The mode is
+        // independent of the selection count: it stays on after everything is deselected, so the
+        // Close is the only way out.
+        if (!selectionModeActive) {
+            IconButton(onClick = onOpenDrawer) {
+                Icon(
+                    imageVector = Icons.Filled.Menu,
+                    contentDescription = stringResource(id = R.string.common_drawer_open),
                 )
-                if (selectionActive) {
-                    Checkbox(
-                        checked = selected,
-                        onCheckedChange = { onToggleSelect(node) },
-                        modifier = Modifier.padding(4.dp),
+            }
+            IconButton(onClick = onCycleLayout) {
+                Icon(
+                    imageVector = Icons.Filled.GridView,
+                    contentDescription = stringResource(id = R.string.library_cd_layout_mode),
+                )
+            }
+            // The refresh icon spins for the length of the reconcile it starts, and stops on
+            // whichever comes first: the reconcile returning, or its one-minute animation ceiling
+            // (`FOTLAB-UIXDES-000004` R10/R11).
+            ListingSyncIcon(onSweep = onRefresh)
+        } else {
+            IconButton(onClick = onExitSelection) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(id = R.string.library_cd_clear_selection),
+                )
+            }
+            if (selectionSize == 1) {
+                IconButton(onClick = onRename) {
+                    Icon(
+                        imageVector = Icons.Filled.DriveFileRenameOutline,
+                        contentDescription = stringResource(id = R.string.library_cd_rename),
                     )
                 }
-            }
-            MiddleEllipsisText(
-                text = node.nameDisplay,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
-            )
-            Text(
-                text = nodeSubtitle(node),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
-            )
-        }
-    } else {
-        // Detail list: the official M3 [ListItem] carries the selected container colour and the
-        // proper list-row metrics; a rounded thumbnail sits in the leading slot, the node name is
-        // the headline, a short date the supporting line, and a Checkbox appears during selection.
-        // Tapping follows the grid tile's rules (`FOTLAB-UIXDES-000004`): long-press enters the
-        // selection action mode, a plain tap toggles in it, otherwise it opens.
-        ListItem(
-            modifier = Modifier.combinedClickable(
-                onClick = { if (selectionActive) onToggleSelect(node) else onNodeClick(node) },
-                onLongClick = { onLongPress(node) },
-            ),
-            // M3's ListItem has no `selected` parameter — the selected tint is
-            // expressed through its colours instead.
-            colors = ListItemDefaults.colors(
-                containerColor = if (selected) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    Color.Transparent
-                },
-            ),
-            leadingContent = {
-                NodeThumbnail(node = node, modifier = Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
-            },
-            headlineContent = {
-                MiddleEllipsisText(text = node.nameDisplay)
-            },
-            supportingContent = {
-                Text(
-                    text = nodeSubtitle(node),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            trailingContent = {
-                if (selectionActive) {
-                    Checkbox(checked = selected, onCheckedChange = { onToggleSelect(node) })
+                // Open the single selected node in Studio straight from the bar. This is the quick
+                // path for files the viewer cannot preview: it routes them into Studio's decoder
+                // the same way the viewer's "open in Studio" does.
+                IconButton(onClick = onOpenInStudio) {
+                    Icon(
+                        imageVector = Icons.Filled.AddPhotoAlternate,
+                        contentDescription = stringResource(id = R.string.library_viewer_cd_open_in_studio),
+                    )
                 }
-            },
-        )
+            } else {
+                ListingSelectionCount(selectionSize)
+            }
+        }
     }
 }
-
-

@@ -24,7 +24,7 @@ Goals:
 
 - G1 — Define what the Library puts in the middle region and in the two action slots left of the
   overflow menu, and how those change with the selection.
-- G2 — Define `ListSelectionOfLibrary`: what it holds, and precisely how long it lives.
+- G2 — Define `filebrowser.ListingSelection`: what it holds, and precisely how long it lives.
 - G3 — Keep the screen inside the skeleton of `FOTLAB-UIXDES-000002` — the two end icons never
   move, never disappear, and the drawer stays at 80%.
 - G4 — Express every action in terms of virtual nodes, so the UI never reasons about physical
@@ -74,19 +74,23 @@ The Library top bar is laid out as follows, and this order never changes:
   (it is the native modal drawer around the whole module region) and owns the close affordance in
   its own top-left corner (`FOTLAB-UIXDES-000002` R3/R6).
 
-### R2 — `ListSelectionOfLibrary` is the single driver
+### R2 — `filebrowser.ListingSelection` is the single driver
 
-- `ListSelectionOfLibrary` is the ordered collection of currently selected **nodes** of the virtual
+- `ListingSelection` is the ordered collection of currently selected **nodes** of the virtual
   tree. A node is a row of `fs_node_object` (`FOTLAB-DATABS-000002` R1): either a collection
   (`type_mime = application/folder`) or a file entry.
 - It holds **node identities** (`fs_node_id`), not node snapshots, so a node whose properties change
   while selected stays the same selection.
-- **The type keeps its full name, `ListSelectionOfLibrary`.** Several features drive their top bar
-  from their own selection list, so the destination name stays in the identifier: a short, generic
-  name would collide as soon as a second feature introduces one. This does not conflict with
-  `FOTLAB-STRUCT-000003`, which forbids **brand** tokens (`FotLab`) — `library` is a destination
-  name, and here global uniqueness outranks brevity inside the package. A future second list is
-  named the same way (for example `ListSelectionOfRender`), never by dropping the suffix.
+- **The type lives in `filebrowser`, and every listing screen names it that way.** The selection is
+  the same concept on all three listing screens, and the gallery needs the identical store, so the
+  definition is shared (`FOTLAB-STRUCT-000002` R2). Keeping it in `feature.library` under a
+  library-specific name (`ListSelectionOfLibrary`, the old name — it still appears in this document's
+  history below) meant the gallery imported a library type to hold its own selection, which is the
+  duplication this package exists to remove.
+- **One instance per screen, not one per process-wide type.** "Shared" is about the definition, not
+  about the instance: `LibraryCore` and `GalleryCore` each own their own `ListingSelection`, so the
+  library's selection and the gallery's selection stay independent (R3). The constructor stays
+  `internal` to the module, so no screen can invent a second instance of someone else's selection.
 - It drives exactly one thing: the state of the top bar (slots A/B and the middle region). It is not
   a navigation state and not a filter.
 - The empty list and a non-empty list are the two states of the screen; every visual difference
@@ -103,11 +107,11 @@ The Library top bar is laid out as follows, and this order never changes:
   a new process starts empty by definition. Consequence, stated honestly: if the system kills the
   process in the background, the selection is lost on the next start — the same outcome as a user
   exit, and acceptable for selection state.
-- **Holder: a process-scoped object owned by `LibraryCore`, not by the composition.** The library's
-  lower layer (`feature/library/LibraryCore`, `FOTLAB-STRUCT-000001` R2/R3) owns the single
-  `ListSelectionOfLibrary` instance and exposes it as an observable state (a `StateFlow`, read as
-  Compose `State`). Selection changes are made through that holder, never by the screen mutating a
-  local copy.
+- **Holder: a process-scoped object owned by the feature's lower layer, not by the composition.** The
+  library's lower layer (`feature/library/LibraryCore`, `FOTLAB-STRUCT-000001` R2/R3) owns its
+  `filebrowser.ListingSelection` instance and exposes it as an observable state (a `StateFlow`, read
+  as Compose `State`); the gallery's lower layer does the same for its own instance. Selection changes
+  are made through that holder, never by the screen mutating a local copy.
 - **The composition only reads it.** `LibraryScreen` obtains the holder with `remember` (plain, not
   `rememberSaveable`) and subscribes to the exposed state. The screen owns no selection state of
   its own.
@@ -230,35 +234,41 @@ A layout-toggle icon sits immediately to the **right of the three-line drawer ic
 middle region (R1). It is always present and never moves.
 
 - **Glyph reflects the current mode.** The bar is icon-only (C4), so the button shows the mode it
-  is in: the list glyph (`Icons.Filled.ViewList`) in detail-list mode, and the grid / 田字 glyph
+  is in: the list glyph (`Icons.Filled.ViewList`) in list mode, and the grid / 田字 glyph
   (`Icons.Filled.GridView`) in any grid mode. Its meaning is also carried by a `contentDescription`
   from resources (`library_cd_layout_mode`), never by a text label in the bar.
-- **Tapping cycles through seven modes**, in this fixed order, wrapping around to the first:
-  1. Detail list — a single-column list showing the node name (and, where known, its type/mime);
+- **Tapping cycles through five modes**, in this fixed order, wrapping around to the first:
+  1. List — a single-column list showing the node name (and, where known, its type/mime);
   2. Grid 1 column;
   3. Grid 2 columns;
   4. Grid 3 columns;
   5. Grid 4 columns;
-  6. Grid 5 columns;
-  7. Grid 6 columns;
-  then back to Detail list. The cycle is the only interaction; there is no long-press or menu.
+  then back to List. The cycle is the only interaction; there is no long-press or menu.
+- **List mode is image-free.** The list is a list: rows carry no thumbnail at all — not at the
+  row's leading edge, not anywhere else. This is the same behaviour the camera's list mode already
+  had, adopted for all three surfaces, and it is what makes a long directory cheap to scroll. Grids
+  are where images live.
 - **Default = Grid 3 columns.** On first run, or whenever no mode has been stored, the content
-  shows as a 3-column grid. This default is deliberately independent of `ListSelectionOfLibrary`:
+  shows as a 3-column grid. This default is deliberately independent of `ListingSelection`:
   "empty selection" in R3/R4 is about node selection, not about how the content is displayed, and
-  the two never influence each other.
-- **The chosen mode is persisted.** The app remembers the user's last display mode across process
-  restarts. The mode is a user preference, stored separately from the `fs_node` data: an
-  `androidx.datastore:datastore-preferences` `DataStore` keyed by the mode and owned by
-  `LibraryCore` (`FOTLAB-STRUCT-000001` R2/R3). This is distinct from R3's rule that
-  `ListSelectionOfLibrary` is never persisted — selection is transient process state, the display
-  mode is a durable preference.
+  the two never influence each other. A stored column count outside the supported set also falls
+  back to this default, so a preference written by an older build keeps its meaning.
+- **The chosen mode is persisted, per surface.** The app remembers the user's last display mode
+  across process restarts. The mode is a user preference, stored separately from the `fs_node` data:
+  an `androidx.datastore:datastore-preferences` `DataStore` owned by each screen's core
+  (`LibraryCore` for the library, `GalleryCore` for the gallery, `CameraCore` for the camera), keyed
+  `<screen>_layout_columns`. Three surfaces, three preferences — changing the gallery's layout does
+  not relayout the library. This is distinct from R3's rule that `ListingSelection` is never
+  persisted — selection is transient process state, the display mode is a durable preference.
 - **Scope of effect.** The toggle changes only the **content region** — how the nodes of the
   currently shown directory are laid out. It does not change the selection, the current directory,
   or any top-bar action (slots A/B, overflow, drawer).
-- The seven modes are modelled by a single sealed set `LibraryLayoutMode` (one `DetailList` value
-  plus `Grid1`…`Grid6` carrying their column count), with a `cycle()` that maps the order above and
-  a `fromColumns()` that resolves the stored integer back to a mode (unknown values fall back to
-  Grid 3).
+- **One model, shared.** The five modes are a single enum `ListingLayout` in the shared
+  `filebrowser` package — `List` (column count 0) plus `Columns1`…`Columns4` carrying their column
+  count — with a `next()` that maps the order above and a `fromColumns()` that resolves the stored
+  integer back to a mode. The camera, library and gallery all cycle this same type, so the order, the
+  default and the persistence mapping cannot drift between them (`FOTLAB-STRUCT-000002` R2). Only the
+  column count is ever written to storage; `List` is stored as `0`.
 
 ### R10 — Refresh: reconcile virtual nodes with real objects
 
@@ -307,10 +317,11 @@ usually finishes in well under a second — so it is what tells the user the pre
   race the first for the same rows and make the icon's stop time meaningless.
 - **Rest orientation is upright.** A spin stopped mid-turn eases forward to the next whole turn
   rather than freezing at a random tilt, which would read as a rendering glitch.
-- **Both fun bars share one implementation.** The Library bar and the Recycle Bin bar each carry
-  this icon and each fire the same `LibraryCore.refresh()`; they render the same `SweepSyncIcon`
-  composable, so the ceiling and the early stop cannot drift apart between them. The state is
-  per-composable, and since only one bar is ever on screen, each bar owns its own sweep.
+- **All listing fun bars share one implementation.** The Library bar, the Gallery bar and the Recycle
+  Bin bar each carry this icon and each fire their own `refresh()`; they render the shared
+  `filebrowser.ListingSyncIcon` composable (a naming layer over `ui.SpinningSyncIcon`, also used
+  directly by the camera), so the ceiling and the early stop cannot drift apart between them. The
+  state is per-composable, and since only one bar is ever on screen, each bar owns its own sweep.
 
 ## Constraints
 
@@ -322,20 +333,23 @@ usually finishes in well under a second — so it is what tells the user the pre
 - C3 — The three-dot dropdown holds exactly the three selection entries of R5, always in that
   order, each icon + text.
 - C4 — The top bar is icon-only; only the dropdown and the middle region carry text.
-- C5 — `ListSelectionOfLibrary` is process-scoped, starts empty, survives destination switching and
-  is never persisted.
-- C6 — The single instance is owned by `LibraryCore` and exposed as observable state; the screen
-  reads it through `remember`. `rememberSaveable`, `SavedStateHandle` and any persistence are
-  forbidden for this state (R3).
+- C5 — `filebrowser.ListingSelection` is process-scoped, starts empty, survives destination switching
+  and is never persisted.
+- C6 — Each screen's selection instance is owned by that screen's core (`LibraryCore` for the
+  library, `GalleryCore` for the gallery) and exposed as observable state; the screen reads it
+  through `remember`. `rememberSaveable`, `SavedStateHandle` and any persistence are forbidden for
+  this state (R3).
 - C7 — Selection holds node identities, not node copies.
 - C8 — No action moves, copies or implicitly deletes a physical file; import and export work
   through platform pickers and the virtual tree (`FOTLAB-IMGMGR-000001` R1/R3/R7).
 - C9 — First-party APIs only, per `FOTLAB-UIXDES-000001` R1.
 - C10 — The layout toggle is a fixed icon immediately right of the drawer icon and left of the
-  middle region (R1/R9); it shows the current mode's glyph, cycles the seven modes in the fixed
+  middle region (R1/R9); it shows the current mode's glyph, cycles the five modes in the fixed
   order of R9 with Grid 3 as the default, and persists the choice to a `DataStore` preference owned
-  by `LibraryCore`. The display mode is independent of `ListSelectionOfLibrary` (R3): changing the
-  selection never changes the mode, and changing the mode never changes the selection.
+  by the screen's core (`LibraryCore` here). The display mode is independent of
+  `ListingSelection` (R3): changing the selection never changes the mode, and changing the
+  mode never changes the selection. The mode itself is the shared `filebrowser.ListingLayout`, the
+  same type the gallery and camera cycle.
 - C11 — The refresh icon is a fixed icon immediately right of the layout toggle and left of the
   middle region (R1/R10); tapping it archives missing real objects and orphans into the recycle
   tables under one batch id reused by `deleteNodes`, then vacuums the database (R10). It is
@@ -380,9 +394,10 @@ usually finishes in well under a second — so it is what tells the user the pre
   applied to that child's own children in the same batch.
 - AC17 — On a first run with no stored preference, the Library content shows as a 3-column grid and
   the layout-toggle icon reads as the grid / 田字 glyph.
-- AC18 — Tapping the layout-toggle icon cycles the seven modes in the order of R9 (detail list →
-  1 → 2 → 3 → 4 → 5 → 6 → detail list); the icon glyph updates to reflect the current mode (list
-  glyph in detail-list mode, 田字 in any grid mode) and the content region relayouts accordingly.
+- AC18 — Tapping the layout-toggle icon cycles the five modes in the order of R9 (list →
+  1 → 2 → 3 → 4 → list); the icon glyph updates to reflect the current mode (list glyph in list mode,
+  田字 in any grid mode) and the content region relayouts accordingly. In list mode no row requests an
+  image at all.
 - AC19 — After the user changes the mode, fully exiting the app and starting it again restores the
   last chosen mode (not the Grid 3 default); the preference is stored in a `DataStore` owned by
   `LibraryCore` and is independent of the selection state.
@@ -410,17 +425,22 @@ usually finishes in well under a second — so it is what tells the user the pre
 ## Impacted Modules
 
 - `feature/library/LibraryScreen.kt` — renders the top bar (including the layout-toggle icon of
-  R9), the two slots, the dropdown and the drawer; lays the content out per the current
-  `LibraryLayoutMode`; holds no data logic
+  R9), the two slots, the dropdown and the drawer; lays the content out through the shared
+  `filebrowser.ListingPane`; holds no data logic
 - `feature/library/LibraryCore.kt` — the lower layer implementing new-collection, import, export,
   delete and **refresh** over the virtual tree; refresh archives missing real objects and orphans
   through the existing `deleteNodes` path under one batch id and then vacuums the database (R10)
-- `feature/library/LibraryCore` — owns the single process-scoped `ListSelectionOfLibrary` instance
-  and exposes it as observable state (R3); also owns the current `LibraryLayoutMode` as an
+- `feature/library/LibraryCore` — owns this screen's `filebrowser.ListingSelection` instance
+  and exposes it as observable state (R3); also owns the current `ListingLayout` as an
   observable state and persists it through `LibraryLayoutPreference` (R9); also implements the four
   node operations
-- `feature/library/LibraryLayoutMode.kt` — sealed set of the seven display modes (one `DetailList`
-  plus `Grid1`…`Grid6`), with `cycle()` and `fromColumns()`
+- `filebrowser/ListingLayout.kt` — the shared enum of the five display modes (`List` plus
+  `Columns1`…`Columns4`), with `next()` and `fromColumns()`, cycled identically by library, gallery
+  and camera
+- `filebrowser/ListingSelection.kt` — the shared selection store (`selected: StateFlow<Set<Long>>`,
+  `toggle`/`select`/`selectAll`/`invert`/`clear`); each screen's core owns one instance (R2/R3)
+- `filebrowser/ListingSyncIcon.kt` — the fun bar's sync button, the naming layer over
+  `ui.SpinningSyncIcon` that carries the shared content description (R11)
 - `feature/library/LibraryLayoutPreference.kt` — the `androidx.datastore:datastore-preferences`
   `DataStore` holding the persisted mode, owned by `LibraryCore`
 - `navigation/library/` — unchanged; the graph still only composes the screen
@@ -519,3 +539,14 @@ their icons are fixed in R5 and recorded with their Chinese and English names in
 - 2026-09-11 — Docs aligned with the shipped Library implementation: the title slot renders empty (R6) with the selection count surfaced in the leading cluster and a rename pencil for a single selection (R6); the layout-toggle and refresh icons are shown in browse mode only, hidden in selection mode (R1); refresh uses `Icons.Filled.Sync` / `library_cd_sync` and new collection uses `Icons.Filled.CreateNewFolder`, both recorded in `FOTLAB-UIXDES-000005` R3 (R1/R4). R8 copy keys follow the implementation (`library_cd_sync`, `library_cd_rename`; `library_title` unused). Q9 reworded to the empty-title choice; Q10 added for the per-mode glyph and the `Sync` / `Refresh` refresh glyph.
 - 2026-10-05 — Added R11, C12 and AC23–AC25 (human request, same day): the refresh icon now rotates for as long as the reconcile it fires, and an added composable `SweepSyncIcon` carries the animation for both fun bars. The one minute is a **ceiling on the animation only** and is deliberately a separate timer that just clears the spinning flag, *not* a `withTimeout` around `refresh()` — cancelling the reconcile at the ceiling would archive part of the sweep under its batch id and abandon the rest, breaking R10's single-batch-id guarantee, so a hung sweep costs a stale icon at worst and never a half-archived library. Whichever arrives first stops the icon: the sweep returning, or the ceiling. A press during a spin is ignored (the reconcile is idempotent, and stacking one would make the stop time meaningless), and a spin stopped mid-turn eases forward to the next whole turn so the icon never rests at a random tilt. The two bars share the composable so the ceiling and the early stop cannot drift between them; the state is per-composable, and as only one bar is ever on screen each bar owns its own sweep. `onRefresh` became a `suspend` lambda on both fun bars, since the icon now owns the sweep's lifetime.
 - 2026-11-26 — R5's third entry is renamed in copy: "Deselect all" becomes "Select none" (中文 不选) and the shared key becomes `common_selection_select_none`. The icon stays `Icons.Default.Deselect` and the order stays select all → invert → select none; only the wording and the key name change.
+- 2026-12-09 — R9 rewritten to the settled layout decision (human request): the cycle is **list + 1/2/3/4 columns** — five modes, not seven — and **list mode carries no thumbnail at all**, matching what the camera's list already did and making a long directory cheap to scroll. The mode is now the shared enum `filebrowser.ListingLayout` (`List` = column count 0, `Columns1`…`Columns4`), cycled identically by library, gallery and camera so order, default and storage mapping cannot drift; each surface still owns its own persisted preference (`<screen>_layout_columns`, `LibraryCore` / `GalleryCore` / `CameraCore`), so a 3-column default and an out-of-range fallback keep older stored values meaningful. C10, AC18 and the Impacted Modules list follow; `feature/library/LibraryLayoutMode.kt` is gone (its sealed `DetailList` + `Grid1`…`Grid6` set is replaced by the shared enum), and the screen renders through `filebrowser.ListingPane`.
+- 2026-12-09 — R2 rewritten to the shared selection (human request, same migration as the R9 change): the
+  type is now `filebrowser.ListingSelection`, not `ListSelectionOfLibrary` in `feature.library`. The
+  reason is the same one that produced `filebrowser` at all — the gallery was instantiating the
+  library's selection class to hold its own selection, so the definition (not the instance) belongs in
+  the shared package. "One instance per screen" is unchanged and now stated explicitly: `LibraryCore`
+  and `GalleryCore` each own their own `ListingSelection`, the constructor stays module-internal, and
+  the two selections never see each other. G2, R3's holder clause, C5, C6, C10 and the Impacted
+  Modules list follow; R11's shared-icon clause is reworded because the icon is now
+  `filebrowser.ListingSyncIcon` (all three listing bars, not just two). Earlier entries in this log
+  keep the old name on purpose — they record what was decided then.
