@@ -438,7 +438,7 @@ SESSION_ALREADY_OPEN。
 | 绑定 | 0.0.0.0 | AP hotspot 下所有接口可达 |
 | backlog | 50 | |
 | 每连接线程 | 1 个 `ConnectionRunner` | accept 后独立线程，崩溃不影响监听 |
-| TCP 选项 | `setKeepAlive(true)`、`setTcpNoDelay(true)`、`setSoTimeout(120000)` | DC-X005 §2.2.3.2 明确要求开 KeepAlive、关 Nagle |
+| TCP 选项 | `setKeepAlive(true)`、`setTcpNoDelay(true)`；**握手期** `setSoTimeout(60000)`，首包识别后 `setSoTimeout(0)` | DC-X005 §2.2.3.2 要求开 KeepAlive、关 Nagle；标准没有"空闲超时"概念，不活跃期靠 TCP KeepAlive 维持，所以识别为 PTP/IP 通道后不再设读超时 |
 
 `stop()` 关闭 ServerSocket 并中断所有存活连接（`clients` 集合逐个 close）。
 
@@ -480,15 +480,19 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 服务器行为:
 
 1. 读第一个包，`type == 0x00000003` → 取 payload 前 4 字节的 Connection Number；
-2. 能在连接表里找到该 Connection Number → 回 **Init Event Ack（8 字节，无 payload）**；找不到 → 回 Init Fail（reason 1）；
+2. 能在连接表里找到该 Connection Number → 占用该号码的事件通道槽位并回 **Init Event Ack（8 字节，无 payload）**；找不到 → 回 Init Fail（reason 1）；
    同一个 Connection Number 已经有事件连接在用时，第二条 Init Event Request 属于重复关联（§2.3.3，一个 PTP/IP 连接只对应一条事件连接），同样回 Init Fail（reason 1）；
+   **槽位占用是暂定的**：Ack 写失败时立即回滚（`releaseEventChannel`），否则该号码会永久绑定在一条从未建立起来的通道上，客户端此后每次重试都被判重复；
 3. 之后该 socket 常驻，只接受两类包:
    - `PROBE_REQUEST (13)` → 回 `PROBE_RESPONSE (14)`（不回会让客户端判定会话已死）；
    - `CANCEL (11)` → 取 payload 的 TransactionID，命中当前流式事务才中断，否则转交命令连接按 §2.7.1.3 处理；
    - 其它类型 → 协议违例，直接断开（不去猜语义）。
-4. pmca 不主动推送 event；空闲是正常状态。
+4. pmca 不主动推送 event；空闲是正常状态，**没有读超时**：两条通道都只在"对端关闭 / socket 被关闭"时退出读循环。
 5. **通道联动**（§2.2.3.3 / §2.5）：命令连接与事件连接是同一 PTP/IP 连接的两条通道，
-   任意一条断开即视为整条连接结束 —— 事件连接结束时命令连接一并关闭（`ConnectionRunner.shutdown()`）。
+   任意一条断开即视为整条连接结束，**两个方向对称** —— 两条 runner 用 `paired` 互指，
+   `shutdown()` 关闭自己 + 对端；解绑先于关闭，避免互相 shutdown 形成环。
+   - 事件通道结束 → 命令通道关闭（并按 §2.2.3.1 让客户端整条重连）；
+   - 命令通道结束（客户端关闭 / 出错 / worker 退出）→ 事件通道关闭，不再挂到 TCP 层超时为止。
 
 命令连接结束（TCP 断开）时要把 Connection Number 从连接表移除，客户端重连才能拿到新的号码。
 
@@ -545,11 +549,13 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 |------|------|-----------|------|
 | §2.2.3.2 | TCP 连接必须开 KeepAlive、关 Nagle | `setKeepAlive(true)` + `setTcpNoDelay(true)` | ✅ |
 | §2.2.3.1 | 事件连接必需，与命令连接成对 | 两通道 + Connection Number 关联 | ✅ |
-| §2.2.3.3 §2.5 | 任一通道断开即整条连接结束 | 事件通道结束时 `owner.shutdown()` | ✅ |
+| §2.2.3.3 §2.5 | 任一通道断开即整条连接结束 | 两通道 `paired` 互指，任一端 `shutdown()` 关闭自己 + 对端（对称） | ✅ |
+| §2.2.3.2 §2.5 | 不活跃不是错误，靠 KeepAlive 维持 | 首包识别后 `setSoTimeout(0)`，读循环只在关闭/EOF 时退出；仅握手期有 60s 期限 | ✅ |
 | §2.3.1 | Init Command Request = GUID(16)+Name(NUL 结尾)+Version(4) | 变长解析，版本从包尾读，短包/缺字段拒绝 | ✅ |
 | §3 | 不支持的 PTP/IP 版本必须拒绝 | 主版本≠1 → Init Fail(reason 1) | ✅ |
 | §2.3.2 | Init Command Ack = Connection Number+GUID+Name+Version(UINT32) | 按标准排布，名字 ≤40 字节 | ✅ |
 | §2.3.4 | Init Event Ack 为 8 字节纯头 | `writeInitEventAck()` | ✅ |
+| §2.3.3 | 一个 Connection Number 只挂一条事件通道 | `claimEventChannel` 互斥；Ack 写失败即回滚 | ✅ |
 | §2.3.5 | Init Fail 后关闭被拒绝的连接 | 直接 return，由 `finally` 关 socket | ✅ |
 | §2.3.6 | DataPhaseInfo(4)+OpCode(2)+TID(4)+params | `dispatchCommand` 按此解析，响应回显 TID | ✅ |
 | §2.3.7 | COMMAND_RESPONSE = Length+Type+Code+TID+params（无 DataPhaseInfo） | `writeCommandResponse` | ✅ |
@@ -596,3 +602,4 @@ Connection Number 后立刻建第二条 TCP 连接并发送 Init Event Request�
 | 2026-12-08 | 按 CIPA DC-X005 订正协议层：§2 生命周期补事件通道握手；§3 Init 报文去掉虚构的 TransactionID 字段、版本改为 UINT32 0x00010000 且位于 name 之后、新增 Connection Number 语义；§4 包类型改为标准 1..14（START/DATA/END 由 0x100/0x101/0x102 改为 9/10/12，补 probe 13/14）；新增 §5 COMMAND_REQUEST/COMMAND_RESPONSE 字段顺序与 DataPhaseInfo 语义；§6/§7.9 修正数据阶段顺序（数据先于响应）与 END_DATA 不携带状态码；§12 补事件通道应答与 probe/CANCEL 处理；§13 补 data-out 与 init 异常的响应策略 |
 | 2026-12-08 | 全栈合规复查：新增 §15 对照表。§12 补"重复 Init Event Request 拒绝""通道联动断开""事件通道未定义包类型断开""Cancel 按 TID 生效"；§13 补 DataPhaseInfo 非法值、短包、未定义包类型、版本不匹配、offset 越界等处理；响应码表/操作码表/格式码表逐项对齐标准；OpenSession 响应去掉多余参数；GetPartialObject 支持 2 参数形式 |
 | 2026-12-08 | dataset 层订正：§7.1 DeviceInfo 改为 UINT32 数组计数 + 全部 counted string（VendorExtensionDesc 不再写死 64 字节）；§7.5 StorageInfo FilesystemType 改 0x0002 + counted string；§7.8 ObjectInfo 改为标准 52 字节固定段（UINT32 尺寸/位深、无 ObjectType）+ 4 个 counted string；§7.6 GetNumObjects 改用响应参数；§7.7 明确 handle 0 不出现在列表；§8 格式过滤改为严格比对（目录=0x3001）；§9 改为单 session 事实描述；§15 补 dataset 与 handle 语义条目 |
+| 2026-12-09 | 双通道生命周期订正（DC-X005 §2.2.3.2/§2.2.3.3/§2.3.3/§2.5）：①去掉命令通道的 120s 空闲读超时（空闲不是错误，且本机客户端把 probe 发在事件通道，命令通道整天无字节），改为"仅握手期 60s 期限、识别后 `setSoTimeout(0)`"；②`shutdown()` 改为对称联动，命令通道结束时连带关闭事件通道，两 runner 用 `paired` 互指并在关闭前解绑；③事件通道槽位改为暂定占用，Ack 写失败即回滚，避免该 Connection Number 永久拒绝重试。§10 表、§12、§15.1、变更记录同步 |

@@ -107,6 +107,16 @@ public class PtpIpServer implements Resource {
     /** Responder friendly name, shown on the initiator's UI. DC-X005 caps it at 40 bytes. */
     private static final String RESPONDER_NAME = "FotLab PMCA Bridge";
 
+    /**
+     * How long a freshly accepted TCP connection may stay silent before its
+     * first packet. §2.2.3.1 has the initiator send the Init Command Request
+     * "immediately" after the TCP connect completes, so anything this quiet is
+     * not a PTP/IP peer (port scan, stale socket) and the thread is reclaimed.
+     * Once the first packet has been classified the deadline is removed — see
+     * {@code run()} and {@link #applySteadyStateSocketOptions(Socket)}.
+     */
+    private static final int HANDSHAKE_TIMEOUT_MS = 60000;
+
     public PtpIpServer(DcimProvider provider, PtpObjectCatalog catalog) {
         this(provider, catalog, PTP_PORT, null);
     }
@@ -257,6 +267,28 @@ public class PtpIpServer implements Resource {
         synchronized (connectionThreads) { connectionThreads.remove(t); }
     }
 
+    /**
+     * Removes the handshake read deadline from a channel that has been
+     * identified as PTP/IP.
+     *
+     * <p>PTP/IP has no idle timeout. §2.2.3.2 keeps an inactive connection alive
+     * with TCP KeepAlive (which this responder enables), and §2.5 only counts a
+     * transport timeout <em>inside an active transaction</em> as a lost
+     * connection. A session may legitimately say nothing for hours — the
+     * initiator probes whichever channel it likes, whenever it likes — so a read
+     * deadline would close healthy sessions. Blocking reads still return the
+     * moment the peer closes (EOF) or a socket is closed by {@code release()} or
+     * by the connection's own shutdown path.
+     */
+    private static void applySteadyStateSocketOptions(Socket socket) {
+        try {
+            socket.setSoTimeout(0);
+        } catch (IOException ignored) {
+            // A socket that refuses the change is still usable; the handshake
+            // deadline is the only thing that would remain in effect.
+        }
+    }
+
     // ========================================================================
     // Per-connection: reader + worker (CANCEL fix)
     // ========================================================================
@@ -273,6 +305,13 @@ public class PtpIpServer implements Resource {
         private volatile int connectionNumber;
         /** True once an event connection has been associated with this Connection Number. */
         private boolean eventAttached;
+        /**
+         * The other TCP channel of the same PTP/IP connection: seen from the
+         * command channel it is the event channel, seen from the event channel it
+         * is the command channel that claimed it. Null until the pair is made.
+         * §2.2.3.3 / §2.5 — the two channels live and die together.
+         */
+        private volatile ConnectionRunner paired;
 
         ConnectionRunner(Socket s) { this.socket = s; }
 
@@ -286,7 +325,10 @@ public class PtpIpServer implements Resource {
                 // classic reason a camera session appears to stall.
                 socket.setKeepAlive(true);
                 socket.setTcpNoDelay(true);
-                socket.setSoTimeout(120000);
+                // Only the handshake has a deadline: the initiator must speak
+                // first. Once the connection is identified as a PTP/IP channel
+                // the deadline goes away (see the call after readPacket below).
+                socket.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
                 final PacketReader reader = new PacketReader(socket.getInputStream());
                 final PacketWriter writer = new PacketWriter(socket.getOutputStream());
                 this.writer = writer;
@@ -305,6 +347,13 @@ public class PtpIpServer implements Resource {
                     if (log != null) log.warn("PTP", "no init packet from " + clientAddr);
                     return;
                 }
+                // Steady state from here on: no read deadline. §2.2.3.2 leaves
+                // inactivity detection to TCP KeepAlive, and §2.5 counts only a
+                // transport timeout inside an active transaction as a loss. A
+                // quiet but healthy session is normal — the initiator keeps it
+                // alive with Probe Requests, on either channel, and may be busy
+                // elsewhere for as long as it likes.
+                applySteadyStateSocketOptions(socket);
                 if (first.type == PtpStd.INIT_COMMAND_REQUEST) {
                     runCommandConnection(first, reader, writer, clientAddr);
                 } else if (first.type == PtpStd.INIT_EVENT_REQUEST) {
@@ -320,7 +369,11 @@ public class PtpIpServer implements Resource {
                 if (h != null) h.releaseSessionIfOwner();
                 int owned = connectionNumber;
                 if (owned != 0) connections.remove(Integer.valueOf(owned));
-                closeSocket();
+                // Closes this channel and, if one is associated, its partner:
+                // a command channel that ends must take the event channel with
+                // it, exactly as the event channel already took the command
+                // channel (§2.2.3.3 / §2.5).
+                shutdown();
                 untrack(Thread.currentThread());
                 if (readerThread != null) untrack(readerThread);
                 if (workerThread != null) untrack(workerThread);
@@ -414,13 +467,22 @@ public class PtpIpServer implements Resource {
             // §2.3.3 — the Connection Number associates exactly one event
             // connection with the command connection; a second Init Event
             // Request for the same number is a duplicate and is refused.
-            if (!owner.attachEventChannel()) {
+            if (!owner.claimEventChannel(this)) {
                 if (log != null) log.warn("PTP", "duplicate init event request for connection number "
                         + number + " from " + clientAddr);
                 writer.writeInitFail(PtpStd.INIT_FAIL_REJECTED_INITIATOR);
                 return;
             }
-            writer.writeInitEventAck();
+            try {
+                writer.writeInitEventAck();
+            } catch (IOException ioe) {
+                // The claim must not outlive an ack that never reached the
+                // initiator: the Connection Number would stay bound to an event
+                // channel that does not exist, and every retry would be refused
+                // as a duplicate for the rest of the session.
+                owner.releaseEventChannel(this);
+                throw ioe;
+            }
             if (log != null) log.info("PTP", "event channel established conn=" + number
                     + " from " + clientAddr);
 
@@ -428,12 +490,12 @@ public class PtpIpServer implements Resource {
                 IpPacket pkt;
                 try {
                     pkt = reader.readPacket();
-                } catch (java.net.SocketTimeoutException ste) {
-                    continue;           // idle event channel — normal
                 } catch (ProtocolException pe) {
                     if (log != null) log.error("PTP", "event channel protocol error: " + pe.getMessage());
                     break;
                 } catch (IOException ioe) {
+                    // No read deadline here (§2.2.3.2): the channel is either
+                    // carrying traffic, idle-but-covered-by-KeepAlive, or closed.
                     break;
                 }
                 if (pkt == null) break;
@@ -462,16 +524,50 @@ public class PtpIpServer implements Resource {
             owner.shutdown();
         }
 
-        /** §2.3.3 — a Connection Number may own only one event connection. */
-        private synchronized boolean attachEventChannel() {
+        /**
+         * §2.3.3 — a Connection Number may own only one event channel. The
+         * claim is provisional: it is rolled back by {@link #releaseEventChannel}
+         * if the Init Event Ack never reaches the initiator.
+         */
+        private synchronized boolean claimEventChannel(ConnectionRunner eventRunner) {
             if (eventAttached) return false;
             eventAttached = true;
+            paired = eventRunner;
+            eventRunner.paired = this;
             return true;
         }
 
-        /** §2.2.3.3 / §2.5 — one broken channel tears the whole connection down. */
+        /** Undo a claim whose Init Event Ack could not be written. */
+        private synchronized void releaseEventChannel(ConnectionRunner eventRunner) {
+            if (paired != eventRunner) return;      // someone else owns the slot now
+            paired = null;
+            eventAttached = false;
+            eventRunner.paired = null;
+        }
+
+        /**
+         * §2.2.3.3 / §2.5 — closing one channel ends the whole PTP/IP
+         * connection, so the paired channel is closed with it. The pair is
+         * dissolved first, which keeps the two runners from shutting each other
+         * down in a loop.
+         */
         void shutdown() {
-            try { socket.close(); } catch (IOException ignored) {}
+            closeSocket();
+            ConnectionRunner peer;
+            synchronized (this) {
+                peer = paired;
+                paired = null;
+                eventAttached = false;
+            }
+            if (peer != null) {
+                synchronized (peer) {
+                    if (peer.paired == this) {
+                        peer.paired = null;
+                        peer.eventAttached = false;
+                    }
+                }
+                peer.closeSocket();
+            }
         }
 
         /** Reads EVERY packet; CANCEL and PROBE are answered/resolved here, never queued. */
