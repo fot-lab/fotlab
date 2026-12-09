@@ -116,21 +116,23 @@ class PtpSession(
     }
 
     /**
-     * Open the session, with the one recovery PTP defines for the answer "already open".
+     * Open the session, with the one recovery PIMA 15740 itself provides for "already open".
      *
-     * `SessionAlreadyOpen (0x201E)` is not a verdict to hand to the user: it says the
-     * responder still believes a session is open for this initiator — another attempt's
-     * connection that never reached CloseSession, or an earlier run of this app whose
-     * socket died without one. A PTP/IP responder has a single connection slot, so the
-     * only way forward is CloseSession and ask again; without it the user has to tap
-     * "connect" repeatedly until the responder's session times out, which is exactly how
-     * this looked from the outside.
+     * `SessionAlreadyOpen (0x201E)` is not a verdict to hand to the user: the standard says a
+     * session is open for this initiator and that another one cannot be opened until it is
+     * closed. The compliant way out is therefore CloseSession (0x1003) and a fresh
+     * OpenSession — nothing invented, both are standard operations, and the retry happens at a
+     * transaction boundary like any other command.
      *
-     * `DeviceBusy (0x2019)` takes the same ladder because a responder that is still
-     * finishing its own teardown answers with it.
+     * `DeviceBusy (0x2019)` is handled differently on purpose: it says the responder is
+     * occupied, not that a session exists, so there is nothing to close — sending CloseSession
+     * there would only earn `SessionNotOpen (0x2003)`. We simply ask again after a pause.
      *
-     * Bounded by [MAX_OPEN_SESSION_ATTEMPTS]: past that the refusal goes out unchanged,
-     * code and parameters intact, so the UI can still say which refusal it was.
+     * PTP/IP fixes no client-side retry cadence or budget; the 300 ms pause and the
+     * [MAX_OPEN_SESSION_ATTEMPTS] bound are ours, chosen so a slow responder gets a moment to
+     * settle while the user is not left waiting on an open-ended loop. Past the bound the
+     * refusal goes out unchanged, code and parameters intact, so the UI can still say which
+     * refusal it was.
      */
     private suspend fun openSessionLocked() {
         var attempt = 0
@@ -146,16 +148,19 @@ class PtpSession(
             )
             val code = opened.responseCode
             if (code == PtpOpcode.Response.OK) return
-            val recoverable = code == PtpOpcode.Response.SESSION_ALREADY_OPEN ||
-                code == PtpOpcode.Response.DEVICE_BUSY
-            if (recoverable && attempt < MAX_OPEN_SESSION_ATTEMPTS) {
-                // The responder holds a session; releasing it is the only move available.
-                // A refusal here is not fatal — the OpenSession retry below is the real test.
-                closeSessionQuietly()
-                delay(OPEN_SESSION_RETRY_DELAY_MS)
-                continue
+            val budgetLeft = attempt < MAX_OPEN_SESSION_ATTEMPTS
+            when {
+                code == PtpOpcode.Response.SESSION_ALREADY_OPEN && budgetLeft -> {
+                    // Release the responder-side session; a refusal here is not fatal, the
+                    // OpenSession below is the real test.
+                    closeSessionQuietly()
+                    delay(OPEN_SESSION_RETRY_DELAY_MS)
+                }
+                code == PtpOpcode.Response.DEVICE_BUSY && budgetLeft -> {
+                    delay(OPEN_SESSION_RETRY_DELAY_MS)
+                }
+                else -> checkResponse(PtpOpcode.OPEN_SESSION, code, opened.params)
             }
-            checkResponse(PtpOpcode.OPEN_SESSION, code, opened.params)
         }
     }
 
