@@ -261,21 +261,20 @@ Supported operations (我们实现的标准 opcode)：
 
 ### 7.5 GetStorageInfo (0x1005) — R → I
 
-参数: `storageId`（非 0x00010001 → `INVALID_STORAGE_ID 0x2008`）。StorageInfo dataset：
+参数: `storageId`（非 0x00010001 → `INVALID_STORAGE_ID 0x2008`）。StorageInfo dataset（PIMA 15740 §5.5.3 Table 10）以 **StorageType** 开头，**没有 StorageID 前缀**——StorageID 由 GetStorageIDs (0x1004) 单独返回，GetStorageInfo 的请求参数就是它：
 
-| 字段 | 类型 | 取值 |
-|------|------|------|
-| StorageID | UINT32 | 0x00010001 |
-| StorageType | UINT16 | 0x0002 (Removable RAM) |
-| FilesystemType | UINT16 | **0x0002 (Generic hierarchical)** —— 0x0001 是 Flat |
-| AccessCapability | UINT16 | 0x0001 (Read-Only) |
-| MaxCapacity | UINT64 | 总容量 |
-| FreeSpaceInBytes | UINT64 | 剩余字节 |
-| FreeSpaceInObjects | UINT64 | 0xFFFFFFFFFFFFFFFF (未知) |
-| StorageDescription | String | "FotLab DCIM" |
-| VolumeLabel | String | "FotLabSD" |
+| 字段 | 类型 | 偏移 | 取值 |
+|------|------|------|------|
+| StorageType | UINT16 | 0 | 0x0002 (Removable RAM) |
+| FilesystemType | UINT16 | 2 | **0x0002 (Generic hierarchical)** —— 0x0001 是 Flat |
+| AccessCapability | UINT16 | 4 | 0x0001 (Read-Only) |
+| MaxCapacity | UINT64 | 6 | 总容量 |
+| FreeSpaceInBytes | UINT64 | 14 | 剩余字节 |
+| FreeSpaceInImages | **UINT32** | 22 | 0xFFFFFFFF (未知) |
+| StorageDescription | PTPStr | 26 | "DCIM" |
+| VolumeLabel | PTPStr | … | "DCIM" |
 
-固定段 34 字节，其后是两个 counted string —— 总长不固定。
+固定段 **26 字节**（2+2+2+8+8+4），其后是两个 counted string —— 总长不固定。注意与 ObjectInfo dataset 的区别：ObjectInfo 在 offset 0 有 StorageID（UINT32）且 MaxCapacity 是 UINT32 + 可选尾随 UINT64；StorageInfo 的 FreeSpaceInImages 是 UINT32，没有 StorageID，也没有 FreeSpaceInObjects 字段。
 
 ### 7.6 GetNumObjects (0x1006) — R → I
 

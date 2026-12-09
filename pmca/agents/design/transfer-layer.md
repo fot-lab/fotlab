@@ -485,25 +485,25 @@ UINT32 StorageID[0] = 0x00010001
 params = [storageId (UINT32)]
 ```
 
-**响应 payload** (StorageInfo dataset, PIMA 15740 §5.1.3): 固定部分 34 字节，其后是两个 PTP 计数串，**没有固定总长度**。
+**响应 payload** (StorageInfo dataset, PIMA 15740 §5.5.3 Table 10): 固定部分 **26 字节**，其后是两个 PTP 计数串，**没有固定总长度**。**StorageInfo dataset 没有 StorageID 字段**——StorageID 由 GetStorageIDs (0x1004) 单独返回，GetStorageInfo (0x1005) 的请求参数就是 StorageID。
 
 | Offset | Size | Field | Type / Value |
 |--------|------|-------|------|
-| 0 | 4 | StorageID | UINT32 (要与请求参数匹配) |
-| 4 | 2 | StorageType | UINT16 = 0x0002 (Removable RAM) |
-| 6 | 2 | FilesystemType | UINT16 = **0x0002** (Generic hierarchical) |
-| 8 | 2 | AccessCapability | UINT16 = 0x0001 (Read-Only) |
-| 10 | 8 | MaxCapacity | UINT64 LE — storage total bytes |
-| 18 | 8 | FreeSpaceInBytes | UINT64 LE |
-| 26 | 8 | FreeSpaceInObjects | UINT64 LE = 0xFFFFFFFFFFFFFFFF (未知) |
-| 34 | … | StorageDescription | PTP 串 `"FotLab DCIM"` |
-| … | … | VolumeLabel | PTP 串 `"FotLabSD"` |
+| 0 | 2 | StorageType | UINT16 = 0x0002 (Removable RAM) |
+| 2 | 2 | FilesystemType | UINT16 = **0x0002** (Generic hierarchical) |
+| 4 | 2 | AccessCapability | UINT16 = 0x0001 (Read-Only) |
+| 6 | 8 | MaxCapacity | UINT64 LE — storage total bytes |
+| 14 | 8 | FreeSpaceInBytes | UINT64 LE |
+| 22 | 4 | FreeSpaceInImages | **UINT32** = 0xFFFFFFFF (未知) |
+| 26 | … | StorageDescription | PTP 串 `"DCIM"` |
+| … | … | VolumeLabel | PTP 串 `"DCIM"` |
 
 **注意**:
-- `MaxCapacity` / `FreeSpaceInBytes` / `FreeSpaceInObjects` 在 PIMA 15740 里都是 **UINT64**（不是 UINT32），按 little-endian 写 8 字节。三个 UINT64 从 offset 10 连续排到 34，任何一个写成 4 字节都会把后面的字符串整体前移。
+- StorageInfo 固定段 **26 字节**（2+2+2+8+8+4），以 StorageType 开头。ObjectInfo dataset 在 offset 0 有 StorageID，但 StorageInfo 没有——两者是不同 dataset，不能互套。
+- `FreeSpaceInImages` 是 **UINT32**（不是 UINT64，也没有 FreeSpaceInObjects 字段），写 `0xFFFFFFFF` 表示未知。ObjectInfo 的尺寸扩展规则不适用。
+- `MaxCapacity` / `FreeSpaceInBytes` 是 UINT64（8 bytes）。
 - `FilesystemType` 是 **0x0002**（Generic hierarchical）。0x0001 = Flat，那是没有目录层级的老式实现。
-- `FreeSpaceInObjects` 是 UINT64，所以"未知"要写 `0xFFFFFFFFFFFFFFFF`，不是 `0xFFFFFFFF`。
-- 尾部两个字符串是**计数式 PTP 串**，把任何一个 pad 到 40 字节，VolumeLabel 就会落进 StorageDescription 的填充区里，客户端读到的卷标是空的。数据集没有固定总长，不要用 214 字节这种数字分配缓冲。
+- 尾部两个字符串是**计数式 PTP 串**，把任何一个 pad 到固定字节，VolumeLabel 就会落进 StorageDescription 的填充区里，客户端读到的卷标是空的。数据集没有固定总长，不要用硬编码长度分配缓冲。
 
 ### 5.6 GetNumObjects (0x1006, data-in, 3 params)
 
@@ -774,15 +774,14 @@ object PtpResponseBuilder {
         freeBytes: Long,
     ): ByteArray {
         val out = ByteArrayOutputStream(96)
-        out.u32(storageId)                       // 0  StorageID
-        out.u16(0x0002)                          // 4  StorageType = Removable
-        out.u16(0x0002)                          // 6  FilesystemType = Generic hierarchical
-        out.u16(0x0001)                          // 8  AccessCapability = ReadOnly
-        out.u64(maxCapacity)                     // 10 MaxCapacity
-        out.u64(freeBytes)                       // 18 FreeSpaceInBytes
-        out.u64(0xFFFFFFFFFFFFFFFFL)             // 26 FreeSpaceInObjects (unknown)
-        out.ptpString("FotLab DCIM")             // 34 StorageDescription
-        out.ptpString("FotLabSD")                // …  VolumeLabel
+        out.u16(0x0002)                              // 0  StorageType
+        out.u16(0x0002)                              // 2  FilesystemType
+        out.u16(0x0001)                              // 4  AccessCapability
+        out.u64(maxCapacity)                         // 6  MaxCapacity
+        out.u64(freeBytes)                           // 14 FreeSpaceInBytes
+        out.u32(0xFFFFFFFFL)                         // 22 FreeSpaceInImages (UINT32, unknown)
+        out.ptpString("DCIM")                        // 26 StorageDescription
+        out.ptpString("DCIM")                        // …  VolumeLabel
         return out.toByteArray()
     }
 

@@ -162,22 +162,28 @@ public final class ObjectInfoBuilder {
     // fixed total size — padding them to 40 bytes puts the volume label inside
     // the description's padding instead of after it.
 
-    /** Size of the fixed part through FreeSpaceInObjects. */
-    public static final int STORAGE_INFO_FIXED_SIZE = 34;
+    /**
+     * Size of the fixed part through FreeSpaceInImages.
+     *
+     * Per PIMA 15740:2000 §5.5.3 Table 10, StorageInfo starts with StorageType
+     * (no StorageID prefix — that lives in GetStorageIDs / GetStorageInfo opcode
+     * parameters, not in the dataset body). The last fixed field is
+     * FreeSpaceInImages, a UINT32. Total = 2+2+2+8+8+4 = 26 bytes.
+     */
+    public static final int STORAGE_INFO_FIXED_SIZE = 26;
 
     public static byte[] buildStorageInfo(long storageId, long maxCapacity, long freeBytes) {
         ByteArrayOutputStream baos = new ByteArrayOutputStream(96);
         try {
             LittleEndianDataOutputStream w = new LittleEndianDataOutputStream(baos);
-            w.writeLEUInt(storageId);                         // 0
-            w.writeLEUShort(0x0002);                          // 4 Removable RAM
-            w.writeLEUShort(0x0002);                          // 6 Generic hierarchical
-            w.writeLEUShort(0x0001);                          // 8 Read-Only
-            w.writeLELong(maxCapacity);                       // 10
-            w.writeLELong(freeBytes);                         // 18
-            w.writeLELong(0xFFFFFFFFFFFFFFFFL);               // 26 unknown
-            w.writePtpString("FotLab DCIM");                    // 34
-            w.writePtpString("FotLabSD");                       // …
+            w.writeLEUShort(0x0002);                          // 0 StorageType — Removable RAM
+            w.writeLEUShort(0x0002);                          // 2 FilesystemType — Generic hierarchical
+            w.writeLEUShort(0x0001);                          // 4 AccessCapability — Read-Only
+            w.writeLELong(maxCapacity);                       // 6 MaxCapacity
+            w.writeLELong(freeBytes);                         // 14 FreeSpaceInBytes
+            w.writeLEInt(0xFFFFFFFF);                         // 22 FreeSpaceInImages — UINT32, unknown
+            w.writePtpString("DCIM");                          // 26 StorageDescription
+            w.writePtpString("DCIM");                          // … VolumeLabel
             w.flush();
         } catch (IOException shouldNotHappen) {
             throw new RuntimeException(shouldNotHappen);
