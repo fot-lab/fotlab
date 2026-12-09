@@ -239,12 +239,16 @@ differs only in the fields it actually changes.
 
 - **One session at a time.** `connect()` closes any previous session first, so the
   camera never has two half-open links competing for it.
-- **A dead link ends the session.** The transports raise `CameraLinkException` when the
-  wire breaks (socket closed, USB endpoint gone, truncated packet), and `PtpSession`
-  passes it through unchanged. `CameraCore.runFileOperation` catches it, releases the
-  session and publishes `CameraConnectionState.Failed`. A `PtpResponseException` is
-  *not* a dead link — the device answered and refused the request — so it leaves the
-  session connected and surfaces as an ordinary error.
+- **A dead link ends the session, and the session is the one that says so.** The transports
+  raise `CameraLinkException` when the wire breaks (socket closed, USB endpoint gone,
+  truncated packet). `PtpSession` is the only owner of that verdict: it marks itself dead at
+  most once (`declareLinkDead`) and notifies the single `onLinkDead` observer registered when
+  the session was opened, which releases the connection and publishes
+  `CameraConnectionState.Failed`. File operations do **not** participate — a business call
+  that happens to fail just fails its own operation. A `PtpResponseException` is *not* a dead
+  link — the device answered and refused the request — so it leaves the session connected and
+  surfaces as an ordinary error. The one exception is the `GetDeviceInfo` keepalive probe: it
+  reports its failures without declaring, because the keepalive owns a three-failure budget.
 - **The download destination is the user's choice.** A download asks for a folder in the system
   picker and writes each object as a document inside it; the URI of the last file written is
   persisted so the next picker opens in that file's folder. The system keeps only one global
@@ -267,8 +271,9 @@ differs only in the fields it actually changes.
   immediately even during a transfer, so a silence says something about this moment, not
   about the device.
 - **One failure, one teardown.** Every "the link died" signal — the transport's event reader
-  hitting a closed socket, the keepalive giving up, a file operation hitting a dead link —
-  is funnelled through `CameraCore.reportLinkFailure`. The signal carries the token of the
+  hitting a closed socket, the session declaring a wire failure, the keepalive giving up —
+  is funnelled through `CameraCore.reportLinkFailure`, and only those link-level observers
+  may call it. The signal carries the token of the
   connection it belongs to, so a stale report about a connection that has already been
   replaced is dropped, and the first signal tears the connection down once and schedules the
   recovery. An IP link is recovered by the backoff reconnect; a USB link cannot be recovered

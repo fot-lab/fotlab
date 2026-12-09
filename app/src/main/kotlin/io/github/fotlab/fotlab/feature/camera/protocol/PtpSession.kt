@@ -6,6 +6,7 @@ import io.github.fotlab.fotlab.feature.camera.model.PtpResponseException
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.Flow
@@ -26,9 +27,11 @@ data class PtpDeviceIdentity(
  * OpenSession racing a listing command is the classic way to get an invalid
  * transaction id from a camera.
  *
- * Transport failures are normalised into [CameraLinkException] so the layer above
- * can tell "the device answered and refused" ([PtpResponseException]) from "the
- * link is gone" — the second case ends the session instead of being retried.
+ * Transport failures are normalised into [CameraLinkException] so callers can tell
+ * "the device answered and refused" ([PtpResponseException]) from "the wire is no
+ * longer usable". The second case is decided **here**, not by the caller: a wire
+ * failure marks this session dead once and notifies [onLinkDead], and business code
+ * only ever sees the exception and fails its own operation.
  */
 class PtpSession(
     private val transport: PtpTransport,
@@ -39,6 +42,40 @@ class PtpSession(
     private var sessionOpen = false
     private var closed = false
     private var identity = PtpDeviceIdentity()
+
+    /**
+     * Whether a wire-level failure has made this session unusable.
+     *
+     * A PTP/IP frame is located by its length prefix alone — there is no sync marker —
+     * so a packet abandoned half-read can never be re-aligned. One wire failure
+     * therefore poisons the channel for good and the only way back is a new
+     * connection. Keeping the flag here is what makes that verdict session-scoped:
+     * callers fail their own operation, they never declare the link gone.
+     */
+    private val linkDead = AtomicBoolean(false)
+
+    /**
+     * The one observer allowed to act on "this session's link is dead".
+     *
+     * Registered once by whoever opened the session (`connectPtp`), never per
+     * operation. Exactly one component can therefore tear a connection down, and it
+     * is the component that owns the session.
+     */
+    @Volatile
+    var onLinkDead: ((Throwable) -> Unit)? = null
+
+    /**
+     * Declare the link dead and notify [onLinkDead] — at most once per session.
+     *
+     * Called by [link] for wire-level failures and by the transport's own
+     * link-broken hook. Idempotent on purpose: a dying link raises several signals at
+     * once (command socket, event socket, keepalive), and only the first may start
+     * the recovery.
+     */
+    fun declareLinkDead(error: Throwable) {
+        if (!linkDead.compareAndSet(false, true)) return
+        onLinkDead?.invoke(error)
+    }
 
     /**
      * Wall-clock time of the last proof that the peer is alive — the instant any
@@ -67,7 +104,9 @@ class PtpSession(
 
     suspend fun open(): PtpDeviceIdentity = mutex.withLock {
         if (!closed && sessionOpen) return@withLock identity
-        link { transport.open() }
+        // Opening is not a transaction on a live session yet: a failure here is
+        // reported to the connect caller, which has nothing to tear down.
+        link(declareFailure = false) { transport.open() }
         val deviceInfo = callLocked(PtpOpcode.GET_DEVICE_INFO, intArrayOf(), null, true, false)
         identity = DeviceInfoDecoder.decode(deviceInfo.data)
         val opened = callLocked(
@@ -89,13 +128,32 @@ class PtpSession(
         expectDataIn: Boolean = false,
     ): PtpTransactionResult = mutex.withLock {
         check(!closed) { "PTP session is closed" }
+        // A dead session cannot carry traffic: the wire may be frozen half-way
+        // through a packet, so writing another command would only append bytes to a
+        // stream that can no longer be re-aligned. Fail fast — the owner of the
+        // session is already tearing the connection down.
+        if (linkDead.get()) throw CameraLinkException("PTP session link is dead")
         callLocked(code, params, dataOut, expectDataIn, true)
     }
 
-    /** GetDeviceInfo is permitted before OpenSession, so expose it explicitly. */
+    /**
+     * GetDeviceInfo is permitted before OpenSession, so expose it explicitly.
+     *
+     * This is also the keepalive's PTP-level probe, and for that reason a wire
+     * failure here does **not** declare the session dead: the keepalive owns a
+     * failure budget and only reports after repeated failures. Every other entry
+     * point ([execute], [open]) declares on the first wire failure.
+     */
     suspend fun deviceInfo(): PtpTransactionResult = mutex.withLock {
         check(!closed) { "PTP session is closed" }
-        callLocked(PtpOpcode.GET_DEVICE_INFO, intArrayOf(), null, true, false)
+        callLocked(
+            PtpOpcode.GET_DEVICE_INFO,
+            intArrayOf(),
+            null,
+            true,
+            false,
+            declareFailure = false,
+        )
     }
 
     /**
@@ -134,6 +192,7 @@ class PtpSession(
         dataOut: ByteArray?,
         expectDataIn: Boolean,
         ensureSession: Boolean,
+        declareFailure: Boolean = true,
     ): PtpTransactionResult {
         if (ensureSession && !sessionOpen) {
             val opened = callLocked(PtpOpcode.OPEN_SESSION, intArrayOf(sessionId), null, false, false)
@@ -141,7 +200,9 @@ class PtpSession(
             sessionOpen = true
         }
         val tid = nextTransactionId()
-        val result = link { transport.transact(tid, code, params, dataOut, expectDataIn) }
+        val result = link(declareFailure) {
+            transport.transact(tid, code, params, dataOut, expectDataIn)
+        }
         // Any response — OK or PTP error code — proves the peer is alive; a broken
         // link throws out of [link] before we reach this line.
         touch()
@@ -170,18 +231,27 @@ class PtpSession(
     }
 
     /**
-     * Normalise a transport failure. A device that answered with an error code
-     * keeps its [PtpResponseException]; anything else that breaks the wire
-     * becomes a [CameraLinkException], which ends the session.
+     * Normalise a transport failure and own the verdict.
+     *
+     * A device that answered with an error code keeps its [PtpResponseException] and
+     * the session stays usable. Anything else broke the wire: the session declares
+     * itself dead (once) and rethrows, so the caller fails its own operation and the
+     * teardown happens in the one place that owns the link.
      */
-    private suspend fun <T> link(block: suspend () -> T): T = try {
+    private suspend fun <T> link(declareFailure: Boolean = true, block: suspend () -> T): T = try {
         block()
     } catch (error: PtpResponseException) {
         throw error
     } catch (error: CameraLinkException) {
+        if (declareFailure) declareLinkDead(error)
         throw error
     } catch (error: IOException) {
-        throw CameraLinkException("PTP link failed: ${error.message ?: error.javaClass.simpleName}", error)
+        val wrapped = CameraLinkException(
+            "PTP link failed: ${error.message ?: error.javaClass.simpleName}",
+            error,
+        )
+        if (declareFailure) declareLinkDead(wrapped)
+        throw wrapped
     }
 }
 

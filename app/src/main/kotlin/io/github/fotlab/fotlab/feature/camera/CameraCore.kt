@@ -431,10 +431,10 @@ object CameraCore {
     /**
      * The one place that turns "the link died" into a teardown plus a recovery.
      *
-     * Both the transport's link-broken hook and the keepalive probe report
-     * here, so a single physical failure cannot produce two teardowns: the
-     * second one would clear the connection the recovery had just rebuilt and
-     * the recovery would find nothing to recover.
+     * Only link-level observers call this: the session's `onLinkDead` hook (which the
+     * transport reports into and which fires at most once per session) and the
+     * keepalive probe. File operations deliberately do **not** — a business call that
+     * happens to fail must not be able to take the connection down.
      *
      * [token] identifies the connection the signal belongs to. A signal about a
      * connection that is no longer the active one is stale — the link may have
@@ -504,9 +504,9 @@ object CameraCore {
      * The object list while it is still being assembled.
      *
      * Each emission is a complete snapshot; the first one is the handle list as
-     * placeholder rows, later ones fill the resolved rows in. A dead link is routed the
-     * same way as [runFileOperation] — the session is torn down once and the collector
-     * still sees the exception instead of a silently truncated list.
+     * placeholder rows, later ones fill the resolved rows in. A dead link surfaces as
+     * the stream failing — the teardown itself belongs to the session, not to this
+     * reader.
      */
     fun objectsStream(
         storageId: Long,
@@ -514,13 +514,7 @@ object CameraCore {
         filter: PtpMediaFilter = PtpMediaFilter.ALL,
     ): Flow<List<PtpObject>> = flow {
         val connection = active ?: throw IllegalStateException("No camera session is connected")
-        val token = activeToken
-        try {
-            emitAll(connection.repository.objectsStream(storageId, parent, filter))
-        } catch (error: CameraLinkException) {
-            reportLinkFailure(token, error)
-            throw error
-        }
+        emitAll(connection.repository.objectsStream(storageId, parent, filter))
     }
 
     suspend fun thumbnail(handle: Long) = runFileOperation { repository -> repository.thumbnail(handle) }
@@ -596,26 +590,18 @@ object CameraCore {
         runFileOperation { repository -> repository.upload(source, storageId, parent) }
 
     /**
-     * Runs a file operation and reports a dead link as a failed connection.
+     * Runs a file operation.
      *
-     * The screen calls file operations directly, so without this a vanished
-     * camera would surface as a generic error on one command while the UI kept
-     * claiming to be connected. A [CameraLinkException] means the session is
-     * gone: it is torn down here and the state becomes
-     * [CameraConnectionState.Failed], which the screen renders as "disconnected".
+     * This is a pure facade: it hands the operation a repository and lets the error
+     * through. A dead link is **not** decided here — the session owns that verdict
+     * ([io.github.fotlab.fotlab.feature.camera.protocol.PtpSession.onLinkDead]) and
+     * has already started the teardown by the time the exception reaches the caller,
+     * so the screen still sees "disconnected" without file operations being allowed
+     * to tear a connection down on their own.
      */
     suspend fun <T> runFileOperation(block: suspend (CameraFileRepository) -> T): T {
         val connection = active ?: throw IllegalStateException("No camera session is connected")
-        val token = activeToken
-        return try {
-            block(connection.repository)
-        } catch (error: CameraLinkException) {
-            // The link is gone. Route it through the same entry point the
-            // transport hook and the keepalive use, so the session is torn
-            // down once and the recovery is scheduled for an IP link.
-            reportLinkFailure(token, error)
-            throw error
-        }
+        return block(connection.repository)
     }
 
     // ── Transfer queue facade ────────────────────────────────────────────────

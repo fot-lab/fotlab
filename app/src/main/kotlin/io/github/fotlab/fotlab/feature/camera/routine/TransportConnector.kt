@@ -91,7 +91,15 @@ suspend fun connectPtp(
 ): Pair<ActiveConnection, PtpDeviceIdentity> {
     val transport = transportForPtp(engine, device, profile)
     val session = PtpSession(transport, profile.sessionId)
-    transport.onLinkBroken = { onLinkBroken(transport.label) }
+    // The session owns the link verdict. The transport reports a dead socket to it
+    // rather than straight to the caller, and the session forwards one teardown
+    // signal upwards — business code never gets a say in either direction.
+    transport.onLinkBroken = {
+        session.declareLinkDead(
+            CameraLinkException("${transport.label} reported the link broken"),
+        )
+    }
+    session.onLinkDead = { error -> onLinkBroken(error.message ?: transport.label) }
     val identity = session.open()
     val path = resolvePtpPath(device, profile)
     val routine = CameraRoutine.forPtp(
