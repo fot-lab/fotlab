@@ -117,6 +117,29 @@ public class PtpIpServer implements Resource {
      */
     private static final int HANDSHAKE_TIMEOUT_MS = 60000;
 
+    /**
+     * How many COMMAND_REQUESTs may wait for the worker before the reader stops
+     * accepting them.
+     *
+     * <p>PTP runs one transaction at a time inside a session (§1.6.4), so a
+     * conforming initiator never has more than one command outstanding; a deeper
+     * backlog means the peer is pipelining, and buffering its work without limit
+     * would only turn a protocol misuse into memory growth.
+     *
+     * <p>The gate must never make the reader wait: PROBE_REQUEST and CANCEL are
+     * served on that same thread, and §2.3.13 requires a probe answer even while
+     * a transfer is running. So the excess is <em>refused</em> instead of
+     * queued — answered `DEVICE_BUSY` (0x2019, a standard response code) and then
+     * dropped before it enters the queue. That keeps every TransactionID owed
+     * exactly one response: dropping a command after answering it is legal,
+     * dropping a queued command unanswered is not.
+     *
+     * <p>Behaviour is identical to "capacity N+10, refuse at N": with the
+     * refusal happening first, the queue can never hold more than N, so the
+     * headroom would never be used.
+     */
+    private static final int MAX_PENDING_COMMANDS = 100;
+
     public PtpIpServer(DcimProvider provider, PtpObjectCatalog catalog) {
         this(provider, catalog, PTP_PORT, null);
     }
@@ -295,7 +318,9 @@ public class PtpIpServer implements Resource {
 
     private final class ConnectionRunner implements Runnable {
         private final Socket socket;
-        private final LinkedBlockingQueue<IpPacket> queue = new LinkedBlockingQueue<IpPacket>();
+        /** Bounded on purpose — see {@link PtpIpServer#MAX_PENDING_COMMANDS}. */
+        private final LinkedBlockingQueue<IpPacket> queue =
+                new LinkedBlockingQueue<IpPacket>(MAX_PENDING_COMMANDS);
         private volatile PtpCommandHandler handler;
         /** Writer of this connection — shared by the worker and the reader (Probe). */
         private volatile PacketWriter writer;
@@ -633,10 +658,58 @@ public class PtpIpServer implements Resource {
                             + Integer.toHexString(pkt.type) + " on command channel — closing");
                     break;
                 }
-                try { queue.put(pkt); }
-                catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                // Route gate (this thread is the session's control plane): a
+                // COMMAND_REQUEST is handed to the worker without ever waiting
+                // here. With the queue full the peer is pipelining past what PTP
+                // allows, so the command is answered DEVICE_BUSY and dropped
+                // before it is queued — it never becomes work we might not reach,
+                // and it does not leave a TransactionID unanswered either.
+                if (!queue.offer(pkt)) {
+                    if (!refuseBusy(pkt)) break;
+                    continue;
+                }
             }
+            // Tell the worker to stop. A full queue may have no room for the
+            // marker, so the interrupt — which is what reaches a worker parked
+            // in take() — is what actually ends the loop.
             queue.offer(STOP_PACKET);
+            Thread w = workerThread;
+            if (w != null) w.interrupt();
+        }
+
+        /**
+         * Refuses one COMMAND_REQUEST with DEVICE_BUSY (0x2019) and forgets it.
+         *
+         * <p>Only used for the queue-full gate: the transaction is closed by the
+         * response itself, which is what makes dropping the packet legal. It
+         * touches no transaction state — no slot, no pending cancel, no active
+         * data phase — because the command never became a transaction here.
+         *
+         * @return false when no response could be built or written, i.e. the
+         *         channel itself is unusable and the caller must stop reading.
+         */
+        private boolean refuseBusy(IpPacket pkt) {
+            // §2.3.6 — opcode and TransactionID sit after DataPhaseInfo. Without
+            // them there is no response to construct; the packet is malformed
+            // rather than merely unwelcome.
+            if (pkt.payload == null || pkt.payload.length < 10) {
+                if (log != null) log.error("PTP", "COMMAND_REQUEST without opcode/transaction id — closing");
+                return false;
+            }
+            int tid = readLEInt(pkt.payload, 6);
+            if (log != null) {
+                log.warn("PTP", "command queue full (" + MAX_PENDING_COMMANDS
+                        + ") — DEVICE_BUSY to tid=" + tid + ", command dropped");
+            }
+            PacketWriter w = writer;
+            if (w == null) return false;
+            try {
+                w.writeCommandResponse(PtpStd.DEVICE_BUSY, tid);
+            } catch (IOException ioe) {
+                if (log != null) log.warn("PTP", "DEVICE_BUSY response failed: " + ioe.getMessage());
+                return false;
+            }
+            return true;
         }
 
         /** The ONLY writer of responses/data. Commands execute one at a time, in order. */
