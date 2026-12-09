@@ -251,15 +251,22 @@ class IpPtpTransport(
      * Operation Response. An operation without a data phase answers with the
      * Operation Response alone; its payload is a response code, transaction ID
      * and parameters, never a data set.
+     *
+     * Every START_DATA/DATA/END_DATA carries the transaction ID it belongs to.
+     * Only the packets of the transaction we opened are collected: a mismatched
+     * id means the packet came from somewhere else, and appending it would
+     * corrupt this object's bytes silently — the one failure mode here that
+     * produces plausible-looking data instead of an error.
      */
     private fun readCommandAckPayload(commandIn: InputStream, transactionId: Int): PtpTransactionResult {
+        val expected = transactionId.toLong()
         val chunks = mutableListOf<ByteArray>()
         while (true) {
             val packet = IpHandshake.readPacket(commandIn)
             when (packet.type) {
                 PtpIpType.COMMAND_RESPONSE -> {
                     val response = PtpContainer.parseIpCodePacket(packet)
-                    if (response.transactionId != transactionId.toLong()) continue
+                    if (response.transactionId != expected) continue
                     val data = if (chunks.isEmpty()) {
                         null
                     } else {
@@ -274,7 +281,13 @@ class IpPtpTransport(
                     return PtpTransactionResult(response.code, response.params, data)
                 }
                 PtpIpType.START_DATA -> continue
-                PtpIpType.DATA, PtpIpType.END_DATA -> chunks.add(PtpContainer.parseIpDataPayload(packet))
+                PtpIpType.DATA, PtpIpType.END_DATA -> {
+                    // payload = transaction ID (4) + bytes; anything shorter than
+                    // the id is malformed, so it is dropped rather than read past.
+                    if (packet.payload.size < 4) continue
+                    if (PtpContainer.ipDataTransactionId(packet) != expected) continue
+                    chunks.add(PtpContainer.parseIpDataPayload(packet))
+                }
                 else -> continue
             }
         }
