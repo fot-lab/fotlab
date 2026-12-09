@@ -9,7 +9,6 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
@@ -116,61 +115,38 @@ class PtpSession(
     }
 
     /**
-     * Open the session, with the one recovery PIMA 15740 itself provides for "already open".
+     * Open the session, treating `SessionAlreadyOpen` as the state it names.
      *
-     * `SessionAlreadyOpen (0x201E)` is not a verdict to hand to the user: the standard says a
-     * session is open for this initiator and that another one cannot be opened until it is
-     * closed. The compliant way out is therefore CloseSession (0x1003) and a fresh
-     * OpenSession — nothing invented, both are standard operations, and the retry happens at a
-     * transaction boundary like any other command.
+     * PIMA 15740 (§9.2.1, §10.5.2): the Initiator assigns a non-zero `SessionID` as the
+     * OpenSession parameter, and a responder that already has a session answers
+     * `SessionAlreadyOpen (0x201E)` with the existing SessionID in the response parameter
+     * (`FOTLAB-SURVEY-000003.md:301`). The goal state — an open session — therefore already
+     * holds. PTP/IP contradicts nothing here: its packets carry no SessionID at all, the two
+     * TCP connections plus the Connection Number are what identify the session
+     * (`FOTLAB-SURVEY-000003.md:51,458`), so there is no id to reconcile on the wire.
      *
-     * `DeviceBusy (0x2019)` is handled differently on purpose: it says the responder is
-     * occupied, not that a session exists, so there is nothing to close — sending CloseSession
-     * there would only earn `SessionNotOpen (0x2003)`. We simply ask again after a pause.
+     * The standard defines **no** "is a session open?" operation, and none is needed: asking
+     * would be an invented command on a connection a vendor may police (Canon in particular
+     * refuses what it does not expect). The handshake stays exactly the sequence we have
+     * already validated on hardware — INIT, event INIT, GetDeviceInfo, OpenSession — and the
+     * only change is reading 0x201E as "already there" instead of "failed". Every other
+     * refusal keeps its code, its parameters and its status as a hard failure.
      *
-     * PTP/IP fixes no client-side retry cadence or budget; the 300 ms pause and the
-     * [MAX_OPEN_SESSION_ATTEMPTS] bound are ours, chosen so a slow responder gets a moment to
-     * settle while the user is not left waiting on an open-ended loop. Past the bound the
-     * refusal goes out unchanged, code and parameters intact, so the UI can still say which
-     * refusal it was.
+     * `DeviceBusy (0x2019)` is deliberately **not** retried here: the standard's advice for a
+     * responder out of connections is to release the PTP connection and retry later
+     * (`:363`), i.e. a new connection — not more traffic on this one.
      */
     private suspend fun openSessionLocked() {
-        var attempt = 0
-        while (true) {
-            attempt++
-            val opened = callLocked(
-                PtpOpcode.OPEN_SESSION,
-                intArrayOf(sessionId),
-                null,
-                false,
-                false,
-                allowErrorResponse = true,
-            )
-            val code = opened.responseCode
-            if (code == PtpOpcode.Response.OK) return
-            val budgetLeft = attempt < MAX_OPEN_SESSION_ATTEMPTS
-            when {
-                code == PtpOpcode.Response.SESSION_ALREADY_OPEN && budgetLeft -> {
-                    // Release the responder-side session; a refusal here is not fatal, the
-                    // OpenSession below is the real test.
-                    closeSessionQuietly()
-                    delay(OPEN_SESSION_RETRY_DELAY_MS)
-                }
-                code == PtpOpcode.Response.DEVICE_BUSY && budgetLeft -> {
-                    delay(OPEN_SESSION_RETRY_DELAY_MS)
-                }
-                else -> checkResponse(PtpOpcode.OPEN_SESSION, code, opened.params)
-            }
-        }
-    }
-
-    /** Close the responder-side session, ignoring every outcome. */
-    private suspend fun closeSessionQuietly() {
-        runCatching {
-            val tid = nextTransactionId()
-            link(declareFailure = false) { transport.transact(tid, PtpOpcode.CLOSE_SESSION) }
-        }
-        Unit
+        val opened = callLocked(
+            PtpOpcode.OPEN_SESSION,
+            intArrayOf(sessionId),
+            null,
+            false,
+            false,
+            allowErrorResponse = true,
+        )
+        if (opened.responseCode == PtpOpcode.Response.SESSION_ALREADY_OPEN) return
+        checkResponse(PtpOpcode.OPEN_SESSION, opened.responseCode, opened.params)
     }
 
     suspend fun execute(
@@ -248,8 +224,7 @@ class PtpSession(
         allowErrorResponse: Boolean = false,
     ): PtpTransactionResult {
         if (ensureSession && !sessionOpen) {
-            val opened = callLocked(PtpOpcode.OPEN_SESSION, intArrayOf(sessionId), null, false, false)
-            checkResponse(PtpOpcode.OPEN_SESSION, opened.responseCode, opened.params)
+            openSessionLocked()
             sessionOpen = true
         }
         val tid = nextTransactionId()
@@ -305,14 +280,6 @@ class PtpSession(
         )
         if (declareFailure) declareLinkDead(wrapped)
         throw wrapped
-    }
-
-    private companion object {
-        /** OpenSession attempts a "session already open" answer earns, first one included. */
-        const val MAX_OPEN_SESSION_ATTEMPTS: Int = 3
-
-        /** Pause after CloseSession before asking again — the responder needs it to settle. */
-        const val OPEN_SESSION_RETRY_DELAY_MS: Long = 300L
     }
 }
 
