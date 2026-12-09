@@ -124,6 +124,27 @@ internal fun CameraScreenFunBar(
     // The bar itself is the shared `filebrowser.ListingFunBar`; what lives here is the camera's
     // assembly of it from the current phase. The queue has its own face: no layout switch, no
     // refresh (neither means anything there), and once rows are picked, cancel / retry / delete.
+    // The queue's own two states: a selected row can be held back, and a held-back row can be put
+    // back into the queue. Read as values (not inside a `buildList` lambda) so the localised
+    // strings are resolved in composition.
+    val queueOverflow = if (queueMode) {
+        listOf(
+            ListingMenuAction(
+                id = "queue_pause",
+                label = stringResource(id = R.string.camera_queue_action_pause),
+                icon = Icons.Filled.Pause,
+                onClick = onPauseSelected,
+            ),
+            ListingMenuAction(
+                id = "queue_resume",
+                label = stringResource(id = R.string.camera_queue_action_resume),
+                icon = Icons.Filled.PlayArrow,
+                onClick = onResumeSelected,
+            ),
+        )
+    } else {
+        emptyList()
+    }
     val model = ListingFunBarModel(
         actions = when {
             queueMode -> if (queueSelectionActive) {
@@ -174,27 +195,6 @@ internal fun CameraScreenFunBar(
                 ),
             )
         },
-        // The queue's own two states: a selected row can be held back, and a held-back row can be put
-        // back into the queue. Read as values (not inside a `buildList` lambda) so the localised
-        // strings are resolved in composition.
-        val queueOverflow = if (queueMode) {
-            listOf(
-                ListingMenuAction(
-                    id = "queue_pause",
-                    label = stringResource(id = R.string.camera_queue_action_pause),
-                    icon = Icons.Filled.Pause,
-                    onClick = onPauseSelected,
-                ),
-                ListingMenuAction(
-                    id = "queue_resume",
-                    label = stringResource(id = R.string.camera_queue_action_resume),
-                    icon = Icons.Filled.PlayArrow,
-                    onClick = onResumeSelected,
-                ),
-            )
-        } else {
-            emptyList()
-        }
         overflow = listOf(
             ListingMenuAction(
                 id = "select_all",
