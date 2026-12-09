@@ -60,12 +60,17 @@
                                 │
 ② IFD1 全量条目：0x0201/0x0202 ──┼─> 候选集合 ─> 校验 ─> 排序 ─> 一段 JPEG 原字节
                                 │
-③ Sony MakerNote：0x927C → 0xB028 → 0x0088/0x0089 ──┘
+③ Sony MakerNote（仅 ARW 家族）──┘
+   0x927C → 0xB028 → 0x0088/0x0089
 
-①②③ 全部落空 ──> OPERATION_NOT_SUPPORTED (0x2005)
+①②③ 全部落空（JPG 只有 ①②）──> OPERATION_NOT_SUPPORTED (0x2005)
 ```
 
 **所有偏移都相对 base**。这是"一份实现服务两种容器"的关键：`readAt()` 只在最后一跳加上 base，IFD 读取、指针校验、候选范围检查全在相对坐标里做。代价是一处诚实声明 —— 若某机型的 MakerNote 把缩略图偏移写成**文件绝对偏移**，在 base≠0 的容器（JPG）里它会偏 base 个字节，于是首三字节不是 `FF D8 FF`，被校验丢弃。宁可漏一张，也不产出错字节。
+
+**容器画像（`ContainerProfile`）**：每个容器只回答两件事 —— `locate()`（TIFF 头在哪）和 `makerNote()`（第 2 层的 ③ 是否适用）。ARW 答「0 / 开」，JPG 答「Exif APP1 内那段 TIFF 的头 / 关」。`walk()` 在进入 ③ 之前查这个开关；关闭时连 `0x8769 → ExifIFD` 的间接跳转都不做 —— JPG 不为一条它永远不会用的路径付任何 IO（不读 ExifIFD、不读 ≤64 KB MakerNote、不做三基址探测、不做字节序翻转重试）。
+
+**为什么 JPG 关掉 ③**：① 结构上，`0xB028` 是 ARW 家族的私有子 IFD，JPEG 的缩略图来源就是 Exif 1st IFD，两条路径重复的概率远高于互补；② 代价上，`GetObjectInfo` 是逐对象调用，白读 64 KB 在列目录场景是纯浪费；③ 正确性上，JPEG 里任何"文件绝对偏移"语义的指针都不可能对（见上一段）。这是**决策而非结构不可能**：若真机样本显示某机型只在 `0xB028` 放缩略图，把 `makerNote()` 改成 `true` 即可，ladder 一行都不用动。
 
 **快路与阶梯是两条独立路径，不是"阶梯的前两段"**：快路自带一次精简探测（只碰 IFD0 的计数与尾指针，不碰它的条目数组），命中就 `return`，根本不会进入阶梯；未命中则由阶梯从头完整扫描，**IFD0 与 IFD1 在阶梯里都是全量扫描，没有被短路或降级**——IFD1 那个候选依旧进候选集合、依旧参与校验与排序。所以快路只影响"什么时候提前结束"，不影响"最终能选出什么"。
 
@@ -206,9 +211,10 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | P08 | IFD0 扫描完成 | DEBUG | `IFD0 N entries, M thumbnail pointer(s)` | 确认目录被正确遍历 |
 | P09 | IFD1 链指针不可读 | INFO | `IFD1 chain pointer N unreadable` | 声明了 next-IFD 但指不到 |
 | P10 | IFD1 扫描完成 | DEBUG | `IFD1 N entries, M thumbnail pointer(s)` | 同上 |
-| P11 | IFD0/IFD1 无 `0x0201` | INFO | `no 0x0201/0x0202 in IFD0/IFD1` | 阶梯①失败，进入③ |
+| P11 | IFD0/IFD1 无 `0x0201` | INFO | `no 0x0201/0x0202 in IFD0/IFD1` | 阶梯①失败，进入③（ARW）或直接结束（JPG） |
 | P12 | ExifIFD 不可读 | INFO | `ExifIFD at N unreadable` | MakerNote 找不到的直接原因 |
-| P13 | 无 MakerNote 标签 | DEBUG | `no MakerNote (0x927C) to scan` | 文件没有 MakerNote |
+| P13 | 无 MakerNote 标签（**仅 ARW**） | DEBUG | `no MakerNote (0x927C) to scan` | 文件没有 MakerNote |
+| P13a | MakerNote 阶段按画像关闭（JPG） | DEBUG | `MakerNote stage off for this container — IFD candidates only` | 区分"画像关的"与"文件缺 MakerNote"，两者成因完全不同 |
 | P14 | MakerNote 越界 / 不可读 | INFO | `MakerNote offset N outside file, skipped` / `MakerNote unreadable at N` | 同上 |
 | P15 | MakerNote 头识别 | DEBUG | `MakerNote header=SONY DSC len=N` | 确认头格式（`bare` 表示无文本头） |
 | P16 | 无 `0xB028` | INFO | `MakerNote has no 0xB028 sub-IFD pointer` | 阶梯③失败 |
@@ -243,9 +249,9 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | `thumbnail/ThumbnailFacts.java` | ObjectInfo 用的"事实"值对象：formatCode / byteSize / width / height / present / detail（**不带字节**） | 数据 |
 | `thumbnail/ThumbnailResult.java` | 结果值对象：status / jpeg / width / height / dimsFromSof / source / detail | 数据 |
 | `thumbnail/JpegSofParser.java` | `looksLikeJpeg(byte[])`、`readSize(byte[])` —— 纯字节算术 | 工具 |
-| `thumbnail/TiffThumbnailReader.java` | **机制（容器无关）**：`open()`（16 B 头 + base）、`ifd1Pointer()`（2 B 计数 + 4 B next）、`fastIfd1()`（独立快路）、`walk()`（完整阶梯）、`select()`（校验与排序）、`readIfd()`/`scanMakerNote()`；对外的 `probe()` / `read()` 以「`BaseLocator` + File」为参数，全部偏移相对 base | 机制 |
-| `thumbnail/ArwThumbnailExtractor.java` | ARW/SR2 适配层：`BaseLocator` 恒返回 0，其余全部转交 `TiffThumbnailReader` | 入口（ARW） |
-| `thumbnail/JpegThumbnailExtractor.java` | JPG 适配层：SOI → APPn 段链 → Exif APP1，取 TIFF base 后转交 `TiffThumbnailReader` | 入口（JPG） |
+| `thumbnail/TiffThumbnailReader.java` | **机制（容器无关）**：`ContainerProfile`（`locate` + `makerNote`）、`open()`（16 B 头 + base）、`ifd1Pointer()`（2 B 计数 + 4 B next）、`fastIfd1()`（独立快路）、`walk()`（完整阶梯，第 ③ 段按画像开关）、`select()`（校验与排序）、`readIfd()`/`scanMakerNote()`；对外的 `probe()` / `read()` 以「`ContainerProfile` + File」为参数，全部偏移相对 base | 机制 |
+| `thumbnail/ArwThumbnailExtractor.java` | ARW/SR2 适配层：`locate` 恒返回 0、`makerNote` 恒返回 true，其余全部转交 `TiffThumbnailReader` | 入口（ARW） |
+| `thumbnail/JpegThumbnailExtractor.java` | JPG 适配层：`locate` = SOI → APPn 段链 → Exif APP1 取 TIFF base；`makerNote` = false（第 ③ 段关闭） | 入口（JPG） |
 | `thumbnail/ThumbnailProvider.java` | 格式分类（唯一来源）、阈值日志、计时、`facts()` 缓存；**PTP 栈唯一需要知道的类** | 入口 |
 
 分层意图：`ThumbnailProvider` 放**策略**（什么格式给不给、什么尺寸记什么级别），`TiffThumbnailReader` 放**机制**（怎么从 TIFF 里挖出字节），两个 `*Extractor` 只回答"这个容器的 TIFF 从哪开始"。策略变更不需要动解析器，新增容器也不需要动解析器 —— 只加一个 `BaseLocator`。
@@ -305,7 +311,7 @@ IFD0 尾部 4 字节是 next-IFD 指针，指向 IFD1。同一套 `0x0201/0x0202
 | 快路命中（IFD1 160×120） | 16 B 头 + 2 B 计数 + 4 B next + IFD1 条目 + 1 次 ≤16 KB | **IFD0 条目数组不读、ExifIFD 不读、MakerNote 不读**；`probe` 与 `read` 共用此结果 |
 | 快路未命中 | 上述 + 完整阶梯 | 只多一次 16 B 头与 IFD1 条目读，可忽略 |
 | 元数据读 | 每次 2–4 次 `readFully`，各 16 B–6 KB | TIFF 头、IFD0、IFD1、ExifIFD |
-| MakerNote 读 | 1 次，≤ 64 KB | 上限由 `MAX_MAKER_NOTE_BYTES` 截断 |
+| MakerNote 读 | 1 次，≤ 64 KB | 上限由 `MAX_MAKER_NOTE_BYTES` 截断；**仅 ARW**，JPG 的 `makerNote()` 为关，此读为 0 |
 | `probe()` 候选读 | 每候选 ≤ 16 KB（不读负载） | `SOF_PROBE_BYTES`；只取 magic + SOF |
 | `read()` 候选读 | 每候选 ≤ 16 KB 头部 + 选中者一次 ≤ 2 MB | 实际缩略图通常 5–50 KB |
 | 峰值堆（`read`） | 一份被选中候选的 `byte[]` | 不加载原图、不解码像素、不建 Bitmap |
@@ -362,3 +368,4 @@ G1–G4、G7–G8 可在 PC 上对样本目录离线跑（提取器只依赖 `ja
 - 2026-12-08: **新增第 0 层格式路由与第 1 层 IFD1 快路（性能）**。原实现每次 ARW 都走完整阶梯：TIFF 头 + IFD0 + IFD1 + ExifIFD + MakerNote(≤64 KB) + 每候选头部读，对逐对象的 `GetObjectInfo` 偏重。改为：① 尾缀优先（`.jpg`/`.jpeg` 与其它格式直接返回，不开文件；`.arw`/`.sr2` 才进入）；② ARW 先只看 IFD1 的 `0x0201/0x0202`，读 ≤16 KB 头，SOF 恰为 160×120（DCF *preferred*，非强制）即命中并**立刻返回**——MakerNote 不读、其它候选不探测；③ 只有 IFD1 缺失、无 SOF、或尺寸不是 160×120 时才落回完整阶梯，且该候选仍在排序集合里。`probe()` 与 `read()` 共用同一个 `walk.fastCand`，size 一致性不变。新增 P34/P35 探针（均 DEBUG，避免刷屏）。
 - 2026-12-08: **快路改为独立路径，不再是阶梯的一段；阶梯恢复为未裁剪的完整扫描**。上一版把快路嵌在 `walk()` 的 IFD1 之后（先 `scanIfd(ifd0)` 全量扫、再判 160×120 提前 `return`），导致"命中"与"完整扫描"语义纠缠、且延迟返回仍需读 IFD0 条目数组。改为：① 新增 `openTiff()` 只解析 16 B 头（字节序 / magic / IFD0 偏移），由快路与阶梯共用，头只读一次；② 新增 `ifd1Pointer()`，只读 IFD0 的 2 B 条目计数与尾部 4 B next 指针——TIFF 没有 IFD1 的固定偏移，这两处是定位 IFD1 的最小代价，IFD0 的条目数组与标签扫描因此完全移出快路；③ 新增独立入口 `fastIfd1()`，命中直接返回 `Candidate`，`read()`/`probe()` 在进入阶梯前调用它，二者共用同一结果以保证 size 一致；④ `walk()` 签名改为接收 `TiffHeader`，内部仍是"IFD0 全量扫描 → IFD1 全量扫描 → ExifIFD → MakerNote"，`Walk.fastCand`/`tryFastIfd1` 删除。口径明确为：快路只决定"何时提前结束"，不改变"最终能选出什么"。
 - 2026-12-09: **JPG 接入真实动作，与 ARW 共用同一套「快路 + ladder」；机制抽成独立文件**。① 容器无关化：新增 `thumbnail/TiffThumbnailReader.java`，把 `openTiff`/`ifd1Pointer`/`fastIfd1`/`walk`/`select`/`readIfd`/`scanMakerNote` 全部迁入，所有偏移改为**相对 TIFF base**；`read()`/`probe()` 以 `BaseLocator` 为参数，文件打开/关闭/异常兜底也收敛到一处。② 新增 `thumbnail/JpegThumbnailExtractor.java`：SOI → APPn 段链（遇 SOS/EOI 即止，跳过 XMP 等非 Exif APP1）找到 `Exif\0\0` 之后的 TIFF 头得 base，再交给共享读取器 —— JPG 的提取逻辑不是第二份实现。③ `ArwThumbnailExtractor` 收成薄适配层（base 恒 0）。④ 策略改判：`ThumbnailProvider` 不再对 JPEG 直接 `0x2005` / `NONE`，`getThumbnail()` 与 `facts()` 共用同一个 `classify()`，JPG 与 ARW 一样先快路后 ladder，`ThumbCompressedSize` 报真实值。⑤ `ThumbnailResult.UNSUPPORTED_JPEG` 删除（语义已不存在）。⑥ 探针：P01 改为「Exif APP1 定位成功」，新增 P04a（无 Exif APP1 的三种成因），P30/P31/P32/P34/P35 口径改为覆盖两种容器；新增待实测 G7/G8。**未验证项**：仓内仍无 Sony 实拍 JPG 样本，P01/P34 的真实出现率与 APP1 内字节序未经实测；JPG 的 MakerNote 若写文件绝对偏移会被 base 错开、由 `FF D8 FF` 校验丢弃（漏一张，不出错字节）。
+- 2026-12-09: **JPG 关掉 MakerNote 阶段（第 ③ 段）**。把「容器只知道自己在哪」升级为「容器画像」：`BaseLocator` → `ContainerProfile`，每个容器答两件事 —— `locate()`（TIFF 头在哪）与 `makerNote()`（第 ③ 段是否适用）。ARW 答「0 / 开」，JPG 答「APP1 内 TIFF 头 / 关」；`walk()` 在 ③ 之前查开关，关闭时连 `0x8769 → ExifIFD` 的跳转都不做。理由三条：`0xB028` 是 ARW 家族结构、逐对象白读 64 KB 不划算、文件绝对偏移语义在 APP1 里本就不可能对。口径与"决策而非结构不可能"的说明见 §3；新增探针 P13a（`MakerNote stage off for this container`）以区分"画像关的"与"文件缺 MakerNote"；§9 预算表标注 MakerNote 读仅 ARW。此前 B7.4 风险 1（绝对偏移错位）在 JPG 上因此不再发生 —— 那一段代码根本不执行。

@@ -18,7 +18,7 @@ import io.github.fotlab.pmca.server.ServerLog;
  * holds a complete TIFF structure, and every offset inside that structure is
  * measured from the TIFF header <em>inside the segment</em>. Both read the same
  * way once the base is a parameter; the two file families differ only in how
- * they find it, which is what {@link BaseLocator} isolates
+ * they find it, which is what {@link ContainerProfile} isolates
  * ({@link ArwThumbnailExtractor}: always 0; {@link JpegThumbnailExtractor}: walk
  * the APPn chain).
  *
@@ -31,11 +31,11 @@ import io.github.fotlab.pmca.server.ServerLog;
  *
  * <h3>Two entry points, one selection</h3>
  * <ul>
- *   <li>{@link #probe(File, BaseLocator, ServerLog)} answers "is there a
+ *   <li>{@link #probe(File, ContainerProfile, ServerLog)} answers "is there a
  *       thumbnail, how big, which size" — what {@code GetObjectInfo} needs; it
  *       never loads the JPEG payload itself.</li>
- *   <li>{@link #read(File, BaseLocator, ServerLog)} answers with the JPEG bytes,
- *       for {@code GetThumb}.</li>
+ *   <li>{@link #read(File, ContainerProfile, ServerLog)} answers with the JPEG
+ *       bytes, for {@code GetThumb}.</li>
  * </ul>
  * Both run the identical fast path + ladder + ranking, so the size reported in
  * {@code ObjectInfo.ThumbCompressedSize} is exactly the number of bytes
@@ -46,7 +46,8 @@ import io.github.fotlab.pmca.server.ServerLog;
  * tail pointer — never IFD0's entry array — then IFD1's {@code 0x0201}/{@code
  * 0x0202} and one ≤16 KB head. A hit returns immediately. A miss does
  * <em>not</em> shorten the ladder: the ladder re-reads IFD0 in full, then IFD1,
- * then ExifIFD and MakerNote, and ranks every candidate it finds.
+ * then — for the ARW family only — ExifIFD and MakerNote, and ranks every
+ * candidate it finds.
  *
  * <p>All reads are small {@code RandomAccessFile} seeks — the whole file is
  * never loaded, and the pixel data is never touched.
@@ -91,19 +92,46 @@ final class TiffThumbnailReader {
     private static final int TAG_SONY_THUMB_LENGTH = 0x0089;
 
     /**
-     * Where one file family keeps its TIFF header.
+     * What one file family looks like to this reader — the <em>only</em> thing a
+     * container has to answer.
      *
-     * <p>This is the <em>only</em> thing a container has to answer: ARW returns 0,
-     * JPEG walks its marker chain and returns the APP1 segment's TIFF offset.
-     * Everything downstream is shared.
+     * <p>Two questions, deliberately kept together so a new container cannot
+     * answer one and forget the other:
+     * <ul>
+     *   <li>{@link #locate}: where the TIFF header sits (ARW: 0; JPEG: inside the
+     *       Exif APP1 segment).</li>
+     *   <li>{@link #makerNote}: whether the Sony MakerNote stage of the ladder
+     *       applies at all (ARW: yes; JPEG: no, see below).</li>
+     * </ul>
      */
-    interface BaseLocator {
+    interface ContainerProfile {
         /**
          * @return absolute file offset of the TIFF header, or a negative value when
          *         this file has no TIFF structure of the expected shape
          */
         long locate(RandomAccessFile raf, long fileLen, ServerLog log, String name)
                 throws IOException;
+
+        /**
+         * Whether {@code walk()} should run the {@code 0x927C → 0xB028 →
+         * 0x0088/0x0089} stage for this family.
+         *
+         * <p>ARW answers true: that route is an ARW-family structure and it is one
+         * of the two places a thumbnail pointer lives there.
+         *
+         * <p>JPEG answers false, for two reasons that both point the same way.
+         * First, cost: the stage reads up to 64 KB of MakerNote per object, and
+         * {@code GetObjectInfo} runs per object, so paying it on every JPEG for a
+         * route that the Exif 1st IFD already covers is the wrong trade. Second,
+         * correctness: a MakerNote pointer written as a file-absolute offset is
+         * meaningless inside an APP1 segment, where every offset is relative to the
+         * segment's TIFF header — honouring it would read the wrong bytes.
+         *
+         * <p>This is a decision, not a structural impossibility: if a real Sony JPEG
+         * turns out to carry its only thumbnail behind {@code 0xB028}, flip this to
+         * true for that sample and re-rank. Nothing else has to change.
+         */
+        boolean makerNote();
     }
 
     private final RandomAccessFile raf;
@@ -127,18 +155,18 @@ final class TiffThumbnailReader {
      * {@code GetThumb}.
      *
      * @param file    container file (must be readable)
-     * @param locator where this file family keeps its TIFF header
+     * @param profile what this file family looks like
      * @param log     SystemLog sink; null is tolerated
      * @return {@link ThumbnailResult#OK} with JPEG bytes, or a failure status
      */
-    static ThumbnailResult read(File file, BaseLocator locator, ServerLog log) {
+    static ThumbnailResult read(File file, ContainerProfile profile, ServerLog log) {
         RandomAccessFile raf = null;
         String name = (file == null) ? "?" : file.getName();
         try {
             raf = new RandomAccessFile(file, "r");
             long fileLen = raf.length();
 
-            Container c = open(raf, locator, fileLen, log, name);
+            Container c = open(raf, profile, fileLen, log, name);
             if (!c.ok()) {
                 return ThumbnailResult.fail(ThumbnailResult.IO_ERROR, c.failDetail);
             }
@@ -165,14 +193,14 @@ final class TiffThumbnailReader {
      * at most one 16 KB read per candidate, so listing a folder stays affordable.
      * Never throws: a failure is reported as {@link ThumbnailFacts#absent(String)}.
      */
-    static ThumbnailFacts probe(File file, BaseLocator locator, ServerLog log) {
+    static ThumbnailFacts probe(File file, ContainerProfile profile, ServerLog log) {
         RandomAccessFile raf = null;
         String name = (file == null) ? "?" : file.getName();
         try {
             raf = new RandomAccessFile(file, "r");
             long fileLen = raf.length();
 
-            Container c = open(raf, locator, fileLen, log, name);
+            Container c = open(raf, profile, fileLen, log, name);
             if (!c.ok()) {
                 return ThumbnailFacts.absent("io-error: " + c.failDetail);
             }
@@ -206,18 +234,21 @@ final class TiffThumbnailReader {
         boolean le;
         long ifd0;
         long fileLen;
+        /** Whether the ladder's MakerNote stage applies to this family. */
+        boolean makerNote;
         /** Non-null → the file is not a usable TIFF structure at this base. */
         String failDetail;
 
         boolean ok() { return failDetail == null; }
     }
 
-    private static Container open(RandomAccessFile raf, BaseLocator locator, long fileLen,
+    private static Container open(RandomAccessFile raf, ContainerProfile profile, long fileLen,
                                   ServerLog log, String name) throws IOException {
         Container c = new Container();
         c.fileLen = fileLen;
+        c.makerNote = profile.makerNote();
 
-        long base = locator.locate(raf, fileLen, log, name);
+        long base = profile.locate(raf, fileLen, log, name);
         if (base < 0) {
             c.failDetail = "no TIFF header";
             return c;
@@ -472,7 +503,16 @@ final class TiffThumbnailReader {
             info(name + ": no 0x0201/0x0202 in IFD0/IFD1");
         }
 
-        // ---- Source 2: Sony MakerNote ------------------------------------
+        // ---- Source 2: Sony MakerNote (ARW family only) -------------------
+        // The switch is per container, not per file: see ContainerProfile.makerNote().
+        // When it is off, the 0x927C indirection is not followed either — a JPEG pays
+        // nothing at all for a route it will never use (no ExifIFD read, no 64 KB
+        // MakerNote read, no three-base probing).
+        if (!c.makerNote) {
+            debug(name + ": MakerNote stage off for this container — IFD candidates only");
+            return out;
+        }
+
         // 0x927C lives in the ExifIFD, which IFD0 pointed at via 0x8769.
         if (state.exifIfd > 0 && state.makerNoteOffset <= 0) {
             Ifd exif = readIfd(state.exifIfd, le);

@@ -32,14 +32,21 @@ import io.github.fotlab.pmca.server.ServerLog;
 public final class ArwThumbnailExtractor {
 
     /**
-     * A TIFF-based raw file: the TIFF header starts at file offset 0, so there is
-     * nothing to search for.
+     * An ARW/SR2 file: the TIFF header starts at file offset 0 (nothing to search
+     * for), and the Sony MakerNote {@code 0xB028} stage applies — it is an
+     * ARW-family structure and one of the two places a thumbnail pointer lives
+     * there.
      */
-    private static final TiffThumbnailReader.BaseLocator HEADER_AT_ZERO =
-            new TiffThumbnailReader.BaseLocator() {
+    private static final TiffThumbnailReader.ContainerProfile ARW_PROFILE =
+            new TiffThumbnailReader.ContainerProfile() {
                 @Override
                 public long locate(RandomAccessFile raf, long fileLen, ServerLog log, String name) {
                     return 0L;
+                }
+
+                @Override
+                public boolean makerNote() {
+                    return true;
                 }
             };
 
@@ -54,7 +61,7 @@ public final class ArwThumbnailExtractor {
      * @return {@link ThumbnailResult#OK} with JPEG bytes, or a failure status
      */
     public static ThumbnailResult read(File file, ServerLog log) {
-        return TiffThumbnailReader.read(file, HEADER_AT_ZERO, log);
+        return TiffThumbnailReader.read(file, ARW_PROFILE, log);
     }
 
     /**
@@ -64,6 +71,6 @@ public final class ArwThumbnailExtractor {
      * @return never null; a probe failure is {@link ThumbnailFacts#absent(String)}
      */
     public static ThumbnailFacts probe(File file, ServerLog log) {
-        return TiffThumbnailReader.probe(file, HEADER_AT_ZERO, log);
+        return TiffThumbnailReader.probe(file, ARW_PROFILE, log);
     }
 }

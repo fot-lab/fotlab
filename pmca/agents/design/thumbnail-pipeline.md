@@ -93,7 +93,7 @@ Exif 对缩略图的规定是**可选**（"It is optional to record thumbnails b
 |---|---|---|
 | IFD0 | `0x0201` JPEGInterchangeFormat（偏移）/ `0x0202` Length | 缩略图，尺寸逐机型不同 |
 | IFD1（IFD0 的 next-IFD） | 同上 | 同上或略大 |
-| ExifIFD → MakerNote `0xB028` | `0x0088` / `0x0089` | 另一处缩略图指针（见 `getthumb-ladder.md` §3.3） |
+| ExifIFD → MakerNote `0xB028` | `0x0088` / `0x0089` | 另一处缩略图指针（见 `getthumb-ladder.md` §3.3）—— **仅 ARW**，JPG 的这一段按容器画像关闭 |
 | SubIFD（IFD0 的 `0x014A` 指向） | 同上 | 大预览，**本链路不使用** |
 
 上表对 ARW 与 JPG 同样成立 —— JPG 的这四层都在 Exif APP1 段内的那段 TIFF 里，只是所有偏移相对那段 TIFF 的头，而不是相对文件头。**尺寸一栏不再给"典型值"**：三处位置都可能命中，实际尺寸必须从选中那张 JPEG 的 SOF 段读取。
@@ -131,7 +131,7 @@ Exif 对缩略图的规定是**可选**（"It is optional to record thumbnails b
 | `thumbnail/JpegSofParser.java` | `looksLikeJpeg`、`readSize` —— 从 SOF 段读宽高，不解码 |
 | `thumbnail/TiffThumbnailReader.java` | **机制（容器无关）**：IFD0 → IFD1 → MakerNote 的指针收集、候选校验与排序、`probe()`/`read()`；偏移一律相对传入的 TIFF base |
 | `thumbnail/ArwThumbnailExtractor.java` | ARW/SR2 适配层：base 恒 0 |
-| `thumbnail/JpegThumbnailExtractor.java` | JPG 适配层：SOI → APPn 段链定位 Exif APP1，取 TIFF base |
+| `thumbnail/JpegThumbnailExtractor.java` | JPG 适配层：SOI → APPn 段链定位 Exif APP1，取 TIFF base；`makerNote()` 返回 false（ladder 第 ③ 段对 JPG 关闭） |
 | `thumbnail/ThumbnailProvider.java` | 格式分类（唯一来源）、阈值日志、计时、`facts()` + 缓存；PTP 栈唯一入口 |
 
 策略与机制分开：`ThumbnailProvider` 决定"给不给、怎么记日志"，`TiffThumbnailReader` 决定"怎么从 TIFF 里挖字节"，两个 `*Extractor` 只回答"这个容器的 TIFF 从哪开始"。
@@ -151,7 +151,7 @@ Exif 对缩略图的规定是**可选**（"It is optional to record thumbnails b
        └─ 完整阶梯（未裁剪）
             ├─ ① IFD0 0x0201/0x0202
             ├─ ② IFD1（next-IFD）
-            ├─ ③ ExifIFD → MakerNote 0xB028 → 0x0088/0x0089
+            ├─ ③ ExifIFD → MakerNote 0xB028 → 0x0088/0x0089（仅 ARW，JPG 跳过）
             │
             ├─ 候选集合 ─> 校验（长度/范围/FFD8FF/SOF）
             │             └─> 排序：有 SOF 优先 → 长边最短 → 阶梯顺序
@@ -280,3 +280,4 @@ T1 是唯一能验证提取器正确性的手段，值得在调试分支保留�
 - 2026-12-08: **加入第 0 层格式路由与 IFD1 快路（性能）**。① 尾缀优先判定，`.jpg`/`.jpeg` 与其它格式直接返回，不打开文件；② ARW 先只看 IFD1，SOF 恰为 160×120（DCF *preferred*，非强制）即命中并立即返回，不读 MakerNote、不探测其它候选；③ 缺失/无 SOF/尺寸不符才落回完整阶梯。§6.2 补一段说明，细节见 `getthumb-ladder.md` §3。
 - 2026-12-08: **快路改为独立路径**。上一版把快路嵌在阶梯内部（先全量扫 IFD0 再判 160×120 提前返回），语义纠缠且仍需读 IFD0 条目数组。改为独立 `fastIfd1()`：只读 16 B 头 + IFD0 的 2 B 计数 + 4 B next 指针 + IFD1 + ≤16 KB 头部；阶梯保持未裁剪，IFD0/IFD1 都全量扫描。§6.2 说明同步更新。
 - 2026-12-09: **JPG 从"策略拒绝"改为"取 Exif 自带缩略图"，与 ARW 共用同一内核**。① §3 的单输入结论作废，改为两种容器共用「IFD1 快路 + ladder」；② §4 重写：拒绝的理由（解码 + 重编码）只对自造缩略图成立，对取文件自带的那张不成立，而报 0 会让 initiator 退化成拉整图；③ 新增 `thumbnail/TiffThumbnailReader.java`（机制，偏移相对 TIFF base）、`thumbnail/JpegThumbnailExtractor.java`（SOI → APPn → Exif APP1 → base），`ArwThumbnailExtractor` 收成 base=0 的薄适配层；④ §6.1/§6.2/§6.3、§9 失败面、§11 表格口径同步为双容器；⑤ `ThumbnailResult.UNSUPPORTED_JPEG` 删除。**未验证**：仓内无 Sony 实拍 JPG 样本，APP1 是否存在及其字节序未经实测（见 `getthumb-ladder.md` §11 G7/G8）。
+- 2026-12-09: **JPG 关闭 ladder 的 MakerNote 段**。`BaseLocator` 升级为 `ContainerProfile`（`locate` + `makerNote`）：ARW 开、JPG 关。`walk()` 关闭时连 `0x8769 → ExifIFD` 的间接跳转都不做，因此 JPG 不再为一个几乎不会命中的路径付 ≤64 KB 读，也彻底避开"文件绝对偏移在 APP1 里不可能正确"这一问题。§5.1／§6.1／§6.2 口径同步；理由见 `getthumb-ladder.md` §3。

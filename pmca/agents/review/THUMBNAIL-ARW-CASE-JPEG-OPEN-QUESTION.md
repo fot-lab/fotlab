@@ -241,9 +241,9 @@ DCF 自述的强制范围也是"形态"而非"存在"："DCF, in stipulating as 
 
 | 文件 | 角色 |
 | --- | --- |
-| `thumbnail/TiffThumbnailReader.java`（新增） | **机制，容器无关**：`open()`（16 B 头 + base）、`ifd1Pointer()`、`fastIfd1()`、`walk()`、`select()`、`readIfd()`、`scanMakerNote()`；`read()`/`probe()` 以 `BaseLocator` 为参数；所有偏移**相对 TIFF base** |
-| `thumbnail/JpegThumbnailExtractor.java`（新增） | JPG 适配层：SOI → APPn 段链（遇 SOS/EOI 即止；跳过 XMP/ICC 等非 Exif APP1）→ 读 `"Exif\0\0"` 后得 base |
-| `thumbnail/ArwThumbnailExtractor.java`（收薄） | ARW/SR2 适配层：`BaseLocator` 恒返回 0 |
+| `thumbnail/TiffThumbnailReader.java`（新增） | **机制，容器无关**：`ContainerProfile`（`locate` + `makerNote`）、`open()`（16 B 头 + base）、`ifd1Pointer()`、`fastIfd1()`、`walk()`、`select()`、`readIfd()`、`scanMakerNote()`；`read()`/`probe()` 以 `ContainerProfile` 为参数；所有偏移**相对 TIFF base** |
+| `thumbnail/JpegThumbnailExtractor.java`（新增） | JPG 适配层：`locate` = SOI → APPn 段链（遇 SOS/EOI 即止；跳过 XMP/ICC 等非 Exif APP1）→ 读 `"Exif\0\0"` 后得 base；`makerNote` = **false** |
+| `thumbnail/ArwThumbnailExtractor.java`（收薄） | ARW/SR2 适配层：`locate` 恒返回 0，`makerNote` 恒返回 **true** |
 | `thumbnail/ThumbnailProvider.java`（改） | `classify()` 成为格式判定的唯一来源；`getThumbnail()` 与 `facts()` 走同一路由；JPG 不再 `0x2005`/`NONE` |
 | `thumbnail/ThumbnailResult.java`（改） | 删除 `UNSUPPORTED_JPEG`（语义已不存在） |
 
@@ -266,7 +266,7 @@ B6 预估的"最小增量"因此没有变成第二套实现：段解析是新增
 
 ### B7.4 已知风险（可接受，但需记录）
 
-1. **MakerNote 写文件绝对偏移时，在 JPG 上会错位**：base≠0 使该值落点偏移 base 个字节，首三字节不再是 `FF D8 FF`，被候选校验丢弃。结果是漏一张，不出错字节。
+1. **~~MakerNote 写文件绝对偏移时，在 JPG 上会错位~~（2026-12-09 已消除）**：JPG 的 `makerNote()` 返回 false，ladder 的第 ③ 段对 JPG 整段不执行，`0x8769 → ExifIFD` 的跳转也不做。因此这类指针既不会被读到，也不会被误判；代价是万一某机型的 JPG 只把缩略图藏在 `0xB028`，会漏一张 —— 有样本时把该方法改成 true 即可，ladder 无需改动。
 2. **大预览兜底**：若某 JPG 的 1st IFD 存的是 1616×1080 而非 160×120，快路不命中，ladder 仍会选中它并原字节直传（>1920 只提日志级别）。这是既有"不缩放"决策的延续，不是本次改动引入的。
 3. **段链健壮性**：标记链断裂、段长为 0、APP1 出现在 SOS 之后，均按"无 Exif 缩略图"处理并记 INFO（P04a），不做猜测式重扫。
 
@@ -288,3 +288,4 @@ B6 预估的"最小增量"因此没有变成第二套实现：段解析是新增
 - 2026-12-08: 初版。Part A 归档 ARW IFD1 独立快路（`refactor(pmca): make the IFD1 fast path independent of the ladder`，CI 48049964939 三 job 全绿）为已实践案例，含"IFD0 帧可留/内容可挪"的结构判断与"快路命中不等于阶梯裁剪"的边界声明、"真机收益未验证"的诚实标注。Part B 归档 JPG IFD1 取证：结构上同构同 tag（Exif §4.5.4/§4.5.8 + exiftool 实现互证）、存在性 Exif 定为 optional、尺寸 DCF 固定 160×120 而 PTP 仅作 preferred；列三个候选方向 Q1–Q3 与五项待办，均未做决定、未改代码。
 - 2026-12-09: **Part B 结案，选 Q2 并落地**。新增 B7（决策依据、落地形态、验证状态、已知风险）；Part A 的第 0 层路由图改为两种容器并列；B5 标注为取证时状态；T4 结案，新增 T6（回填 JPG 侧的 P01/P34）。实现上新增 `TiffThumbnailReader`（机制，偏移相对 TIFF base）与 `JpegThumbnailExtractor`（SOI→APPn→Exif APP1→base），`ArwThumbnailExtractor` 收成 base=0 的薄适配层，`ThumbnailProvider` 的 `getThumbnail()`/`facts()` 共用同一个 `classify()`，`ThumbnailResult.UNSUPPORTED_JPEG` 删除。**未验证**：仍无 Sony 实拍 JPG 样本，APP1 存在性/尺寸/字节序与客户端行为均未实测。
 - 2026-12-09: 回填 CI 结果（run 48222412257 三 job 全 success；run 48222190848 因漏写 `BaseLocator` 接口声明失败，`3d262b3` 修复）。
+- 2026-12-09: **JPG 关闭 ladder 的 MakerNote 段**。`BaseLocator` → `ContainerProfile`（`locate` + `makerNote`）：ARW 开、JPG 关；`walk()` 关闭时连 `0x8769 → ExifIFD` 都不跳。B7.2 表格与 B7.4 风险 1 同步（风险 1 因此消除）。理由：`0xB028` 是 ARW 家族结构、逐对象 64 KB 读不划算、文件绝对偏移语义在 APP1 内不可能正确。

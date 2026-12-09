@@ -21,9 +21,10 @@ import io.github.fotlab.pmca.server.ServerLog;
  *
  * <p>So this class does exactly one container-specific thing — walk the marker
  * chain to find that TIFF base — and then defers to
- * {@link TiffThumbnailReader}: the same IFD1 fast path, the same full ladder
- * (IFD0 → IFD1 → ExifIFD → MakerNote), the same ranking. Nothing about the
- * extraction is duplicated for JPEG.
+ * {@link TiffThumbnailReader}: the same IFD1 fast path, the same ladder
+ * (IFD0 → IFD1), the same ranking. Nothing about the extraction is duplicated for
+ * JPEG, and the ladder's MakerNote stage is switched off for this profile (see
+ * {@code makerNote()} below).
  *
  * <h3>Why it is worth doing at all</h3>
  * Exif makes the thumbnail <em>optional</em> ("It is optional to record
@@ -54,13 +55,26 @@ public final class JpegThumbnailExtractor {
     /**
      * A TIFF-based JPEG: the TIFF header sits inside the first Exif APP1 segment,
      * so it has to be located before anything can be read.
+     *
+     * <p>{@code makerNote()} answers <b>false</b>: the ladder stops after IFD0/IFD1
+     * for JPEGs. The {@code 0xB028} route is an ARW-family structure, the
+     * MakerNote read costs up to 64 KB per object on a per-object
+     * {@code GetObjectInfo} path, and a pointer written as a file-absolute offset
+     * cannot be honoured inside an APP1 segment anyway. If a real sample is ever
+     * found whose only thumbnail hides behind {@code 0xB028}, flip this one method
+     * — the ladder itself needs no change.
      */
-    private static final TiffThumbnailReader.BaseLocator EXIF_APP1 =
-            new TiffThumbnailReader.BaseLocator() {
+    private static final TiffThumbnailReader.ContainerProfile JPEG_PROFILE =
+            new TiffThumbnailReader.ContainerProfile() {
                 @Override
                 public long locate(RandomAccessFile raf, long fileLen, ServerLog log, String name)
                         throws IOException {
                     return findExifTiffBase(raf, fileLen, log, name);
+                }
+
+                @Override
+                public boolean makerNote() {
+                    return false;
                 }
             };
 
@@ -74,7 +88,7 @@ public final class JpegThumbnailExtractor {
      * @return {@link ThumbnailResult#OK} with JPEG bytes, or a failure status
      */
     public static ThumbnailResult read(File file, ServerLog log) {
-        return TiffThumbnailReader.read(file, EXIF_APP1, log);
+        return TiffThumbnailReader.read(file, JPEG_PROFILE, log);
     }
 
     /**
@@ -85,7 +99,7 @@ public final class JpegThumbnailExtractor {
      *         {@link ThumbnailFacts#absent(String)}
      */
     public static ThumbnailFacts probe(File file, ServerLog log) {
-        return TiffThumbnailReader.probe(file, EXIF_APP1, log);
+        return TiffThumbnailReader.probe(file, JPEG_PROFILE, log);
     }
 
     // ========================================================================
