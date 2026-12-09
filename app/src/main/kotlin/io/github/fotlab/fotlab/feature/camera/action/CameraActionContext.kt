@@ -220,7 +220,12 @@ object PtpExecutor {
                 is RetryResult.Ok -> return result.result
                 // Busy says nothing about whether the *other* candidate would work, and
                 // asking it while the device is still busy only adds noise.
-                is RetryResult.TransientBusy -> if (index > 0) break
+                is RetryResult.TransientBusy -> {
+                    // Keep the answer. Dropping it here used to end in the "no attempt was
+                    // made" placeholder even though an attempt was made and refused.
+                    lastError = result.lastError
+                    if (index > 0) break
+                }
                 // Not supported: try the next candidate. On the last one the refusal is
                 // thrown below with its own code intact.
                 is RetryResult.NotSupported -> lastError = result.lastError
@@ -299,7 +304,9 @@ object PtpExecutor {
                 // means "ask again later" is retried, anything else is the device's answer.
                 if (error.response.kind != PtpResponseKind.TRANSIENT) throw error
                 busyCount++
-                if (busyCount >= MAX_BUSY_RETRIES) throw error
+                // Stamp the budget onto the answer: "busy" on the third ask is a different
+                // fact from "busy" on the first, and the UI has to be able to say so.
+                if (busyCount >= MAX_BUSY_RETRIES) throw error.afterAttempts(busyCount + 1)
                 delay(BUSY_RETRY_BASE_MS * busyCount)
             }
         }
@@ -325,7 +332,9 @@ object PtpExecutor {
                     unsupported -> return RetryResult.NotSupported(error)
                     transient -> {
                         busyCount++
-                        if (busyCount >= MAX_BUSY_RETRIES) return RetryResult.TransientBusy(error)
+                        if (busyCount >= MAX_BUSY_RETRIES) {
+                            return RetryResult.TransientBusy(error.afterAttempts(busyCount + 1))
+                        }
                         delay(BUSY_RETRY_BASE_MS * busyCount)
                     }
                     else -> throw error

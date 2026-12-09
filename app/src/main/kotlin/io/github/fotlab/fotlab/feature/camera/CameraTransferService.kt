@@ -259,10 +259,11 @@ class CameraTransferService : Service() {
             progress == null -> getString(R.string.camera_transfer_preparing)
             progress.state == TransferState.COMPLETED -> getString(R.string.camera_transfer_completed)
             // A refusal is not "a failure" in the abstract: the notification names the code
-            // so the user (and a bug report) can tell "the card is full" from "the file is
-            // gone" without pulling a log.
-            progress.state == TransferState.FAILED -> progress.failureReason()
-                ?.let { "${getString(R.string.camera_transfer_failed)}: $it" }
+            // and, when the retry budget was spent, says how many attempts it took — so the
+            // user (and a bug report) can tell "the card is full" from "the file is gone" from
+            // "already retried three times" without pulling a log.
+            progress.state == TransferState.FAILED -> CameraFailureText.describe(this, progress.failure)
+                ?.let { getString(R.string.camera_transfer_failed_reason, it) }
                 ?: getString(R.string.camera_transfer_failed)
             progress.state == TransferState.CANCELLED -> getString(R.string.camera_transfer_cancelled)
             else -> getString(
@@ -284,18 +285,6 @@ class CameraTransferService : Service() {
     private fun finish() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-    }
-
-    /**
-     * A one-line reason for a failed transfer.
-     *
-     * A PTP refusal is rendered from the response table — `0x200C StoreFull — …` — so the code
-     * survives all the way to the notification instead of being flattened into "failed".
-     */
-    private fun TransferProgress.failureReason(): String? = when (val error = failure) {
-        null -> null
-        is PtpResponseException -> error.response.toString()
-        else -> error.message ?: error.javaClass.simpleName
     }
 
     companion object {

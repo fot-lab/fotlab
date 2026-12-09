@@ -275,6 +275,9 @@
     <string name="camera_transfer_preparing">Preparing transfer</string>
     <string name="camera_transfer_completed">Transfer complete</string>
     <string name="camera_transfer_failed">Transfer failed</string>
+    <string name="camera_transfer_failed_reason">Transfer failed: %1$s</string>
+    <string name="camera_error_retry_exhausted">Gave up after %1$d retries: %2$s</string>
+    <string name="camera_error_attempts_short">retried %1$d× · %2$s</string>
     <string name="camera_transfer_cancelled">Transfer cancelled</string>
     <string name="camera_transfer_progress">%1$s · %2$d%%</string>
     <!-- The percentage alone, drawn beside the name so only the name can be elided. -->

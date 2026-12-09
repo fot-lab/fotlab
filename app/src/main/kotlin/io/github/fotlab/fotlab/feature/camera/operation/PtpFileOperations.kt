@@ -205,7 +205,7 @@ class PtpFileOperations(
                     transient -> {
                         busyCount++
                         if (busyCount >= MAX_BUSY_RETRIES) {
-                            return RetryResult.TransientBusy(error)
+                            return RetryResult.TransientBusy(error.afterAttempts(busyCount + 1))
                         }
                         delay(BUSY_RETRY_BASE_MS * (busyCount))
                     }

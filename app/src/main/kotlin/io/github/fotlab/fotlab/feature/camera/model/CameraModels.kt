@@ -216,6 +216,15 @@ class PtpResponseException(
     val operation: Int,
     val responseCode: Int,
     val responseParams: List<Long> = emptyList(),
+    /**
+     * How many transactions were issued before this answer became the final word.
+     *
+     * `1` means the device refused once and nothing was retried; `3` means the budget was
+     * spent. Without this number "the camera is busy" and "the camera is busy and we already
+     * asked three times" read identically in the UI, which is exactly the information a user
+     * needs in order to decide whether tapping again is worth anything.
+     */
+    val attempts: Int = 1,
     cause: Throwable? = null,
 ) : IOException(
     buildString {
@@ -224,6 +233,7 @@ class PtpResponseException(
         if (responseParams.isNotEmpty()) {
             append(" (params ").append(responseParams.joinToString(", ") { "0x${it.toString(16)}" }).append(")")
         }
+        if (attempts > 1) append(" after ").append(attempts).append(" attempts")
     },
     cause,
 ) {
@@ -235,6 +245,17 @@ class PtpResponseException(
 
     /** True when asking again later may succeed without anything else changing. */
     val retryable: Boolean get() = response.retryable
+
+    /** Retries spent on this answer: `0` for a first refusal. */
+    val retries: Int get() = (attempts - 1).coerceAtLeast(0)
+
+    /** True when the busy/transient budget was spent and this answer is the final one. */
+    val retryExhausted: Boolean get() = retries > 0
+
+    /** The same refusal, stamped with how many transactions it took to get here. */
+    fun afterAttempts(count: Int): PtpResponseException =
+        if (count <= attempts) this
+        else PtpResponseException(operation, responseCode, responseParams, count, this)
 }
 
 /**

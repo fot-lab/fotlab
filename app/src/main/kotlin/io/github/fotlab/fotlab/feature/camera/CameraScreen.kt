@@ -871,10 +871,24 @@ fun CameraScreen() {
                 // truncating "12.jpg · 96%" into "12.jpg · 9…" would drop exactly the number
                 // the user is watching.
                 val transfer = progress
-                val transferStateLabel = when (transfer?.state) {
-                    TransferState.COMPLETED -> stringResource(id = R.string.camera_transfer_completed)
-                    TransferState.FAILED -> stringResource(id = R.string.camera_transfer_failed)
-                    TransferState.CANCELLED -> stringResource(id = R.string.camera_transfer_cancelled)
+                val failureContext = LocalContext.current
+                // Which failure matters, not just that one happened: the status line names the
+                // response code and says whether the retry budget was already spent, so the
+                // user can tell "busy, try again" from "busy, we asked three times".
+                val transferStateLabel = when {
+                    transfer == null -> null
+                    transfer.state == TransferState.COMPLETED ->
+                        stringResource(id = R.string.camera_transfer_completed)
+                    transfer.state == TransferState.FAILED -> {
+                        val reason = CameraFailureText.describeShort(failureContext, transfer.failure)
+                        if (reason != null) {
+                            stringResource(R.string.camera_transfer_failed_reason, reason)
+                        } else {
+                            stringResource(id = R.string.camera_transfer_failed)
+                        }
+                    }
+                    transfer.state == TransferState.CANCELLED ->
+                        stringResource(id = R.string.camera_transfer_cancelled)
                     else -> null
                 }
                 val listingLabel = when {
