@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Queue
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.SelectAll
@@ -319,7 +320,7 @@ internal fun CameraDrawer(
             onClick = { onSelectView(CameraViewMode.SETTINGS); onClose() },
         )
         DrawerNavItem(
-            icon = Icons.AutoMirrored.Filled.Queue,
+            icon = Icons.Filled.Queue,
             label = stringResource(id = R.string.camera_tab_queue),
             contentDescription = stringResource(id = R.string.camera_cd_tab_queue),
             selected = viewMode == CameraViewMode.QUEUE,
