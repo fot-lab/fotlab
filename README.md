@@ -18,7 +18,7 @@ uninterrupted, or be error-free.
 
 Can transfer RAW image from all PTP/IP compatible cameras with WiFi, e.g. Canon, Nikon, etc.
 
-For PMCA-RE supported old Sony cameras, carefully install [PMCA-iPTP](https://github.com/fot-lab/fotlab/releases/tag/pmca-iptp-2026.12.09.13.00-rc) (no warranty) with [PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE/releases/tag/v0.18) to arm the camera with PTP/IP support.
+For PMCA-RE supported old Sony cameras, carefully install [PMCA-iPTP](https://github.com/fot-lab/fotlab/releases/tag/pmca-iptp-2026.12.09.23.19-rc) (no warranty) with [PMCA-RE](https://github.com/ma1co/Sony-PMCA-RE/releases/tag/v0.18) to arm the camera with PTP/IP support.
 
 > **Warning:** Not all Sony cameras support PMCA-RE or PMCA-iPTP. Some newer Sony cameras may already have built-in PTP/IP support. Using these tools or installing custom software may permanently damage or render your camera unusable. Evaluate carefully before proceeding. This project provides no guarantees whatsoever, and you assume all risks and consequences of any loss or damage.
 
