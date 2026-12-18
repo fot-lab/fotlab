@@ -25,6 +25,8 @@ For PMCA-RE supported old Sony cameras, carefully install [PMCA-iPTP](https://gi
 # Manual
 [Wiki](../../wiki)
 
+Latest stable release: [FotLab Build](../../releases/tag/v2026.12.09.23.17)
+
 ## Credits
 
 This project has been inspired by many awesome projects, including:
